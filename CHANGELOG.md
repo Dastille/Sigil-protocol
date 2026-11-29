@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Security
+
+- `ed25519-dalek` and `x25519-dalek` are now version 3, which brings in `curve25519-dalek`
+  5.1.0, the patched release for RUSTSEC-2026-0620 (wrong scalar multiplication results in
+  the AVX-512 backend). In 0.9.0 (`curve25519-dalek` 4.1.3) that backend was used only by
+  nightly builds on CPUs with AVX-512 IFMA. Release builds use stable Rust, so this is
+  inferred from the advisory, not tested on such a CPU. Keys, signatures and Sigil
+  Archives are unchanged.
+
 ### Measurements
 
 - How fragile a Tome's folder list is (ROADMAP step 3): [docs/TOME-LIST-DAMAGE.md](docs/TOME-LIST-DAMAGE.md).
@@ -11,13 +20,17 @@
   a 32 KiB zero run in the list's shard still restored every file exactly, while a 128 KiB run
   (past the body's repair data) lost every file. With a chunked body, losing the first chunk
   loses every file, because salvage stops at the first chunk that does not open. In the older
-  plain layout (`--old-tome-layout`), any list damage stops `unseal` and `mend`, salvage saves
-  the intact files under `recovered-names/` (names longer than 16 bytes cannot be confirmed),
-  and 1 of 10 single-bit flips was restored with exit 0 under a damaged name, the documented
-  limit of that layout. Measurement code: `crate/sigil/src/tome_list_measure.rs`; no format
+  plain layout (`--old-tome-layout`), 1 of 10 single-bit flips was restored with exit 0 under
+  a damaged name, the documented limit of that layout. Every other copy whose list bytes
+  changed stopped `unseal` and `mend`, and salvage saved the intact files under
+  `recovered-names/` (names longer than 16 bytes cannot be confirmed). Measurement code: `crate/sigil/src/tome_list_measure.rs`; no format
   or behaviour change.
 
-The first release will be **v0.9.0**. This tree is not 1.0.
+## 0.9.0 (2026-11-27)
+
+First public release: [v0.9.0](https://github.com/Dastille/Sigil-protocol/releases/tag/v0.9.0), built from commit `6fb643a`. `SHA256SUMS` is signed
+with the release key (minisign id `6AA9D817CBAC87FA`). Linux arm64 is built but not run-tested,
+Windows is tested only under Wine on Linux, and there is no macOS build. This is not 1.0.
 
 ### Security
 
