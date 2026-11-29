@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Measurements
+
+- Chunk sharing between versions (ROADMAP step 6): [docs/CHUNK-SHARING.md](docs/CHUNK-SHARING.md).
+  Over 8 versions of a 64 MiB file, content-defined chunks (FastCDC, 64 KiB / 256 KiB / 1 MiB)
+  shared 85 to 87% of the bytes after inserts or removals (the most possible is 87.5%), while
+  fixed-size chunks shared 0 to 21%. With in-place overwrites, fixed 64 KiB chunks did better
+  (86.1% against 79.7%). Giving a shared chunk enough extra repair data that its expected harm
+  equals an unshared chunk's costs one extra repair piece (at most 1.6 points of the full-copy size).
+  Making it as safe as separate copies costs up to 26 extra pieces for 8 uses. Measurement
+  code: `crate/sigil/src/chunk_share_measure.rs`; no format or behaviour change.
+
 The first release will be **v0.9.0**. This tree is not 1.0.
 
 ### Security

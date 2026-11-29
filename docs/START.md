@@ -268,6 +268,7 @@ Short note: [LRC-COLD-USB.md](LRC-COLD-USB.md)
 | [PGP-IMPORT.md](PGP-IMPORT.md) | Turn a Curve25519 OpenPGP key into Sigil key files |
 | [LRC-COLD-USB.md](LRC-COLD-USB.md) | Frost Rune: one Seal spread across cold USB sticks |
 | [MEND-SCAN.md](MEND-SCAN.md) | Repair scan, time estimate, ask-first, unattended skip, Ctrl-C stop |
+| [CHUNK-SHARING.md](CHUNK-SHARING.md) | Measured: chunk sharing between versions, fixed-size against content-defined chunks, and the repair data shared chunks need |
 | [SOFT-RS.md](SOFT-RS.md) | The deeper repair for bit rot (default inside plain `mend` since 17 Nov 2026) and its measurements |
 | [KEYWRAP-SPARE.md](KEYWRAP-SPARE.md) | Encrypted files keep their key wrap twice (since 17 Nov 2026); before/after numbers |
 | [PRIVATE-LABEL.md](PRIVATE-LABEL.md) | What an encrypted Sigil still shows without the key |
