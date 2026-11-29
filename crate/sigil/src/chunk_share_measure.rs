@@ -8,7 +8,7 @@
 //! `cargo test --release -p sigil --lib chunk_share_table -- --ignored --nocapture`.
 //! `SIGIL_CS_MIB` sets the first version's size (default 64) and `SIGIL_CS_VERSIONS` the
 //! number of versions (default 8). [`chunk_share_claims`] runs with the normal test suite
-//! on a smaller series and checks the claims `docs/CHUNK-SHARING.md` makes.
+//! on the same series and checks the claims `docs/CHUNK-SHARING.md` makes.
 
 use crate::cdc::{chunk_ranges, Profile, DEDUP, MEDIA};
 use std::collections::HashMap;
@@ -417,7 +417,7 @@ fn chunk_share_claims() {
         .map(|&c| pieces_for(base.powi(c), 0.01))
         .collect();
     assert_eq!(strict, [8, 16, 30]);
-    // Bookkeeping: every distinct chunk is counted once, used by 1 to 8 versions.
+    // Bookkeeping: every distinct chunk is counted once, used by 1 to 4 of the 4 versions.
     let s = &measure_series(Edit::Mixed, 4 << 20, 4, &both)[1];
     assert_eq!(s.by_uses.values().sum::<u64>(), s.unique);
     assert!(s.by_uses.keys().all(|&c| (1..=4).contains(&c)));

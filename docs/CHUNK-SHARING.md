@@ -16,8 +16,7 @@ cargo test --release -p sigil --lib chunk_share_table -- --ignored --nocapture
 
 `SIGIL_CS_MIB` (first version size, default 64) and `SIGIL_CS_VERSIONS` (default 8)
 change the series. The test `chunk_share_claims` runs with the normal `cargo test` and
-checks the main results below on the same series. The full table takes about 20 seconds
-of test time in a release build on Linux x86_64.
+checks the main results below on the same series.
 
 ## What was measured
 
