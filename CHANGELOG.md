@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Measurements
+
+- How fragile a Tome's folder list is (ROADMAP step 3): [docs/TOME-LIST-DAMAGE.md](docs/TOME-LIST-DAMAGE.md).
+  625 damaged copies of a 48-file Tome, with bit flips, zero runs and cuts aimed at the list,
+  went through `unseal`, `mend` and `unseal --salvage`. No file was ever written with wrong
+  bytes. In the default plain Tome (v4) and in a Warded Tome (v5), up to 1024 flipped bits or
+  a 32 KiB zero run in the list's shard still restored every file exactly, while a 128 KiB run
+  (past the body's repair data) lost every file. With a chunked body, losing the first chunk
+  loses every file, because salvage stops at the first chunk that does not open. In the older
+  plain layout (`--old-tome-layout`), any list damage stops `unseal` and `mend`, salvage saves
+  the intact files under `recovered-names/` (names longer than 16 bytes cannot be confirmed),
+  and 1 of 10 single-bit flips was restored with exit 0 under a damaged name, the documented
+  limit of that layout. Measurement code: `crate/sigil/src/tome_list_measure.rs`; no format
+  or behaviour change.
+
 The first release will be **v0.9.0**. This tree is not 1.0.
 
 ### Security
