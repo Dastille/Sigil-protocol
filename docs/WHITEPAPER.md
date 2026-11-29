@@ -375,13 +375,15 @@ specified, through vetted library implementations.
       untrusted comment: minisign public key 6AA9D817CBAC87FA
       RWT6h6zLF9ipahFYaGkWD1OdEeGyIVK4SDRi+0XIJmirk/4cSsdOqUNi
 
-  No release has been signed with it yet; existing checksum files (`SHA256SUMS`) catch
-  accidental damage, not a swapped file. Once a release includes `SHA256SUMS.minisig`,
-  verify with
+  Release v0.9.0 (2026-11-27) ships `SHA256SUMS` with its signature `SHA256SUMS.minisig`
+  made with this key; `SHA256SUMS` alone catches accidental damage, not a swapped file.
+  Verify with
   `minisign -Vm SHA256SUMS -P RWT6h6zLF9ipahFYaGkWD1OdEeGyIVK4SDRi+0XIJmirk/4cSsdOqUNi`, then
   `sha256sum -c SHA256SUMS`. Compare the key against more than one place (the repo file, the
   README, and a paper copy).
-- **Platforms.** Built and tested on Linux only.
+- **Platforms.** Developed and tested on Linux x86_64. The v0.9.0 release also ships a static
+  Linux arm64 build (built, not run-tested) and a Windows x86_64 build (tested only under Wine
+  on Linux, not on Windows itself). There is no macOS build.
 
 ## 8. Reproducing the results
 

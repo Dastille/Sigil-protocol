@@ -4,9 +4,11 @@
 
 ## 1. Install
 
-There is no download page yet, so Sigil is built from its source code. You need the Rust
-tools from [rustup.rs](https://rustup.rs) (one command on Linux and macOS). Then, in a
-terminal:
+Ready-made programs for Linux and Windows are on the
+[v0.9.0 release page](https://github.com/Dastille/Sigil-protocol/releases/tag/v0.9.0). Check a download with its signed
+checksum list first (see "Verify a download" in the README). There is no macOS build, so on a
+Mac (or to build it yourself) Sigil is built from its source code. You need the Rust tools from
+[rustup.rs](https://rustup.rs) (one command on Linux and macOS). Then, in a terminal:
 
 ```
 git clone https://github.com/Dastille/Sigil-protocol.git

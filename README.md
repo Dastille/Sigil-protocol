@@ -33,7 +33,9 @@ For the design, threat model and measured results, read the white paper:
 
 ## Build
 
-Needs Rust (stable, via [rustup](https://rustup.rs)). From the repository root:
+Ready-made programs for Linux (x86_64, arm64) and Windows (x86_64) are on the
+[v0.9.0 release page](https://github.com/Dastille/Sigil-protocol/releases/tag/v0.9.0); check them as in [Verify a download](#verify-a-download).
+To build from source instead, you need Rust (stable, via [rustup](https://rustup.rs)). From the repository root:
 
 ```
 cargo build --release
@@ -958,8 +960,8 @@ Compare that key in more than one place before you trust a download: this README
 above, [docs/START.md](docs/START.md), the white paper, and a paper copy you already have. A
 page that was swapped can also swap the key printed next to it.
 
-When a release includes `SHA256SUMS.minisig` (none has been signed yet), check the signature
-first, then the checksums:
+Every release from v0.9.0 on includes `SHA256SUMS.minisig`. Check the signature first, then the
+checksums:
 
 ```
 minisign -Vm SHA256SUMS -P RWT6h6zLF9ipahFYaGkWD1OdEeGyIVK4SDRi+0XIJmirk/4cSsdOqUNi
@@ -979,7 +981,7 @@ See [docs/RELEASE-SIGNING-DESIGN.md](docs/RELEASE-SIGNING-DESIGN.md).
   `crate/sigil/tests/cli_pack_head.rs` (`new_pack_with_wiped_length_prefix_mends_and_prints_framing_rebuilt`)
   and the packhead unit test `framing_rebuild_heals_zeroed_flipped_and_sector_wiped_lengths_and_stays_fail_closed`
   (zeroed, flipped, and sector-wiped prefixes; a successful mend prints `length framing rebuilt`).
-  A measured 12-of-12 sector-damage run on 256 MiB Seal packs is recorded in CHANGELOG (Unreleased, Repair).
+  A measured 12-of-12 sector-damage run on 256 MiB Seal packs is recorded in CHANGELOG (0.9.0, Repair).
   The facet list itself is still uncoded: if it is damaged too, `mend` refuses, and now
   names framing when the list is intact but the prefixes are not. Reflection packs can still be
   refused when a chunk star is past its 25% repair budget.
@@ -1069,13 +1071,14 @@ See [docs/RELEASE-SIGNING-DESIGN.md](docs/RELEASE-SIGNING-DESIGN.md).
   scattered bit rot is repairable from the scan heuristic instead of running the full
   deeper-repair solve inline; run `sigil mend --scan FILE` or `sigil mend FILE` for the
   final answer.
-- The release public key is published (minisign id `6AA9D817CBAC87FA`,
-  [`keys/sigil-release.pub`](keys/sigil-release.pub)), but no release has been signed yet.
-  `SHA256SUMS` alone still only catches accidental damage, not a swapped file. Once a release
-  includes `SHA256SUMS.minisig`, follow [Verify a download](#verify-a-download). A recovery
-  folder copies the public key as `SIGNING-KEY.pub` and will copy `SHA256SUMS.minisig` when
-  one is supplied; compare the key with this README and a paper copy, never only the copy in
-  the folder.
+- Release builds: [v0.9.0](https://github.com/Dastille/Sigil-protocol/releases/tag/v0.9.0) is published with `SHA256SUMS` signed by the release key
+  (minisign id `6AA9D817CBAC87FA`, [`keys/sigil-release.pub`](keys/sigil-release.pub)); see
+  [Verify a download](#verify-a-download). `SHA256SUMS` without its signature only catches
+  accidental damage, not a swapped file. The Linux arm64 build is built but not run-tested,
+  the Windows build is tested only under Wine on Linux, and there is no macOS build. Release
+  tags are not signed yet. A recovery folder copies the public key as `SIGNING-KEY.pub` and
+  copies `SHA256SUMS.minisig` when one is supplied; compare the key with this README and a
+  paper copy, never only the copy in the folder.
 - A segment-log batch is sealed and read in memory in one piece, so batches above RAM size do
   not work; split them or keep huge files as separate `sigil seal` packs. Options:
   [docs/STREAMING-DESIGN.md](docs/STREAMING-DESIGN.md) (deferred, locked 2026-11-02).
