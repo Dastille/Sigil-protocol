@@ -5,9 +5,11 @@
 > `SHA256SUMS` (no key, no secret); the minisign public key in `keys/sigil-release.pub`
 > (created 24 November 2026, id `6AA9D817CBAC87FA`); recovery folders always copy that key
 > as `SIGNING-KEY.pub`, and copy `SHA256SUMS.minisig` when one is supplied (`--minisig` or a
-> file next to the archive). CI never signs. **Not done:** signing the first release tag
-> (`SHA256SUMS.minisig` does not exist yet); SSH-signed tags; a paper copy of the public key
-> held offline.
+> file next to the archive). CI never signs. The first release,
+> [v0.9.0](https://github.com/Dastille/Sigil-protocol/releases/tag/v0.9.0) (2026-11-27), ships
+> `SHA256SUMS.minisig` signed with key `6AA9D817CBAC87FA` (trusted comment `sigil v0.9.0`).
+> **Not done:** SSH-signed tags (the v0.9.0 tag is annotated but not signed); a paper copy of
+> the public key held offline.
 >
 > Public key (also in the README, START.md, the white paper, and `RECOVER.txt`):
 > ```
@@ -36,7 +38,7 @@
 > the recovery folder copy, and to verify `SHA256SUMS.minisig` next to the release
 > `SHA256SUMS`, not as a signature of the folder's own checksums.
 
-Status: public key published; no release signed yet. Related: SFX-DESIGN.md,
+Status: public key published; v0.9.0 `SHA256SUMS` signed (2026-11-27); tags not signed. Related: SFX-DESIGN.md,
 `scripts/make-recovery-kit.sh`, `.github/workflows/release.yml`.
 
 ## 1. Problem
@@ -109,12 +111,12 @@ signed list only when asked (`--require-signed`), so local builds still work.
 
 1. Add a `SHA256SUMS` step to `release.yml` (no key needed; catches accidents). **Done.**
 2. The maintainer creates one minisign key offline; print the public key in README, START.md,
-   RECOVER.txt and `keys/sigil-release.pub`. **Done** (id `6AA9D817CBAC87FA`). Still to do:
-   sign `SHA256SUMS` locally after each manual release and upload `SHA256SUMS.minisig`.
+   RECOVER.txt and `keys/sigil-release.pub`. **Done** (id `6AA9D817CBAC87FA`). Sign `SHA256SUMS` locally after each manual release
+   and upload `SHA256SUMS.minisig`: **done for v0.9.0**, and repeated for every release.
 3. Sign release tags (SSH signing) as a complement. **Not done.**
 4. Recovery folder: copy the public key always, copy the release signature when supplied, and
-   tell the reader to check the key against the one printed elsewhere. **Done** (key copy);
-   signature copy waits on the first signed release.
+   tell the reader to check the key against the one printed elsewhere. **Done** (key copy, and
+   `SHA256SUMS.minisig` copy when supplied with `--minisig` or next to the archive).
 Keyless Sigstore (B) can be added later in CI without replacing A.
 
 ## 7. Open questions

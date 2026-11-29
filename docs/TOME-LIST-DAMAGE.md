@@ -134,7 +134,7 @@ losing the first chunk keeps none.
   list with the body's SHA-256 or AEAD tag, and none of their copies did this. The
   measurement checks that this happens only in v1 with names longer than 16 bytes, and
   only as a renamed file with the right bytes.
-* **v1: any list damage stops `unseal` and `mend`.** Salvage then saves the files whose
+* **v1: apart from that copy, list damage that changed any byte stopped `unseal` and `mend`.** Salvage then saves the files whose
   stored data is intact. It confirms a name only when the member's own header holds all
   of it (names of at most 16 bytes); every longer name goes under `recovered-names/`.
 * **v4 and v5: list damage costs nothing up to the body's repair limit, and everything
