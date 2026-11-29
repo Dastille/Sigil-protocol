@@ -12,11 +12,11 @@ cargo build --release
 | Linux | `target/release/sigil` |
 | Windows (PowerShell) | `target\release\sigil.exe` |
 | macOS | `target/release/sigil` (same `cargo build --release`) |
-| Linux → Windows | needs MinGW (`x86_64-w64-mingw32-gcc`). This app sandbox cannot produce `.exe`. |
+| Linux → Windows | needs MinGW (`x86_64-w64-mingw32-gcc`). |
 
 No extra libraries for the default build. Optional `--features passkey` (FIDO2 security keys) needs `libudev-dev` + `pkg-config` on Linux — see `docs/PASSKEY.md`. AGPL-3.0 for this program. Apache-2.0 for the `.sg1` layout (`LICENSE.SPEC` at the repo root).
 
-Tag **v0.9.0** on GitHub when you push `Dastille/Sigil-protocol` (this sandbox cannot log into your GitHub).
+Releases are tagged on GitHub; the first is [v0.9.0](https://github.com/Dastille/Sigil-protocol/releases/tag/v0.9.0). The release steps are in `docs/RELEASE.md`.
 
 **CI**
 
