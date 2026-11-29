@@ -24,7 +24,7 @@ required-features = ["lab"]
 aes-gcm = "0.10"
 clap = { version = "4", features = ["derive"] }
 crc32fast = "1"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = { version = "3", features = ["rand_core"] }
 flate2 = "1"
 getrandom = "0.2"
 hex = "0.4"
@@ -35,7 +35,7 @@ raptorq = "=2.0.0"
 sha1 = "0.10"
 sha2 = "0.10"
 thiserror = "1"
-x25519-dalek = { version = "2", features = ["static_secrets", "getrandom"] }
+x25519-dalek = { version = "3", features = ["static_secrets", "getrandom"] }
 zeroize = "1"
 ctap-hid-fido2 = { version = "3.6", optional = true }
 rpassword = "7"
