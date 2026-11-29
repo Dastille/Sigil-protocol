@@ -263,7 +263,7 @@ Short note: [LRC-COLD-USB.md](LRC-COLD-USB.md)
 | [SFX-DESIGN.md](SFX-DESIGN.md) | Self-extracting archives with repair: recovery folder (Option 0) shipped as the script `scripts/make-recovery-kit.sh`; stubs pending |
 | [INDEX-PRUNE-DESIGN.md](INDEX-PRUNE-DESIGN.md) | Design note: options for bounding INDEX growth (Option A epoch rollover chosen 2026-11-02, shipped 2026-11-08 as `sigil log epoch`) |
 | [STREAMING-DESIGN.md](STREAMING-DESIGN.md) | Design note: segments above memory size (`log=9`, chunked segments); deferred 2026-11-02, not implemented |
-| [RELEASE-SIGNING-DESIGN.md](RELEASE-SIGNING-DESIGN.md) | Design note: signing releases and recovery folders (minisign + SSH-signed tags, locked 2026-11-02); public key id 6AA9D817CBAC87FA is in [keys/sigil-release.pub](../keys/sigil-release.pub); no release signed yet |
+| [RELEASE-SIGNING-DESIGN.md](RELEASE-SIGNING-DESIGN.md) | Design note: signing releases and recovery folders (minisign + SSH-signed tags, locked 2026-11-02); public key id 6AA9D817CBAC87FA is in [keys/sigil-release.pub](../keys/sigil-release.pub); v0.9.0 `SHA256SUMS` signed with it (tags not signed yet) |
 | [PASSKEY.md](PASSKEY.md) | Lock a `.sgk` identity to a FIDO2 security key |
 | [PGP-IMPORT.md](PGP-IMPORT.md) | Turn a Curve25519 OpenPGP key into Sigil key files |
 | [LRC-COLD-USB.md](LRC-COLD-USB.md) | Frost Rune: one Seal spread across cold USB sticks |
@@ -326,8 +326,8 @@ Compare that key in more than one place before you trust a download: this page, 
 file above, the white paper, and a paper copy you already have. A page that was swapped can also
 swap the key printed next to it.
 
-When a release includes `SHA256SUMS.minisig` (none has been signed yet), check the signature
-first, then the checksums:
+Every release from v0.9.0 on includes `SHA256SUMS.minisig`. Check the signature first, then the
+checksums:
 
 ```
 minisign -Vm SHA256SUMS -P RWT6h6zLF9ipahFYaGkWD1OdEeGyIVK4SDRi+0XIJmirk/4cSsdOqUNi
