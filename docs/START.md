@@ -269,6 +269,7 @@ Short note: [LRC-COLD-USB.md](LRC-COLD-USB.md)
 | [LRC-COLD-USB.md](LRC-COLD-USB.md) | Frost Rune: one Seal spread across cold USB sticks |
 | [MEND-SCAN.md](MEND-SCAN.md) | Repair scan, time estimate, ask-first, unattended skip, Ctrl-C stop |
 | [TOME-LIST-DAMAGE.md](TOME-LIST-DAMAGE.md) | Measured: how much damage to a Tome's folder list loses which files, per layout |
+| [CHUNK-SHARING.md](CHUNK-SHARING.md) | Measured: chunk sharing between versions, fixed-size against content-defined chunks, and the repair data shared chunks need |
 | [SOFT-RS.md](SOFT-RS.md) | The deeper repair for bit rot (default inside plain `mend` since 17 Nov 2026) and its measurements |
 | [KEYWRAP-SPARE.md](KEYWRAP-SPARE.md) | Encrypted files keep their key wrap twice (since 17 Nov 2026); before/after numbers |
 | [PRIVATE-LABEL.md](PRIVATE-LABEL.md) | What an encrypted Sigil still shows without the key |

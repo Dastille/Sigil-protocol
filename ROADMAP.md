@@ -11,7 +11,7 @@ new behaviour is opt-in, and every Sigil Archive made so far keeps opening.
 | 3 | Measure how fragile a Tome's folder list is: how much damage to the list loses which files ([docs/TOME-LIST-DAMAGE.md](docs/TOME-LIST-DAMAGE.md)). | Done |
 | 4 | Opt-in restore of whatever can be saved from a damaged Tome, with a full report of what was lost and a non-zero exit code (`sigil unseal --salvage`, exit 7). | Done |
 | 5 | Keep file permissions, modified times and empty folders in Tomes (on by default; restored without set-ID bits and within the umask unless asked), and dotfiles as an opt-in (`--dotfiles`). Vault records permission-only changes. | Done |
-| 6 | Measure chunk sharing between versions: fixed-size chunks against content-defined chunks, and the extra repair data that shared chunks need. | Planned |
+| 6 | Measure chunk sharing between versions: fixed-size chunks against content-defined chunks, and the extra repair data that shared chunks need ([docs/CHUNK-SHARING.md](docs/CHUNK-SHARING.md)). | Done |
 | 7 | Repair head-to-head against RAR recovery records and PAR2 on the same damage. | Planned |
 | 8 | v0.9.0 release with signed checksums. | Done |
 | 9 | Signed builds for Windows and macOS. | Planned |

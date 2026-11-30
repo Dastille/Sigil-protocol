@@ -50,6 +50,8 @@ pub(crate) fn human_line(s: &str) {
     }
 }
 #[cfg(test)]
+mod chunk_share_measure;
+#[cfg(test)]
 mod keywrap_measure;
 #[cfg(test)]
 mod keywrap_spare_tests;
