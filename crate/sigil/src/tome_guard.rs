@@ -384,9 +384,9 @@ const SEALED_HEAD_LEN: u64 = 17;
 const LOST_HEAD_READ_MAX: u64 = 256 << 20;
 
 /// True when the file is a one-seal Tome body with its 17-byte head damaged beyond
-/// recognition (for example zeroed): there is no intact Sigil header at offset 0, and the
-/// seal located from offset 17 (its own Keystone copies or trailer) ends exactly at the
-/// end of the file. An ordinary single seal starts at offset 0, so measured from offset 17
+/// recognition (for example zeroed): there is no intact Sigil header at offset 0, the
+/// seal located from offset 17 (its own Keystone copies or trailer) is named like a Tome
+/// body (or hides its name), and it ends exactly at the end of the file. An ordinary single seal starts at offset 0, so measured from offset 17
 /// it ends 17 bytes past the end of the file and does not match.
 fn lost_head_body(src: &mut packhead::FileSrc, size: u64) -> bool {
     if size <= SEALED_HEAD_LEN || size > LOST_HEAD_READ_MAX || starts_intact(src) {
@@ -406,8 +406,14 @@ fn lost_head_body(src: &mut packhead::FileSrc, size: u64) -> bool {
     let Ok((h, prefix, _)) = crate::header::locate_header(body) else {
         return false;
     };
-    seal_fills(body, &h, prefix)
+    // A plain body seal is named `folder.sgdr`. A Warded body hides its name (private
+    // label), so only the exact fit is checked there. The name check keeps a large-file
+    // pack's first star (a u64 length in front, which can also put it at offset 17) out.
+    (h.private_label() || h.name == BODY_SEAL_NAME) && seal_fills(body, &h, prefix)
 }
+
+/// The name a Tome writer gives a one-seal body (see `inscribe_dir_any` in `folder.rs`).
+const BODY_SEAL_NAME: &str = "folder.sgdr";
 
 /// True when the file starts with an intact Sigil header or the large-file pack magic:
 /// an ordinary archive, checked without reading the rest of the file.
