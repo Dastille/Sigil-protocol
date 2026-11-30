@@ -170,6 +170,10 @@ fn unseal_to_stdout(
     to_mb: Option<u32>,
 ) -> Result<u64, Box<dyn std::error::Error>> {
     use std::io::Write;
+    // A Tome whose head is damaged is not a single file: refuse before writing anything.
+    if let Some(why) = sigil::damaged_tome_head(input) {
+        return Err(why.into());
+    }
     let mut out = std::io::stdout().lock();
     if sigil::is_work_pack(input) {
         let (head, locs) = sigil::index_pack_keys(input, pass, companions, identities)?;
@@ -4801,6 +4805,19 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     sigil::mend_out::shell_word(&input.display().to_string())
                 );
             }
+        }
+        Cmd::Mend { input, .. }
+            if sigil::tome_version(&input).is_none()
+                && sigil::damaged_tome_head(&input).as_deref() == Some(sigil::TOME_HEAD_LOST) =>
+        {
+            // A Tome whose head is lost must not be "mended" into a single archive of
+            // its body: that would drop the folder framing for good.
+            return Err(format!(
+                "could not repair {}: {}. Nothing was written.",
+                input.display(),
+                sigil::TOME_HEAD_LOST
+            )
+            .into());
         }
         Cmd::Mend { input, .. }
             if sigil::tome_version(&input).is_some_and(|v| !(1..=5).contains(&v)) =>
