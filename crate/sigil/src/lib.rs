@@ -77,6 +77,8 @@ pub mod scrub;
 pub mod seglog;
 pub mod shown;
 pub mod status;
+#[cfg(test)]
+mod tome_list_measure;
 
 /// Benchmark / oracle hooks for the RS codec (not a stable API).
 #[doc(hidden)]
