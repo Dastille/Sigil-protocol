@@ -114,10 +114,11 @@ are not counted.
 * **Chunk size matters as much as the method.** Large chunks (4 MiB fixed, `media`)
   share little under scattered edits (35.2% and 28.3% for overwrites), because each 4 KiB
   edit makes a whole multi-megabyte chunk new.
-* **Equal-harm repair is cheap; copy-equivalent repair is not.** Keeping a shared chunk's
-  expected harm equal to an unshared one costs one extra repair piece, which adds at most
-  1.6 percentage points of the full-copy size in the rows above. Making it as safe as
-  separate copies costs up to 26 extra pieces for 8 uses. That raises what is stored from
+* **Equal-harm repair is cheap; copy-equivalent repair is not.** In the independent-loss
+  model at `p` = 1%, keeping a shared chunk's expected harm equal to an unshared one costs
+  one extra repair piece (two for 8 uses at 5%), which adds at most 1.6 percentage points
+  of the full-copy size in the rows above. Making it as safe as separate copies costs up to
+  26 extra pieces for 8 uses at 1%. That raises what is stored from
   about 13% to about 33% of full copies in the rows that share most. Even then, CDC 256K
   stores 33 to 39% of full copies in every series.
 
