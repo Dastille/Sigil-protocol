@@ -330,8 +330,10 @@ pub(crate) fn later_member<S: Src + ?Sized>(src: &mut S, start: u64) -> Result<b
 /// A Tome whose first bytes (`SGDR` and the version) are damaged, so it no longer reads
 /// as a Tome: `Some(why)` when its magic is at most two bits away from `SGDR` (or the
 /// version byte is unknown) and the rest of the file still has a Tome's shape (a Warded
-/// Tome's body length and body, or a plain Tome's first complete member). Other readers
-/// would take such a file for a damaged single archive and could call it repairable.
+/// Tome's body length and body, or a plain Tome's first complete member). Also `Some` when
+/// the whole head is lost and the rest of the file is a Tome body: a one-seal body that
+/// fills it exactly ([`lost_head_body`]) or a body pack ([`lost_head_pack`]). Other readers would take such a file for a damaged single archive,
+/// could call it repairable, and `unseal` would write the body as one file.
 pub fn damaged_tome_head(path: &std::path::Path) -> Option<String> {
     let mut src = packhead::FileSrc::open(path).ok()?;
     let size = src.size();
@@ -346,7 +348,12 @@ pub fn damaged_tome_head(path: &std::path::Path) -> Option<String> {
         .sum();
     let known = (1..=5).contains(&head[4]);
     if !((flips == 0 && !known) || (flips > 0 && flips <= 2 && known)) {
-        return None;
+        // An intact `SGDR` and known version is a Tome head, not a lost one.
+        if flips == 0 && known {
+            return None;
+        }
+        return (lost_head_body(&mut src, size) || lost_head_pack(path, &mut src))
+            .then(|| LOST_HEAD.into());
     }
     let body_len = u64::from_le_bytes(head[9..17].try_into().ok()?);
     let body = &head[17..21];
@@ -363,9 +370,129 @@ pub fn damaged_tome_head(path: &std::path::Path) -> Option<String> {
     }
 }
 
+/// Why a Tome whose whole head is lost is refused (see [`lost_head_body`]).
+pub const LOST_HEAD: &str = "Tome head lost: the first bytes of this file (the folder header) \
+     are damaged, and what follows is the body of a Tome. Opening it as one file would return \
+     the folder's packed contents instead of the folder";
+
+/// Bytes in front of a protected plain or Warded Tome's body: `SGDR | ver | count u32 |
+/// body_len u64`.
+const SEALED_HEAD_LEN: u64 = 17;
+
+/// Largest file [`lost_head_body`] reads into memory. A one-seal body is at most one
+/// `--chunk`; larger files are not checked here.
+const LOST_HEAD_READ_MAX: u64 = 256 << 20;
+
+/// True when the file is a one-seal Tome body with its 17-byte head damaged beyond
+/// recognition (for example zeroed): there is no intact Sigil header at offset 0, and the
+/// seal located from offset 17 (its own Keystone copies or trailer) ends exactly at the
+/// end of the file. An ordinary single seal starts at offset 0, so measured from offset 17
+/// it ends 17 bytes past the end of the file and does not match.
+fn lost_head_body(src: &mut packhead::FileSrc, size: u64) -> bool {
+    if size <= SEALED_HEAD_LEN || size > LOST_HEAD_READ_MAX || starts_intact(src) {
+        return false;
+    }
+    let Ok(len) = usize::try_from(size) else {
+        return false;
+    };
+    let mut data = vec![0u8; len];
+    if src.read_at(0, &mut data).is_err() {
+        return false;
+    }
+    if crate::header::read_header(&data).is_ok() {
+        return false;
+    }
+    let body = &data[SEALED_HEAD_LEN as usize..];
+    let Ok((h, prefix, _)) = crate::header::locate_header(body) else {
+        return false;
+    };
+    seal_fills(body, &h, prefix)
+}
+
+/// True when the file starts with an intact Sigil header or the large-file pack magic:
+/// an ordinary archive, checked without reading the rest of the file.
+fn starts_intact(src: &mut packhead::FileSrc) -> bool {
+    let mut head = vec![0u8; crate::header::HEADER_SIZE];
+    if src.read_at(0, &mut head).is_err() {
+        return false;
+    }
+    head.starts_with(&crate::work::WORK_MAGIC) || crate::header::read_header(&head).is_ok()
+}
+
+/// True when the file is a large Tome body (a large-file pack) with the 17-byte Tome head
+/// in front of it damaged beyond recognition. The pack layout rebuilt from its guards or
+/// facet list carries the pack's name, and a Tome writer names its body pack after the
+/// scratch file it was built from (`.<output>.sgdr-inner-<pid>-<16 hex digits>`, see
+/// [`crate::folder::scratch_beside`]). An ordinary pack is named after the file it holds.
+fn lost_head_pack(path: &std::path::Path, src: &mut packhead::FileSrc) -> bool {
+    if starts_intact(src) {
+        return false;
+    }
+    match packhead::recover_path_result(path) {
+        Ok(Some(l)) => is_body_scratch_name(&l.head.name),
+        _ => false,
+    }
+}
+
+/// True for the name a Tome writer gives its body pack:
+/// `.<output>.sgdr-inner-<decimal pid>-<16 hex digits>`.
+fn is_body_scratch_name(name: &str) -> bool {
+    const TAG: &str = ".sgdr-inner-";
+    let Some(at) = name.rfind(TAG) else {
+        return false;
+    };
+    if !name.starts_with('.') || at == 0 {
+        return false;
+    }
+    let Some((pid, token)) = name[at + TAG.len()..].split_once('-') else {
+        return false;
+    };
+    !pid.is_empty()
+        && pid.bytes().all(|b| b.is_ascii_digit())
+        && token.len() == 16
+        && token.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// True when the seal described by `h` (body at `prefix`) ends exactly at the end of
+/// `file`, counting its key-wrap spare and an optional Keystone trailer.
+fn seal_fills(file: &[u8], h: &crate::header::Header, prefix: usize) -> bool {
+    let shards = (h.n as usize).checked_mul(crate::header::shard_stride(h));
+    let Some(mut end) = shards.and_then(|b| prefix.checked_add(b)) else {
+        return false;
+    };
+    end = end.saturating_add(crate::header::sgto_spare_len_at(file, end));
+    if crate::header::try_parse_keystone_trailer_at(file, end).is_some() {
+        end = end.saturating_add(crate::header::KEYSTONE_TRAILER_SIZE);
+    }
+    end == file.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn body_scratch_names_are_recognised_exactly() {
+        assert!(is_body_scratch_name(
+            ".t.sg1.sgdr-inner-687810-cbdf959cc2b0db55"
+        ));
+        let made = crate::folder::scratch_beside(std::path::Path::new("dir/x.sg1"), "sgdr-inner");
+        let made = made.file_name().map(|n| n.to_string_lossy().into_owned());
+        assert!(is_body_scratch_name(&made.unwrap_or_default()));
+        for not in [
+            "",
+            "photo.jpg",
+            "folder.sgdr",
+            ".sgdr-inner-1-cbdf959cc2b0db55",
+            "t.sg1.sgdr-inner-1-cbdf959cc2b0db55",
+            ".t.sg1.sgdr-inner-1-cbdf959cc2b0db5",
+            ".t.sg1.sgdr-inner-x-cbdf959cc2b0db55",
+            ".t.sg1.sgdr-inner--cbdf959cc2b0db55",
+            ".t.sg1.sgdr-inner-1-cbdf959cc2b0db5g",
+        ] {
+            assert!(!is_body_scratch_name(not), "{not:?}");
+        }
+    }
 
     #[test]
     fn names_with_two_dots_inside_a_part_are_ordinary() {

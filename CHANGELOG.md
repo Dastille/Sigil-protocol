@@ -11,6 +11,17 @@
   inferred from the advisory, not tested on such a CPU. Keys, signatures and Sigil
   Archives are unchanged.
 
+### Repair
+
+- A Tome whose first bytes are lost (the 17-byte folder header in front of its body, for
+  example zeroed by a bad sector) no longer opens as one file. Before, `unseal` exited 0 and
+  wrote the body's packed contents instead of the folder, `scry` reported only "needs
+  repair", and `mend` wrote a single archive without the folder header. Now `scry` reports
+  "Tome head lost" (exit 2), and `unseal` (also `-o -`) and `mend` refuse and write nothing.
+  Tested on plain and Warded Tomes in the default layout, with a one-seal or a chunked
+  body, and on a plain `--no-file-details` Tome. Ordinary single archives with a damaged front open as before. Restoring the
+  folder from such a copy is not done yet. No format change.
+
 ### Measurements
 
 - How fragile a Tome's folder list is (ROADMAP step 3): [docs/TOME-LIST-DAMAGE.md](docs/TOME-LIST-DAMAGE.md).

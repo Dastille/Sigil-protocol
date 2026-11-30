@@ -1384,6 +1384,10 @@ pub fn unseal_path_keys(
     identities: &[Identity],
 ) -> Result<u64> {
     crate::refuse_empty_open_pass(pass)?;
+    // A Tome whose head is damaged is not a single file: refuse before writing anything.
+    if let Some(why) = crate::tome_guard::damaged_tome_head(input) {
+        return Err(crate::Error::Msg(why));
+    }
     if is_work_pack(input) {
         let mut src = packhead::FileSrc::open(input)?;
         let l = packhead::layout(&mut src)?;

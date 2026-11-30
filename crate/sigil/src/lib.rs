@@ -186,7 +186,9 @@ pub use salvage::{
     RECOVERED_DIR as SALVAGE_RECOVERED_DIR,
 };
 pub use show::run_showing;
-pub use tome_guard::{damaged_tome_head, LIST_DAMAGED as FOLDER_LIST_DAMAGED};
+pub use tome_guard::{
+    damaged_tome_head, LIST_DAMAGED as FOLDER_LIST_DAMAGED, LOST_HEAD as TOME_HEAD_LOST,
+};
 pub use vault::tip_seal_path as vault_tip_seal_path;
 pub use vault::{
     cold_here as vault_cold_here, commit_ex as vault_commit_ex,
