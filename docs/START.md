@@ -91,7 +91,14 @@ when every star confirms against the facet list (`length framing rebuilt`). Test
 ./sigil vault commit ./notes.txt
 ./sigil vault status ./notes.txt
 ./sigil vault versions ./notes.txt
+./sigil vault restore --version 1 ./notes.txt
 ```
+
+`vault restore` never throws away unsaved work. If `notes.txt` has edits that match no
+saved version, they are saved as a new version first and the output says which one
+(`saved them first as v3`), so `vault restore --version 3` brings them back. Add `--force`
+to discard them instead. A folder vault refuses in that case until you `vault commit` or
+add `--force`.
 
 Edit through an export tree, then seal a **new** tip (old seals stay untouched):
 

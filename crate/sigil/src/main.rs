@@ -1386,7 +1386,8 @@ enum VaultCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Restore tip (or --version N) over the live path. Mends a torn seal if needed.
+    /// Restore tip (or --version N) over the live path. Unsaved edits in a single file are
+    /// saved as a new version first (--force discards them). Mends a torn seal if needed.
     Restore {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
@@ -1412,7 +1413,9 @@ enum VaultCmd {
         /// (repeatable; first line, owner-only permissions). Keeps it off the command line.
         #[arg(long = "ward-file", value_name = "PATH=PWFILE")]
         ward_file: Vec<String>,
-        /// Folder vault: overwrite a live folder that has uncommitted edits
+        /// Discard unsaved edits. Without it a folder vault refuses when the live folder has
+        /// edits that match no saved version, and a single-file vault saves the live file as
+        /// a new version first (and says so) before restoring
         #[arg(long)]
         force: bool,
     },
@@ -6292,13 +6295,23 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             let wards = parse_wards(&ward, &ward_file, false)?;
             let report =
                 vault_restore_ex(&path, version, pass.as_deref(), &identities, &wards, force)?;
+            if let Some(v) = report.saved_first {
+                say!(
+                    "{} had unsaved edits: saved them first as v{v} (get them back with: sigil vault restore --version {v} {})",
+                    report.path.display(),
+                    report.path.display()
+                );
+            }
             if json {
                 json_extra(&format!(
-                    ",\"version\":{},\"size\":{},\"sha256\":\"{}\",\"mended\":{}",
+                    ",\"version\":{},\"size\":{},\"sha256\":\"{}\",\"mended\":{},\"saved_first\":{}",
                     report.version,
                     report.size,
                     hex32(&report.digest),
-                    report.mended
+                    report.mended,
+                    report
+                        .saved_first
+                        .map_or_else(|| "null".to_string(), |v| v.to_string())
                 ));
             }
             say!(

@@ -232,6 +232,9 @@ pub struct RestoreReport {
     pub size: u64,
     pub path: PathBuf,
     pub mended: bool,
+    /// Single-file vault: the live file had edits that matched no saved version, so
+    /// they were committed as this new version before the restore replaced the file.
+    pub saved_first: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -1594,11 +1597,18 @@ pub fn restore(
     restore_ex(path, version, pass, identities, &[], false)
 }
 
-/// Like [`restore`], with per-file `wards` and `force` for folder vaults.
+/// Like [`restore`], with per-file `wards` and `force`.
 ///
 /// Folder restore mirrors the version into the live dir (adds / overwrites / deletes
 /// non-dot files). It refuses when the live dir has edits that match no hot version
-/// (they would be lost) unless `force`. Single-file restore ignores `force` (unchanged).
+/// (they would be lost) unless `force`.
+///
+/// Single-file restore: when the live file matches no saved version (unsaved edits), it
+/// first commits the live file as a new version (Reflection, the vault's remembered
+/// recipients, and `pass` when given), so nothing is lost, and reports it in
+/// [`RestoreReport::saved_first`]. If that commit fails, nothing is restored. `force`
+/// skips the commit and discards the edits. The live file is replaced in one step (a
+/// finished file renamed into place), never written over in place.
 pub fn restore_ex(
     path: &Path,
     version: Option<u32>,
@@ -1661,16 +1671,25 @@ pub fn restore_ex(
             ));
         }
     }
+    let saved_first = if force {
+        None
+    } else {
+        save_unsaved_edits(&live, &vault_dir, &chart, pass)?
+    };
     if let Some(parent) = live.parent() {
         fs::create_dir_all(parent).map_err(|e| crate::Error::Msg(e.to_string()))?;
     }
-    fs::write(&live, &plain).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    let mut outs = crate::out_guard::Outputs::new(&[&seal_path], true);
+    let work = outs.add(&live)?;
+    fs::write(&work, &plain).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    outs.place()?;
     Ok(RestoreReport {
         version: n,
         digest,
         size: plain.len() as u64,
         path: live,
         mended,
+        saved_first,
     })
 }
 
@@ -1744,7 +1763,43 @@ fn restore_tree(
         size,
         path: live.to_path_buf(),
         mended,
+        saved_first: None,
     })
+}
+
+/// Single-file vault: when `live` is a file whose bytes match no saved version, commit
+/// it as the next version so a restore cannot lose it. Returns that version number.
+/// The file is read into memory once, as `vault commit` does. A live path that is a
+/// symbolic link or anything other than a regular file is refused (nothing restored).
+fn save_unsaved_edits(
+    live: &Path,
+    vault_dir: &Path,
+    chart: &Chart,
+    pass: Option<&str>,
+) -> Result<Option<u32>> {
+    let Ok(meta) = fs::symlink_metadata(live) else {
+        return Ok(None);
+    };
+    if !meta.is_file() {
+        return Err(crate::Error::Msg(format!(
+            "live path {} is not a regular file; nothing was restored",
+            crate::shown::name(&live.to_string_lossy())
+        )));
+    }
+    let data = fs::read(live).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    let digest = sha256(&data);
+    if chart.versions.iter().any(|v| v.digest == digest) {
+        return Ok(None);
+    }
+    let r = commit_bytes(live, vault_dir, &data, Mode::Reflection, pass, false, &[])
+        .map_err(|e| {
+            crate::Error::Msg(format!(
+                "{} has unsaved edits and they could not be saved as a new version first ({e}); \
+                 nothing was restored. Save them with `sigil vault commit`, or add --force to discard them",
+                crate::shown::name(&live.to_string_lossy())
+            ))
+        })?;
+    Ok(Some(r.version))
 }
 
 /// True when a classic `.sg1` still opens within mend budget but shards/Merkle
