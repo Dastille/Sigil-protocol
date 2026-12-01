@@ -373,6 +373,9 @@ fn json_ctx(cmd: &Cmd) -> Option<(&'static str, Option<PathBuf>)> {
         Cmd::Vault {
             cmd: VaultCmd::Versions { json: true, .. },
         } => Some(("vault versions", None)),
+        Cmd::Vault {
+            cmd: VaultCmd::Export { json: true, .. },
+        } => Some(("vault export", None)),
         Cmd::Mend {
             json: true,
             scan: true,
@@ -1336,6 +1339,10 @@ enum VaultCmd {
         /// (repeatable; first line, owner-only permissions). Keeps it off the command line.
         #[arg(long = "ward-file", value_name = "PATH=PWFILE")]
         ward_file: Vec<String>,
+        /// Folder only: store each distinct file once and share it between versions
+        /// (shared-file layout; much smaller when most files stay the same). Not locked.
+        #[arg(long)]
+        shared: bool,
     },
     /// Report drift of live bytes vs tip true-name (match | changed | missing-seal | missing-live).
     Status {
@@ -1387,6 +1394,20 @@ enum VaultCmd {
         /// Light auto-prune: discard without --cold
         #[arg(long = "force-drop")]
         force_drop: bool,
+    },
+    /// Write one version (default: tip) as a standalone .sg1 that opens without the vault.
+    Export {
+        /// Live file or folder (or its Codex)
+        path: PathBuf,
+        /// Version number (default: tip)
+        #[arg(long)]
+        version: Option<u32>,
+        /// Output .sg1 (never overwritten)
+        #[arg(short = 'o', long)]
+        output: PathBuf,
+        /// Machine-readable result on stdout (one JSON line); human lines go to stderr
+        #[arg(long)]
+        json: bool,
     },
     /// List version stack (v1…tip) from the chart.
     Versions {
@@ -6251,6 +6272,7 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
             writable,
             json: _,
         } => {
+            sigil::shared::refuse_if_shared(&input, "mount")?;
             let pass = pass.or(pass_file);
             let pass = resolve_pass(pass, talisman)?;
             let identities = load_identities(&identity)?;
@@ -6591,13 +6613,24 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             to,
             ward,
             ward_file,
+            shared,
             json,
         } => {
             let pass = pass.or(pass_file);
             let pass = resolve_pass(pass, talisman)?;
             let recipients = load_recipients(&to)?;
             let wards = parse_wards(&ward, &ward_file, true)?;
-            let report = vault_track_ex(&path, mode.into(), pass.as_deref(), &recipients, &wards)?;
+            let report = if shared {
+                sigil::vault_track_shared(
+                    &path,
+                    mode.into(),
+                    pass.as_deref(),
+                    &recipients,
+                    &wards,
+                )?
+            } else {
+                vault_track_ex(&path, mode.into(), pass.as_deref(), &recipients, &wards)?
+            };
             if json {
                 json_extra(&format!(
                     ",\"version\":{},\"size\":{},\"sha256\":\"{}\"",
@@ -6742,6 +6775,28 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             say!("{}", vault_format_status(&vault_status(&status_path)?));
+        }
+        VaultCmd::Export {
+            path,
+            version,
+            output,
+            json,
+        } => {
+            let r = sigil::vault_export(&path, version, &output)?;
+            if json {
+                json_extra(&format!(
+                    ",\"version\":{},\"size\":{},\"output\":{}",
+                    r.version,
+                    r.size,
+                    jq(&r.out.to_string_lossy())
+                ));
+            }
+            say!(
+                "vault export → {}  v{}  {} bytes",
+                r.out.display(),
+                r.version,
+                r.size
+            );
         }
         VaultCmd::Versions { path, json } => {
             let c = vault_list_versions(&path)?;

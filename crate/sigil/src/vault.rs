@@ -828,6 +828,7 @@ fn entry_by_n(chart: &Chart, n: u32) -> Result<&VersionEntry> {
 
 /// Path to the tip version seal (`vN.sg1`) for a live file or `.sgv` chart dir.
 pub fn tip_seal_path(path: &Path) -> Result<(PathBuf, u32)> {
+    crate::shared::refuse_if_shared(path, "this command")?;
     let (_live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
         return Err(crate::Error::Msg(format!(
@@ -877,6 +878,11 @@ pub fn track_ex(
     recipients: &[PublicIdentity],
     wards: &[(String, String)],
 ) -> Result<TrackReport> {
+    if crate::shared::detect(live).is_some() {
+        return Err(crate::Error::Msg(
+            "already tracked as a shared-file vault. Use `sigil vault commit` for a new version.".into(),
+        ));
+    }
     if live.is_dir() {
         return track_dir(live, mode, pass, recipients, wards);
     }
@@ -1086,7 +1092,7 @@ fn seal_tree_version(
 /// Make `dst` mirror `src` (non-dot files): copy every file (with its permissions and
 /// modified time), create the empty folders of `src`, delete files absent from `src`,
 /// drop dirs left empty. Dotfiles in `dst` are never touched.
-fn sync_tree(src: &Path, dst: &Path) -> Result<()> {
+pub(crate) fn sync_tree(src: &Path, dst: &Path) -> Result<()> {
     fs::create_dir_all(dst).map_err(|e| crate::Error::Msg(e.to_string()))?;
     let (src_files, src_empties) = crate::folder::tree_files_and_empties(src)?;
     let keep: std::collections::HashSet<&str> = src_files.iter().map(|(r, _)| r.as_str()).collect();
@@ -1156,6 +1162,9 @@ fn seal_version(
 
 /// Drift of live vs tip true-name.
 pub fn status(path: &Path) -> Result<StatusReport> {
+    if crate::shared::detect(path).is_some() {
+        return crate::shared::status(path);
+    }
     let (live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
         return Ok(StatusReport {
@@ -1252,6 +1261,10 @@ pub fn commit_ex(
     recipients: &[PublicIdentity],
     wards: &[(String, String)],
 ) -> Result<CommitReport> {
+    if crate::shared::detect(path).is_some() {
+        shared_options_ok(mode, pass, recipients, wards)?;
+        return crate::shared::commit(path, force);
+    }
     let (live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
         return Err(crate::Error::Msg(format!(
@@ -1576,6 +1589,9 @@ fn read_export_payload(export_dir: &Path) -> Result<Vec<u8>> {
 
 /// List versions from the chart (full retention).
 pub fn list_versions(path: &Path) -> Result<Chart> {
+    if crate::shared::detect(path).is_some() {
+        return crate::shared::versions(path);
+    }
     let (_live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
         return Err(crate::Error::Msg(format!(
@@ -1617,6 +1633,10 @@ pub fn restore_ex(
     wards: &[(String, String)],
     force: bool,
 ) -> Result<RestoreReport> {
+    if crate::shared::detect(path).is_some() {
+        shared_options_ok(Mode::Reflection, pass, &[], wards)?;
+        return crate::shared::restore(path, version, force);
+    }
     let (live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
         return Err(crate::Error::Msg(format!(
@@ -1837,6 +1857,7 @@ pub fn prune_with(
     cold: Option<&Path>,
     force_drop: bool,
 ) -> Result<PruneReport> {
+    crate::shared::refuse_if_shared(path, "vault prune")?;
     if keep == 0 {
         return Err(crate::Error::Msg("--keep must be ≥ 1".into()));
     }
@@ -1915,6 +1936,7 @@ pub struct RemoveVersionReport {
 
 /// `<container>/cold` for a vault that lives in a `name.sigil/` container.
 pub fn cold_here(path: &Path) -> Result<PathBuf> {
+    crate::shared::refuse_if_shared(path, "--cold-here")?;
     let (_live, vault_dir) = resolve_paths(path)?;
     if !is_container_vault_dir(&vault_dir) {
         return Err(crate::Error::Msg(
@@ -1938,6 +1960,7 @@ pub fn remove_version(
     force_drop: bool,
     dry_run: bool,
 ) -> Result<RemoveVersionReport> {
+    crate::shared::refuse_if_shared(path, "vault remove")?;
     let (_live, vault_dir) = resolve_paths(path)?;
     let mut chart = load_chart(&vault_dir)?;
     let entry = entry_by_n(&chart, n)?.clone();
@@ -2023,6 +2046,7 @@ fn cold_archive_version(vault_dir: &Path, entry: &VersionEntry, cold_root: &Path
 
 /// Read retention policy from a live path / `.sgv`.
 pub fn get_retention(path: &Path) -> Result<RetentionPolicy> {
+    crate::shared::refuse_if_shared(path, "vault retention")?;
     let (_live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
         return Err(crate::Error::Msg(format!(
@@ -2035,6 +2059,7 @@ pub fn get_retention(path: &Path) -> Result<RetentionPolicy> {
 
 /// Set chart retention (`full` or `light` with keep≥1) and rewrite CHART.
 pub fn set_retention(path: &Path, policy: RetentionPolicy) -> Result<RetentionPolicy> {
+    crate::shared::refuse_if_shared(path, "vault retention")?;
     if let RetentionPolicy::Light { keep } = policy {
         if keep == 0 {
             return Err(crate::Error::Msg("light --keep must be ≥ 1".into()));
@@ -2055,6 +2080,9 @@ pub fn set_retention(path: &Path, policy: RetentionPolicy) -> Result<RetentionPo
 
 /// Remembered encrypt-to recipients for a vault (public keys only).
 pub fn get_recipients(path: &Path) -> Result<Vec<PublicIdentity>> {
+    if crate::shared::detect(path).is_some() {
+        return Ok(Vec::new());
+    }
     let (_live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
         return Err(crate::Error::Msg(format!(
@@ -2068,6 +2096,7 @@ pub fn get_recipients(path: &Path) -> Result<Vec<PublicIdentity>> {
 /// Replace remembered recipients (empty `recipients` = `--clear`: future versions go
 /// plain on purpose). Existing version seals are never rewritten.
 pub fn set_recipients(path: &Path, recipients: &[PublicIdentity]) -> Result<Vec<PublicIdentity>> {
+    crate::shared::refuse_if_shared(path, "vault recipients")?;
     let (_live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
         return Err(crate::Error::Msg(format!(
@@ -2126,12 +2155,97 @@ pub fn maybe_prune_after_commit(
     cold: Option<&Path>,
     force_drop: bool,
 ) -> Result<Option<PruneReport>> {
+    if crate::shared::detect(path).is_some() {
+        if keep_override.is_some() || cold.is_some() || force_drop {
+            return Err(crate::Error::Msg(
+                "--keep, --cold and --force-drop are not available for a shared-file vault yet".into(),
+            ));
+        }
+        return Ok(None);
+    }
     let (_live, vault_dir) = resolve_paths(path)?;
     let chart = load_chart(&vault_dir)?;
     let Some(keep) = commit_prune_keep(&chart, keep_override) else {
         return Ok(None);
     };
     Ok(Some(prune_with(path, keep, cold, force_drop)?))
+}
+
+/// Options a shared-file vault cannot take yet: locking (`--pass`, `--to`, `--ward`) and
+/// modes other than Reflection.
+fn shared_options_ok(
+    mode: Mode,
+    pass: Option<&str>,
+    recipients: &[PublicIdentity],
+    wards: &[(String, String)],
+) -> Result<()> {
+    if pass.is_some() || !recipients.is_empty() || !wards.is_empty() {
+        return Err(crate::Error::Msg(
+            "a shared-file vault cannot be locked yet (no --pass, --to or --ward); use a vault in the default layout for locked versions".into(),
+        ));
+    }
+    if mode != Mode::Reflection {
+        return Err(crate::Error::Msg(
+            "a shared-file vault stores Reflection seals only (leave out --mode)".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Start a shared-file vault for the folder `live` (opt-in layout; see `docs/SHARED-VAULT.md`).
+pub fn track_shared(
+    live: &Path,
+    mode: Mode,
+    pass: Option<&str>,
+    recipients: &[PublicIdentity],
+    wards: &[(String, String)],
+) -> Result<TrackReport> {
+    shared_options_ok(mode, pass, recipients, wards)?;
+    if vault_dir_for(live).join(CHART_NAME).is_file() {
+        return Err(crate::Error::Msg(format!(
+            "already tracked in the default layout ({}); the layout of an existing vault does not change",
+            vault_dir_for(live).display()
+        )));
+    }
+    crate::shared::track(live)
+}
+
+/// Write one version (default: tip) as a standalone `.sg1` at `out`, which opens without
+/// the vault. Default layout: a byte copy of that version's seal. Shared-file layout: a
+/// new Tome built from the checked items. Never overwrites `out`.
+pub fn export(path: &Path, version: Option<u32>, out: &Path) -> Result<crate::shared::ExportReport> {
+    if crate::shared::detect(path).is_some() {
+        return crate::shared::export(path, version, out);
+    }
+    let (_live, vault_dir) = resolve_paths(path)?;
+    if !vault_dir.join(CHART_NAME).is_file() {
+        return Err(crate::Error::Msg(format!(
+            "not tracked (no {})",
+            vault_dir.display()
+        )));
+    }
+    let chart = load_chart(&vault_dir)?;
+    let entry = entry_by_n(&chart, version.unwrap_or(chart.tip))?.clone();
+    let seal = seal_path_in(&vault_dir, &entry.seal);
+    if out.exists() {
+        return Err(crate::Error::Msg(format!(
+            "{} already exists; nothing was written",
+            out.display()
+        )));
+    }
+    let part = crate::folder::scratch_beside(out, "part");
+    let res = fs::copy(&seal, &part)
+        .map_err(|e| crate::Error::Msg(format!("copy v{}: {e}", entry.n)))
+        .and_then(|_| fs::rename(&part, out).map_err(|e| crate::Error::Msg(e.to_string())));
+    if res.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    res?;
+    Ok(crate::shared::ExportReport {
+        version: entry.n,
+        size: entry.size,
+        out: out.to_path_buf(),
+    })
 }
 
 pub fn format_status(s: &StatusReport) -> String {
