@@ -37,6 +37,32 @@
 - Not covered yet: `sign` (rewrites `file.sg1.sig`), `deluge` and `scatter` (add pieces to a
   folder), `unseal --salvage` and constellation restores keep their earlier behaviour.
 
+### Messages
+
+- The most common input mistakes now get a plain message that names the path and says what
+  to do, instead of a raw system message such as `No such file or directory (os error 2)`.
+  Exit codes are unchanged. No format change.
+  - A missing input: `Can't find phot.jpg. Check the name (similar names here: photo.jpg)`
+    for `inscribe`, `unseal`, `scry`, `verify` and `mend` (also a missing second copy for
+    `mend`). Up to 3 similar names from the same folder are listed; at most 2048 folder
+    entries are read. This is checked before any passphrase is asked for, so
+    `--pass -` no longer prompts first, and a `--pass-file` pipe is not read.
+  - A missing output folder: `cannot write out/m.sg1: the folder out does not exist.
+    Create it first, or choose another output path`.
+  - A folder where a Sigil Archive is expected: `album is a folder, not a file`, with
+    `sigil inscribe album` and `sigil gather` as next steps. A Codex (`name.sigil/`) gets
+    `This folder is a Codex. Check it with: sigil doctor essay.txt.sigil`.
+  - A file that is not a Sigil Archive at all, given to `scry`, `verify`, `unseal` or a
+    one-copy `mend`: `photo.jpg is not a Sigil Archive (.sg1). To wrap it: sigil inscribe
+    photo.jpg`, instead of "too damaged" and a suggestion to combine copies. This only
+    rewords the error after the normal read and all header recovery have already failed,
+    and only when the first and last 1 MiB hold no Sigil marker and real content (not one
+    repeated byte, as a zero-filled disk leaves), and the name does not end in `.sg1`,
+    `.sga`, `.sgp`, `.mana`, `.sgwk`, `.sgk` or `.sig`. A damaged archive keeps its damage
+    message; a corpus of 506 damaged-archive runs (header, Keystone, tail and middle wiped,
+    bit flips, truncation, under `.sg1` and other names) gave the same output and exit code
+    as before.
+
 ### Security
 
 - `ed25519-dalek` and `x25519-dalek` are now version 3, which brings in `curve25519-dalek`

@@ -2570,11 +2570,20 @@ impl clap::builder::TypedValueParser for PassParser {
     }
 }
 
+/// While set, `--pass -` is parsed without asking and `--pass-file` without reading (empty
+/// placeholders): `main` first parses once this way to check the input file exists before
+/// anyone is asked to type a passphrase, and keeps it set when that check fails (the
+/// command then does not run).
+static DEFER_PROMPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn pass_arg(v: &str, confirm: bool) -> Result<String, String> {
     if v.trim().is_empty() {
         return Err(EMPTY_PASS.into());
     }
     if v == "-" {
+        if DEFER_PROMPT.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(String::new());
+        }
         return prompt_pass("Passphrase: ", confirm).map_err(|e| e.to_string());
     }
     Err(LITERAL_PASS_REFUSED.into())
@@ -2592,7 +2601,12 @@ you can read, e.g. --pass-file <(pass show sigil)) or --pass - (type it, hidden)
 const PASS_FILE_MAX: u64 = 64 * 1024;
 
 /// `--pass-file PATH` (and `--seal-pass-file`): the passphrase from [`read_pass_file`].
+/// Not read during `main`'s first, check-only parse ([`DEFER_PROMPT`]): a pipe such as
+/// `<(pass show sigil)` can be read only once.
 fn parse_pass_file(v: &str) -> Result<String, String> {
+    if DEFER_PROMPT.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(String::new());
+    }
     read_pass_file(Path::new(v)).map(|p| p.as_str().to_owned())
 }
 
@@ -3617,7 +3631,79 @@ fn mend_failed(input: &Path, why: &str) -> String {
     )
 }
 
+/// "Can't find X" for a missing input of inscribe / unseal / scry / verify / mend (exit 1,
+/// as before), checked before any passphrase prompt, key file or Ward is read.
+fn missing_input(cmd: &Cmd) -> Option<Box<dyn std::error::Error>> {
+    let inputs: Vec<&PathBuf> = match cmd {
+        Cmd::Seal { input, .. }
+        | Cmd::Unseal { input, .. }
+        | Cmd::Scry { input, .. }
+        | Cmd::Verify { input, .. } => vec![input],
+        Cmd::Mend { input, more, .. } => std::iter::once(input).chain(more).collect(),
+        _ => return None,
+    };
+    inputs
+        .into_iter()
+        .find_map(|p| sigil::input_check::missing(p))
+        .map(|m| hinted_err(m, Vec::new(), 1))
+}
+
+/// The input of a command that reads a Sigil Archive (unseal / scry / verify / mend), and
+/// whether a not-a-Sigil wording may apply (not a mend that pools more copies).
+fn read_input(cmd: &Cmd) -> Option<(PathBuf, bool)> {
+    match cmd {
+        Cmd::Unseal { input, .. } | Cmd::Scry { input, .. } | Cmd::Verify { input, .. } => {
+            Some((input.clone(), true))
+        }
+        Cmd::Mend { input, more, .. } => Some((input.clone(), more.is_empty())),
+        _ => None,
+    }
+}
+
+/// Reword three raw errors of a reading command, keeping each exit code: a folder given
+/// as the archive ("Is a directory"), a missing file, and a file with no header left that
+/// holds no Sigil marker at all (see [`sigil::input_check::not_a_sigil`]). Only the
+/// wording changes; the read and any repair already ran and failed. Other errors pass.
+fn reword_input_error(
+    e: Box<dyn std::error::Error>,
+    ctx: Option<&(PathBuf, bool)>,
+) -> Box<dyn std::error::Error> {
+    let Some((input, single)) = ctx else {
+        return e;
+    };
+    let msg = e.to_string();
+    let code = e
+        .downcast_ref::<HintedError>()
+        .map(|h| h.exit_code)
+        .unwrap_or_else(|| classify_exit(&msg));
+    // The error is exactly what reading the input itself gives (a bare system message, in
+    // whatever language the system uses). Only tried for a folder or a missing path, where
+    // the read fails at once without loading anything.
+    let is_input_read_error = || {
+        (input.is_dir() || fs::symlink_metadata(input).is_err())
+            && fs::read(input).err().is_some_and(|r| r.to_string() == msg)
+    };
+    if is_input_read_error() {
+        if let Some((m, hints)) = sigil::input_check::folder(input) {
+            return hinted_err(m, hints, code);
+        }
+        if let Some(m) = sigil::input_check::missing(input) {
+            return hinted_err(m, Vec::new(), code);
+        }
+    }
+    if *single && msg.contains(sigil::input_check::NO_HEADER_LEFT) {
+        if let Some(m) = sigil::input_check::not_a_sigil(input) {
+            return hinted_err(m, Vec::new(), code);
+        }
+    }
+    e
+}
+
 fn main() {
+    // Parse once without asking for a passphrase, to refuse a missing input first.
+    DEFER_PROMPT.store(true, std::sync::atomic::Ordering::Relaxed);
+    let early = Cli::try_parse().ok().and_then(|c| missing_input(&c.cmd));
+    DEFER_PROMPT.store(early.is_some(), std::sync::atomic::Ordering::Relaxed);
     let mut cli = Cli::parse();
     if let Some(p) = cli.identity_pass_file.take() {
         let _ = ID_PASS.set(zeroize::Zeroizing::new(p));
@@ -3664,7 +3750,11 @@ fn main() {
         HUMAN_TO_STDERR.store(true, std::sync::atomic::Ordering::Relaxed);
         sigil::set_human_to_stderr(true);
     }
-    let res = run(cli);
+    let input_ctx = read_input(&cli.cmd);
+    let res = match early {
+        Some(e) => Err(e),
+        None => run(cli).map_err(|e| reword_input_error(e, input_ctx.as_ref())),
+    };
     let extra = JSON_EXTRA.lock().map(|g| g.clone()).unwrap_or_default();
     match (res, jctx) {
         (Ok(()), None) => {}

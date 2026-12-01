@@ -23,9 +23,12 @@ pub const EXISTS: &str = "already exists, so nothing was written";
 /// Part of every refusal message: the output is one of the command's inputs.
 pub const SAME_AS_INPUT: &str = "is the same file as the input";
 
+/// Part of the message when the folder an output would go in does not exist.
+pub const NO_FOLDER: &str = "does not exist. Create it first, or choose another output path";
+
 /// True for an error message from this guard (not damage, not a key problem).
 pub fn is_refusal(msg: &str) -> bool {
-    msg.contains(EXISTS) || msg.contains(SAME_AS_INPUT)
+    msg.contains(EXISTS) || msg.contains(SAME_AS_INPUT) || msg.contains(NO_FOLDER)
 }
 
 fn shown(p: &Path) -> String {
@@ -165,6 +168,13 @@ impl Outputs {
             }
         }
         let dir = hidden_dir(&parent).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound && !parent.exists() {
+                return Error::Msg(format!(
+                    "cannot write {}: the folder {} {NO_FOLDER}",
+                    shown(output),
+                    shown(&parent)
+                ));
+            }
             Error::Msg(format!(
                 "cannot write {}: folder {}: {e}",
                 shown(output),
@@ -292,6 +302,18 @@ mod tests {
         o.place().unwrap();
         assert_eq!(fs::read(&out).unwrap(), b"new");
         assert_eq!(entries(&d), vec!["keep.txt".to_string()]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn missing_output_folder_is_named() {
+        let d = scratch("nofolder");
+        let out = d.join("not-here").join("m.sg1");
+        let mut o = Outputs::new(&[], false);
+        let e = o.add(&out).unwrap_err().to_string();
+        assert!(e.contains("not-here") && e.contains(NO_FOLDER), "{e}");
+        assert!(is_refusal(&e));
+        assert!(!d.join("not-here").exists());
         fs::remove_dir_all(&d).unwrap();
     }
 
