@@ -2223,7 +2223,7 @@ pub fn list_tome_contents(input: &Path) -> Option<crate::identify::TomePeek> {
     let entries = list_dir_pack(input).ok()?;
     let files: Vec<(String, u64)> = entries
         .into_iter()
-        .map(|e| (e.path, e.orig.unwrap_or(0)))
+        .map(|e| (e.path, e.orig.unwrap_or(crate::identify::SIZE_UNKNOWN)))
         .collect();
     let members = files.len() as u64;
     let empty = if ver == DIR_VER_PROTECTED_DETAILS {

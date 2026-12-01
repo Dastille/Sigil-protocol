@@ -3836,7 +3836,36 @@ fn reword_input_error(
     e
 }
 
+/// `sigil --help`, `sigil help` and `sigil --version` at a terminal start with the Sigil mark
+/// (or the plain wordmark when the terminal is narrow). A pipe or file gets no logo and the
+/// text clap prints, unchanged. Never part of the `scry` view.
+fn show_brand_banner() {
+    use std::io::IsTerminal;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [arg] = args.as_slice() else { return };
+    let is_help = matches!(arg.as_str(), "-h" | "--help" | "help");
+    let is_version = matches!(arg.as_str(), "-V" | "--version");
+    if !(is_help || is_version) || !std::io::stdout().is_terminal() {
+        return;
+    }
+    let style = sigil::card::CardStyle::from_env(true, term_cols());
+    let style = sigil::card::CardStyle {
+        color: style.color && std::env::var_os("NO_COLOR").is_none(),
+        ..style
+    };
+    if is_version {
+        let side = vec![
+            format!("sigil {}", env!("CARGO_PKG_VERSION")),
+            format!("commit {}", env!("SIGIL_GIT_COMMIT")),
+        ];
+        println!("{}", sigil::logo::banner(&style, &side));
+        std::process::exit(0);
+    }
+    println!("{}\n", sigil::logo::banner(&style, &[]));
+}
+
 fn main() {
+    show_brand_banner();
     // Parse once without asking for a passphrase, to refuse a missing input first.
     DEFER_PROMPT.store(true, std::sync::atomic::Ordering::Relaxed);
     let early = Cli::try_parse().ok().and_then(|c| missing_input(&c.cmd));
@@ -3922,7 +3951,8 @@ fn main() {
                 if minimal == 0 {
                     eprintln!("{}", sigil::shown::line(&h.msg));
                 }
-                if j.is_none() && !h.hints.is_empty() {
+                // The minimal view states facts only; the next steps are behind --details.
+                if j.is_none() && !h.hints.is_empty() && minimal == 0 {
                     eprintln!("\nWhat you can try:");
                     use std::io::IsTerminal;
                     let tty = std::io::stderr().is_terminal();

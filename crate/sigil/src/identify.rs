@@ -393,6 +393,10 @@ pub struct SkyFacts {
     pub unique: u64,
 }
 
+/// A member's size in [`TomePeek::files`] when it has a Ward of its own: the size is inside
+/// that lock, and `0` would be a false size.
+pub const SIZE_UNKNOWN: u64 = u64::MAX;
+
 /// A Tome's folder list, read without a key when that is possible.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TomePeek {

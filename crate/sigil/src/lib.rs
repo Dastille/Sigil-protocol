@@ -33,6 +33,7 @@ pub mod identify;
 pub mod input_check;
 mod keys;
 mod kit;
+pub mod logo;
 mod mds;
 mod merkle;
 mod mount;

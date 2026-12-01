@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! ╭──────────────────────────────────────────────────────────────╮
-//! │ SIGIL ARCHIVE · Seal                     NO LOCK  ✓ HEALTHY  │
+//! │ SIGIL ARCHIVE · Seal                     NO LOCK  ✔ HEALTHY  │
 //! ├─ IDENTITY ───────────────────────────────────────────────────┤
 //! │   Type         Sigil Archive, one file                       │
 //! │   Name         photo.jpg                                     │
@@ -86,7 +86,7 @@ impl CardStyle {
     }
 
     /// Bold brand emerald for the default-view kind title, or empty when colour is off.
-    fn accent_code(&self) -> &'static str {
+    pub(crate) fn accent_code(&self) -> &'static str {
         if !self.color {
             return "";
         }
@@ -98,7 +98,7 @@ impl CardStyle {
     }
 
     /// Brand emerald for the default-view hairline (not bold, not faint).
-    fn hair_code(&self) -> &'static str {
+    pub(crate) fn hair_code(&self) -> &'static str {
         if !self.color {
             return "";
         }
@@ -132,7 +132,7 @@ pub struct Row {
     pub value: String,
     /// Colors the value when set.
     pub tone: Option<Tone>,
-    /// Put the tone's symbol (✓ ⚠ ✗) before the value.
+    /// Put the tone's symbol (✔ ⚠ ✗) before the value.
     pub mark: bool,
 }
 
@@ -220,26 +220,17 @@ fn repair_text(l: &Label) -> String {
     )
 }
 
-/// Plain-word features of a label (Keystone and Ember explained). Facts already shown in
-/// another row (the lock, hidden name and size) are not repeated here.
+/// Plain-word features of a label. Facts already shown in another row (the lock, hidden
+/// name and size, the label copies) are not repeated here.
 fn label_features(l: &Label, archive: bool, out: &mut Vec<String>) {
     if l.compressed {
         out.push("compressed".into());
-    }
-    if l.keystone {
-        out.push("Keystone: spare copies of the label, so a damaged front still reads".into());
-    }
-    if l.ember {
-        out.push("Ember: a copy of the label inside every piece".into());
     }
     if l.covenant {
         out.push("covenant attached".into());
     }
     if l.private_label && archive {
         out.push("whether it is padded is inside the lock too".into());
-    }
-    if l.from_spare {
-        out.push("front label damaged: read from a spare copy (Keystone)".into());
     }
 }
 
@@ -537,6 +528,20 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
             };
             c.integrity.insert(0, row("Repair data", line));
         }
+        let copies = label_copies_text(l);
+        let at = usize::from(c.integrity.first().is_some_and(|r| r.key == "Repair data"));
+        c.integrity.insert(
+            at,
+            if l.from_spare {
+                toned(
+                    "Label",
+                    format!("front copy damaged; read from a spare copy ({copies})"),
+                    Tone::Warn,
+                )
+            } else {
+                row("Label", copies)
+            },
+        );
         label_features(l, a.what == What::Archive, &mut c.features);
     } else if matches!(a.what, What::Archive | What::LargeFile | What::Tome) {
         c.protection.push(row("Lock", "unknown (label unreadable)"));
@@ -638,7 +643,7 @@ const ASCII: Glyphs = Glyphs {
 /// Symbol for a tone: each reads on its own, without color.
 fn mark(t: Tone, unicode: bool) -> &'static str {
     match (t, unicode) {
-        (Tone::Good, true) => "✓",
+        (Tone::Good, true) => "✔",
         (Tone::Warn, true) => "⚠",
         (Tone::Bad, true) => "✗",
         (Tone::Neutral, true) => "·",
@@ -772,9 +777,11 @@ const KEY: &str = "38;5;248";
 /// normal text). 6.53:1 on #000, 5.32:1 on #1A1B26.
 const ACCENT_TRUE: &str = "1;38;2;51;162;110";
 const HAIR_TRUE: &str = "38;2;51;162;110";
-/// Nearest xterm-256 cube cell to #33A26E: index 71, #5FAF5F.
-const ACCENT_256: &str = "1;38;5;71";
-const HAIR_256: &str = "38;5;71";
+/// xterm-256 cube cell 29 (#00875F, hue 158°): the stand-in that keeps 4.6:1 on black,
+/// 3.8:1 on #1A1B26 and 4.5:1 on white. The nearest cell to #33A26E by distance (71,
+/// #5FAF5F) drops to 2.7:1 on white, so it is not used.
+const ACCENT_256: &str = "1;38;5;29";
+const HAIR_256: &str = "38;5;29";
 /// Basic green, last resort when the terminal has neither truecolor nor 256 colours.
 const ACCENT_BASIC: &str = "1;32";
 const HAIR_BASIC: &str = "32";
@@ -1045,6 +1052,9 @@ const EDGE: usize = 1;
 struct Ln {
     plain: String,
     styled: String,
+    /// Columns this line needs when its right-hand part (a size or the health badge) is
+    /// pushed to the card's right edge. `None` for lines that are not padded to the edge.
+    need: Option<usize>,
 }
 
 impl Ln {
@@ -1052,6 +1062,7 @@ impl Ln {
         Ln {
             plain: String::new(),
             styled: String::new(),
+            need: None,
         }
     }
     fn add(&mut self, st: &CardStyle, code: &str, text: &str) -> &mut Ln {
@@ -1108,7 +1119,7 @@ fn build_folder_tree(files: &[(String, u64)], empty: &[String]) -> TNode {
         if parts.is_empty() {
             continue;
         }
-        root.size = root.size.saturating_add(*size);
+        root.size = merge_size(root.size, *size);
         root.files = root.files.saturating_add(1);
         let mut cur = &mut root;
         for (i, part) in parts.iter().enumerate() {
@@ -1124,7 +1135,7 @@ fn build_folder_tree(files: &[(String, u64)], empty: &[String]) -> TNode {
                 cur.files = 1;
             } else {
                 cur.is_dir = true;
-                cur.size = cur.size.saturating_add(*size);
+                cur.size = merge_size(cur.size, *size);
                 cur.files = cur.files.saturating_add(1);
             }
         }
@@ -1150,8 +1161,36 @@ fn build_folder_tree(files: &[(String, u64)], empty: &[String]) -> TNode {
     root
 }
 
-/// Width of the right-aligned size column on a tree line.
-const SIZE_W: usize = 10;
+/// Width of the right-aligned size column on a tree line (`1023.9 KiB+`).
+const SIZE_W: usize = 11;
+
+/// Sizes in a Tome's list are bytes, with two markers above any real size: a file that
+/// has a Ward of its own has no size without that key ([`SIZE_UNKNOWN`]), and a folder or
+/// Tome that holds such a file adds up only the sizes it can see (`PARTIAL` bit set).
+const PARTIAL: u64 = 1 << 63;
+const SIZE_UNKNOWN: u64 = crate::identify::SIZE_UNKNOWN;
+
+/// Add `add` to a running total, keeping track of sizes that could not be read.
+fn merge_size(acc: u64, add: u64) -> u64 {
+    let partial = acc & PARTIAL != 0 || add == SIZE_UNKNOWN || add & PARTIAL != 0;
+    let known = if add == SIZE_UNKNOWN {
+        0
+    } else {
+        add & !PARTIAL
+    };
+    (acc & !PARTIAL).saturating_add(known).min(!PARTIAL) | if partial { PARTIAL } else { 0 }
+}
+
+/// The size column's text: `Ward` for a file with its own Ward, `+` after a partial total.
+fn tree_size_text(b: u64) -> String {
+    if b == SIZE_UNKNOWN {
+        "Ward".to_string()
+    } else if b & PARTIAL != 0 {
+        format!("{}+", crate::pretty::human_bytes(b & !PARTIAL))
+    } else {
+        crate::pretty::human_bytes(b)
+    }
+}
 
 /// Fixed width of the leading type word (`folder`, `Tome`, `file`, `star`, `(empty)`).
 const TYPE_W: usize = 8;
@@ -1290,12 +1329,10 @@ fn tree_line(
         }
     }
     if let Some(b) = size {
+        // Two columns between the name and the size is the least that reads as a gap.
+        ln.need = Some(cols(&ln.plain) + 2 + SIZE_W);
         ln.pad_to(w.saturating_sub(SIZE_W));
-        ln.add(
-            st,
-            DIM,
-            &format!("{:>w$}", crate::pretty::human_bytes(b), w = SIZE_W),
-        );
+        ln.add(st, DIM, &format!("{:>w$}", tree_size_text(b), w = SIZE_W));
     }
     out.push(ln);
 }
@@ -1321,7 +1358,7 @@ fn draw_tome_contents(
     } else {
         files.len() as u64
     };
-    let bytes: u64 = files.iter().map(|(_, b)| *b).sum();
+    let bytes: u64 = files.iter().fold(0, |a, (_, b)| merge_size(a, *b));
     if hidden {
         tree_line(
             out,
@@ -1378,7 +1415,7 @@ fn draw_tome_star(
     child_prefix: &str,
 ) {
     let n = peek.members.max(peek.files.len() as u64);
-    let bytes: u64 = peek.files.iter().map(|(_, b)| *b).sum();
+    let bytes: u64 = peek.files.iter().fold(0, |a, (_, b)| merge_size(a, *b));
     let name = trail.last().cloned().unwrap_or_default();
     if peek.hidden {
         tree_line(
@@ -1495,20 +1532,25 @@ impl Sym {
     }
 }
 
-/// How a row of pieces is drawn: one cell per piece, spaced when it fits.
+/// How a row of pieces is drawn: one cell per piece, a space between cells when the row
+/// fits that way (the approved look); packed cells when only that fits; and, past that,
+/// a count per kind of cell (`■×200 needed □×55 spare`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cells {
-    #[allow(dead_code)]
     Spaced,
     Tight,
-    /// Too many pieces for the line: counts only (`■×200 □×55`).
     Counts,
 }
 
+/// Longest spaced row: 32 pieces take 63 columns. More pieces than that pack tight, and
+/// more than a line holds become counts, so the row stays one line at 56 to 100 columns.
+const SPACED_MAX: usize = 32;
+
 fn cells_mode(total: u32, room: usize) -> Cells {
     let t = total as usize;
-    // Tight cells leave room for "N needed · M spare" on the same line.
-    if t <= room {
+    if t <= SPACED_MAX && t * 2 - 1 <= room {
+        Cells::Spaced
+    } else if t <= room {
         Cells::Tight
     } else {
         Cells::Counts
@@ -1544,7 +1586,15 @@ fn draw_cells(ln: &mut Ln, st: &CardStyle, y: &Sym, kinds: &[(char, &str)], mode
                 's' => y.spare,
                 _ => y.bad,
             };
+            let word = match k {
+                'd' => " needed",
+                's' => " spare",
+                _ => "",
+            };
             ln.add(st, code, &format!("{g}×{n}"));
+            if !word.is_empty() && !is_row_of_health(kinds) {
+                ln.add(st, DIM, word);
+            }
         }
         return cols(&ln.plain) - start;
     }
@@ -1562,6 +1612,11 @@ fn draw_cells(ln: &mut Ln, st: &CardStyle, y: &Sym, kinds: &[(char, &str)], mode
     cols(&ln.plain) - start
 }
 
+/// A health row (`intact`) mixes data and damaged cells; its counts need no words.
+fn is_row_of_health(kinds: &[(char, &str)]) -> bool {
+    kinds.iter().any(|(k, _)| *k == 'x')
+}
+
 fn health_code(t: Tone) -> &'static str {
     match t {
         Tone::Good => "32",
@@ -1569,6 +1624,21 @@ fn health_code(t: Tone) -> &'static str {
         Tone::Bad => "1;31",
         Tone::Neutral => "0",
     }
+}
+
+/// Plain words for how many copies of the label an archive carries: the front copy plus
+/// the Keystone copies, and one inside each piece (Ember).
+fn label_copies_text(l: &Label) -> String {
+    let copies = if l.keystone {
+        1 + crate::header::KEYSTONE_COPIES
+    } else {
+        1
+    };
+    let mut t = count(copies as u64, "copy", "copies");
+    if l.ember {
+        t.push_str(" + 1 in each piece");
+    }
+    t
 }
 
 /// The pieces of one archive body, as diagram lines: an optional label line (Keystone),
@@ -1591,44 +1661,26 @@ fn pieces_block(
     let caption_text = fold(caption_text, st.unicode);
     let total = l.total.max(1);
     let need = l.need.min(total);
-    // Keystone: the front label plus its spare copies. Ember is a compact
-    // fact on this row when present, never a second row of dots.
-    if l.keystone || l.ember {
+    // The label row appears only when something is off. Every archive Sigil writes carries
+    // the label four times (front plus Keystone copies) and once in each piece (Ember), so
+    // that default says nothing about this file. Shown: a damaged front label, or an older
+    // archive written without those copies.
+    if l.from_spare || !l.keystone || !l.ember {
         let mut ln = Ln::new();
         ln.add(st, DIM, &format!("{:<w$} ", "label", w = TYPE_W));
-        if l.keystone {
-            let copies = 1 + crate::header::KEYSTONE_COPIES;
-            if l.from_spare {
-                // The front label did not read: it was taken from a spare copy.
-                ln.add(st, health_code(Tone::Bad), y.bad);
-                ln.add(st, "", &vec![y.label; copies - 1].join(""));
-                used.push("bad");
+        if l.from_spare {
+            let code = if tone == Tone::Bad {
+                health_code(Tone::Bad)
             } else {
-                ln.add(st, "", &vec![y.label; copies].join(""));
-            }
-        }
-        if l.ember {
-            let mark = " + in every piece";
-            if cols(&ln.plain) + cols(mark) <= width {
-                ln.add(st, DIM, mark);
-            } else {
-                out.push(ln);
-                ln = Ln::new();
-                ln.pad_to(LEFT);
-                ln.add(st, DIM, "+ in every piece");
-            }
-            used.push("ember");
+                health_code(Tone::Warn)
+            };
+            ln.add(st, code, "front copy damaged; read from a spare copy");
+            used.push("bad");
+        } else {
+            ln.add(st, "", &label_copies_text(l));
         }
         out.push(ln);
-        if l.from_spare {
-            let mut fact = Ln::new();
-            fact.pad_to(LEFT);
-            fact.add(st, DIM, "front label damaged; read from a spare copy");
-            out.push(fact);
-        }
-        if l.keystone {
-            used.push("label");
-        }
+        used.push("label");
     }
     let room = width.saturating_sub(LEFT + 2);
     let mode = cells_mode(total, room);
@@ -1642,7 +1694,7 @@ fn pieces_block(
     let mut row = Ln::new();
     row.add(st, DIM, &format!("{:<w$} ", left, w = TYPE_W));
     draw_cells(&mut row, st, y, &kinds, mode);
-    if !caption_text.is_empty() {
+    if !caption_text.is_empty() && mode != Cells::Counts {
         let fact = format!("  {caption_text}");
         if cols(&row.plain) + cols(&fact) <= width {
             row.add(st, DIM, &fact);
@@ -1693,11 +1745,7 @@ fn pieces_block(
         out.push(ln);
         let mut fact = Ln::new();
         fact.pad_to(LEFT);
-        fact.add(
-            st,
-            DIM,
-            &format!("{live} intact, {bad} damaged or missing; {need} needed"),
-        );
+        fact.add(st, DIM, &format!("{live} intact, {bad} damaged or missing"));
         out.push(fact);
         used.push("bad");
     }
@@ -1707,12 +1755,23 @@ fn pieces_block(
 /// facts about this file, a structure diagram, and a hint to `--details`.
 /// Behaviour lives in the wiki and behind `--details`. `file` is the path as given.
 pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
+    let max = st.width.clamp(MIN_WIDTH, MAX_WIDTH).saturating_sub(EDGE);
+    // First pass at the widest allowed card to learn how wide the content really is; the
+    // card is then drawn that wide, so a short name is not stranded far from its size.
+    let (_, needed) = minimal_at(a, st, file, max);
+    let w = needed.clamp(MIN_CARD.min(max), max);
+    minimal_at(a, st, file, w).0
+}
+
+/// The narrowest a default-view card is drawn, whatever it holds.
+const MIN_CARD: usize = 44;
+
+fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (String, usize) {
     let full = card(
         a,
         file.and_then(|f| std::path::Path::new(f).file_name()?.to_str()),
     );
     let y = if st.unicode { &SYM_UNI } else { &SYM_ASCII };
-    let w = st.width.clamp(MIN_WIDTH, MAX_WIDTH).saturating_sub(EDGE);
     let mut out: Vec<Ln> = Vec::new();
     let mut used: Vec<&'static str> = Vec::new();
     let (kind, style) = kind_and_style(&fold(&full.title, st.unicode));
@@ -1720,7 +1779,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
 
     // Header: kind in brand emerald, optional dim style, optional identity
     // (constellation / atlas name, once), then the health badge. Colour the
-    // badge only when there is a problem; healthy is ✓ in the default foreground
+    // badge only when there is a problem; healthy is ✔ in the default foreground
     // so the brand green cannot be read as a health colour.
     let badge = full
         .badges
@@ -1730,7 +1789,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
     let badge_text = badge.map(|(b, t, _)| {
         let word = badge_word(b);
         if *t == Tone::Good && st.unicode {
-            format!("✓ {word}")
+            format!("✔ {word}")
         } else {
             word
         }
@@ -1754,6 +1813,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
         head.add(st, "", &shown);
     }
     if let Some(((_, t, _), text)) = badge.zip(badge_text.as_ref()) {
+        head.need = Some(cols(&head.plain) + 2 + cols(text));
         head.pad_to(w.saturating_sub(cols(text)));
         let code = if *t == Tone::Good || *t == Tone::Neutral {
             String::new()
@@ -1765,6 +1825,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
     out.push(head);
     let mut rule = Ln::new();
     rule.add(st, st.hair_code(), &y.h.repeat(w));
+    rule.need = Some(0);
     out.push(rule);
 
     let l = a
@@ -1778,16 +1839,24 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
             add_key(&mut out, st, "lock", &lock_fact(l));
         }
     }
+    if l.is_some_and(|l| l.covenant)
+        && matches!(a.what, What::Archive | What::LargeFile | What::Tome)
+    {
+        add_key(&mut out, st, "covenant", "attached");
+    }
     if let Signed::Valid(_) | Signed::Invalid(_) = a.signed {
-        if let Some(r) = full.integrity.iter().find(|r| r.key == "Signed") {
-            let code = if matches!(a.signed, Signed::Invalid(_)) {
-                health_code(Tone::Bad)
-            } else {
-                ""
+        if full.integrity.iter().any(|r| r.key == "Signed") {
+            // The fact and the key; whether to trust the key is for the reader.
+            let (code, text) = match &a.signed {
+                Signed::Valid(pk) => (
+                    "",
+                    format!("matches {} key {}", y.dot, crate::identify::short_key(pk)),
+                ),
+                _ => (health_code(Tone::Bad), "does not match".to_string()),
             };
             let mut ln = Ln::new();
             ln.add(st, DIM, &format!("{:<kw$} ", "signed", kw = TYPE_W));
-            ln.add(st, code, &fold(&r.value, st.unicode));
+            ln.add(st, code, &fold(&text, st.unicode));
             out.push(ln);
         }
     }
@@ -1835,7 +1904,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
                         Some(s),
                         "",
                     ),
-                    _ => tree_line(&mut out, st, y, w, "", "file", "", &extra, None, "(hidden)"),
+                    _ => tree_line(&mut out, st, y, w, "", "file", "(hidden)", &extra, None, ""),
                 }
             }
         }
@@ -1859,19 +1928,9 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
                         _ => {}
                     }
                 }
-                if let Some(path) = file.and_then(|f| std::path::Path::new(f).file_name()?.to_str())
-                {
-                    add_key(
-                        &mut out,
-                        st,
-                        "of",
-                        &format!("{} ({})", shown_name(path), ordinal(p.number)),
-                    );
-                }
             }
         }
         What::Mana => {
-            out.push(Ln::new());
             if let Some(m) = &a.mana {
                 add_key(
                     &mut out,
@@ -1882,14 +1941,58 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
             }
         }
         What::CodexVault | What::CodexLog => {
-            if let Some(n) = a.codex.as_ref().and_then(|c| c.name.as_deref()) {
-                out.push(Ln::new());
-                add_key(&mut out, st, "name", &crate::shown::name(n));
+            let x = a.codex.as_ref();
+            if let Some(n) = x.and_then(|c| c.name.as_deref()) {
+                let of = x
+                    .and_then(|c| c.vault_of)
+                    .filter(|_| a.what == What::CodexVault)
+                    .map(|k| format!(" {} {k}", y.dot))
+                    .unwrap_or_default();
+                add_key(
+                    &mut out,
+                    st,
+                    "name",
+                    &format!("{}{of}", crate::shown::name(n)),
+                );
+            }
+            // Opt-in features of this vault or log. Defaults (no lock, unsigned, plain
+            // entries) are not facts about it, so they get no row.
+            match (a.what, x) {
+                (What::CodexVault, Some(c)) if c.recipients.unwrap_or(0) > 0 => add_key(
+                    &mut out,
+                    st,
+                    "lock",
+                    &format!(
+                        "new versions locked to {}",
+                        count(c.recipients.unwrap_or(0), "identity key", "identity keys")
+                    ),
+                ),
+                (What::CodexLog, Some(c)) => {
+                    if let Some(pk) = c.signer {
+                        add_key(
+                            &mut out,
+                            st,
+                            "signed",
+                            &format!(
+                                "every entry {} key {}",
+                                y.dot,
+                                crate::identify::short_key(&pk)
+                            ),
+                        );
+                    }
+                    let opts: Vec<&str> = c.features.iter().map(|f| log_option(f)).collect();
+                    if !opts.is_empty() {
+                        add_key(&mut out, st, "options", &opts.join(&format!(" {} ", y.dot)));
+                    }
+                }
+                _ => {}
             }
         }
-        What::Tome | What::Atlas | What::Constellation => {
+        What::Tome | What::Constellation => {
             out.push(Ln::new());
         }
+        // An atlas has no lock row of its own, so nothing sits above its tree.
+        What::Atlas => {}
     }
 
     // Structure.
@@ -1920,6 +2023,8 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
                 TREE_PER,
             );
             if let Some(l) = l {
+                // The tree is the folder; the pieces are this archive. Keep them apart.
+                out.push(Ln::new());
                 let cap = repair_caption(l, "");
                 pieces_block(
                     &mut out, st, y, l, "pieces", &cap, a.live, tone, None, w, &mut used,
@@ -1981,23 +2086,22 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
         What::Mana => {
             if let Some(m) = &a.mana {
                 let k = m.info.source_symbols.max(1);
+                let need = count(k, "packet", "packets");
                 let mut ln = Ln::new();
                 ln.add(st, DIM, &format!("{:<kw$} ", "need", kw = TYPE_W));
-                let room = w.saturating_sub(LEFT + 2);
-                if (k as usize) * 2 <= room + 1 {
+                // One glyph per packet needed, this one marked, when they fit on the line
+                // beside the count; the count alone otherwise.
+                let room = w.saturating_sub(LEFT + 2 + cols(&need));
+                if (k as usize) * 2 <= room + 1 && k <= SPACED_MAX as u64 {
                     ln.add(st, "1", y.pkt_this);
                     for _ in 1..k {
                         ln.add(st, "", " ").add(st, DIM, y.pkt);
                     }
+                    ln.add(st, DIM, &format!("  {need}"));
                 } else {
-                    ln.add(st, "1", y.pkt_this);
-                    ln.add(st, DIM, &format!(" + {}×{}", y.pkt, k - 1));
+                    ln.add(st, "", &need);
                 }
                 out.push(ln);
-                let mut fact = Ln::new();
-                fact.pad_to(LEFT);
-                fact.add(st, DIM, &count(k, "packet", "packets"));
-                out.push(fact);
                 if let Some(n) = a.mana_beside {
                     add_key(&mut out, st, "have", &count(n, ".mana file", ".mana files"));
                 }
@@ -2107,6 +2211,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
                 }
             }
             if let (What::Constellation, Some(l)) = (a.what, l) {
+                out.push(Ln::new());
                 pieces_block(
                     &mut out,
                     st,
@@ -2142,9 +2247,9 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
     // and only when it was not already drawn as a check row.
     if check.is_none() {
         if let Some(s) = full.integrity.iter().find(|r| r.key == "Status") {
-            if tone != Tone::Good {
+            if let Some(fact) = status_fact(tone, &s.value).filter(|_| tone != Tone::Good) {
                 out.push(Ln::new());
-                let text = fold(&s.value, st.unicode);
+                let text = fold(&fact, st.unicode);
                 let prefix = if tone == Tone::Neutral {
                     String::new()
                 } else {
@@ -2175,10 +2280,50 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
         ln.add(st, DIM, &part);
         out.push(ln);
     }
-    out.into_iter()
+    let needed = out
+        .iter()
+        .map(|l| l.need.unwrap_or_else(|| cols(l.plain.trim_end())))
+        .max()
+        .unwrap_or(0);
+    let text = out
+        .into_iter()
         .map(|l| l.styled.trim_end().to_string())
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    (text, needed)
+}
+
+/// A segment-log option as a short phrase for the default view.
+fn log_option(feature: &str) -> &str {
+    if feature.starts_with("file names") {
+        "private index"
+    } else if feature.starts_with("new entries padded") {
+        "padded entries"
+    } else if feature.starts_with("each entry has") {
+        "key per entry"
+    } else if feature.starts_with("continues") {
+        "continues an earlier log"
+    } else {
+        feature
+    }
+}
+
+/// The default view's status line: a short fact the badge and the rows above do not
+/// already give, with no command to run and no advice (`NOT recoverable from this copy
+/// alone` keeps its qualifier: another copy may still be good). Commands live behind
+/// `--details`.
+fn status_fact(tone: Tone, text: &str) -> Option<String> {
+    let t = text
+        .find(" (run: ")
+        .map_or(text, |i| &text[..i])
+        .trim()
+        .to_string();
+    match tone {
+        Tone::Good => None,
+        Tone::Warn if t.starts_with("opens as it is") => Some("opens as it is".into()),
+        Tone::Neutral if t.starts_with("this piece could not be checked") => None,
+        _ => Some(t),
+    }
 }
 
 fn repair_caption(l: &Label, _what: &str) -> String {
@@ -2405,7 +2550,7 @@ mod tests {
                 depth: ColorDepth::True,
             },
         );
-        assert!(u.contains("\x1b[1;32m✓ HEALTHY\x1b[0m"), "{u}");
+        assert!(u.contains("\x1b[1;32m✔ HEALTHY\x1b[0m"), "{u}");
         assert!(u.contains("╭") && u.contains("├─ "), "{u}");
     }
 
@@ -2509,22 +2654,231 @@ mod tests {
                     "{s}"
                 );
             }
-            let label = line_of(&s, "label");
+            // Squares carry a space between them (the approved look).
+            assert!(row.contains("■ ■ ■") || need < 3, "{s}");
             assert!(
-                label.contains("◈◈◈◈") && label.contains("+ in every piece"),
-                "{s}"
+                !s.lines().any(|l| l.starts_with("label")),
+                "a healthy label is a default, not a fact: {s}"
             );
-            assert!(
-                !s.lines()
-                    .any(|l| l.contains('•') && !l.contains('■') && !l.contains('◈')),
-                "ember dots should not be a row of their own: {s}"
-            );
+            assert!(!s.contains('◈') && !s.contains('•'), "{s}");
             assert!(!s.contains("Signed") && !s.contains("IDENTITY"), "{s}");
         }
         // Too many pieces for a line: counts, still true.
         let a = about(What::Archive, Some(label(200, 255, Lock::None)));
         let s = minimal(&a, &plain(56, true), None);
-        assert!(line_of(&s, "pieces").contains("■×200 □×55"), "{s}");
+        assert!(
+            line_of(&s, "pieces").contains("■×200 needed □×55 spare"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn minimal_pieces_space_then_pack_then_count_and_never_overflow() {
+        // 16 pieces: spaced, the fact on the same line at 80 columns.
+        let a = about(What::Archive, Some(label(12, 16, Lock::None)));
+        let s = minimal(&a, &plain(80, true), None);
+        let row = line_of(&s, "pieces");
+        assert!(row.contains("■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ ■ □ □ □ □"), "{s}");
+        assert!(row.ends_with("12 needed · 4 spare"), "{s}");
+        // At 56 columns the fact moves under the squares, aligned to the value column.
+        let s = minimal(&a, &plain(56, true), None);
+        let lines: Vec<&str> = s.lines().collect();
+        let i = lines
+            .iter()
+            .position(|l| l.starts_with("pieces"))
+            .expect(&s);
+        assert_eq!(
+            lines[i + 1],
+            format!("{}12 needed · 4 spare", " ".repeat(LEFT)),
+            "{s}"
+        );
+        // Spaced up to the cap, packed beyond it, counts when a line cannot hold them.
+        for (total, glyphs_spaced) in [(32u32, true), (33, false), (60, false)] {
+            let a = about(What::Archive, Some(label(total - 4, total, Lock::None)));
+            let s = minimal(&a, &plain(100, true), None);
+            let row = line_of(&s, "pieces");
+            assert_eq!(row.contains("■ ■"), glyphs_spaced, "{total}: {s}");
+            assert_eq!(row.matches('■').count() as u32, total - 4, "{total}: {s}");
+            assert!(s.lines().all(|l| cols(l) <= 100 - EDGE), "{total}: {s}");
+        }
+        let a = about(What::Archive, Some(label(200, 255, Lock::None)));
+        for width in [56, 80, 100] {
+            let s = minimal(&a, &plain(width, true), None);
+            assert!(
+                line_of(&s, "pieces").contains("■×200 needed □×55 spare"),
+                "{s}"
+            );
+            assert!(s.lines().all(|l| cols(l) <= width - EDGE), "{width}: {s}");
+        }
+        // ASCII keeps the same spacing.
+        let a = about(What::Archive, Some(label(12, 16, Lock::None)));
+        let s = minimal(&a, &plain(80, false), None);
+        assert!(
+            line_of(&s, "pieces").contains("# # # # # # # # # # # # o o o o"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn minimal_label_row_appears_only_when_the_label_has_a_problem() {
+        let ok = about(What::Archive, Some(label(12, 16, Lock::None)));
+        let s = minimal(&ok, &plain(80, true), None);
+        assert!(!s.lines().any(|l| l.starts_with("label")), "{s}");
+        // Front label unreadable: read from a spare copy.
+        let mut l = label(12, 16, Lock::None);
+        l.from_spare = true;
+        let bad = about(What::Archive, Some(l));
+        let s = minimal(&bad, &plain(80, true), None);
+        assert!(
+            line_of(&s, "label").contains("front copy damaged; read from a spare copy"),
+            "{s}"
+        );
+        // An archive written without the spare copies.
+        let mut l = label(12, 16, Lock::None);
+        l.keystone = false;
+        l.ember = false;
+        let thin = about(What::Archive, Some(l));
+        let s = minimal(&thin, &plain(80, true), None);
+        assert!(line_of(&s, "label").ends_with("1 copy"), "{s}");
+        // Plain words behind --details, no symbols to decode.
+        let d = strip(&render(&ok, &plain(100, true), Some("a.sg1")));
+        assert!(
+            d.lines()
+                .any(|l| l.contains("Label ") && l.contains("4 copies + 1 in each piece")),
+            "{d}"
+        );
+        assert!(!d.contains('◈'), "{d}");
+    }
+
+    #[test]
+    fn minimal_status_is_a_fact_without_commands_or_advice() {
+        assert_eq!(status_fact(Tone::Good, "all fine"), None);
+        assert_eq!(
+            status_fact(
+                Tone::Bad,
+                "NOT recoverable from this copy alone (run: sigil mend)"
+            ),
+            Some("NOT recoverable from this copy alone".to_string())
+        );
+        assert_eq!(
+            status_fact(
+                Tone::Warn,
+                "opens as it is, but needs repair (run: sigil mend a.sg1)"
+            ),
+            Some("opens as it is".to_string())
+        );
+        assert_eq!(
+            status_fact(Tone::Neutral, "this piece could not be checked alone"),
+            None
+        );
+    }
+
+    #[test]
+    fn minimal_tome_shows_a_files_own_ward_not_a_false_size() {
+        let mut t = about(What::Tome, Some(label(12, 16, Lock::None)));
+        t.members = Some(3);
+        t.tome_version = Some(4);
+        t.tome_files = vec![
+            ("cover.jpg".into(), crate::identify::SIZE_UNKNOWN),
+            ("notes.txt".into(), 1024),
+            ("photos/01.jpg".into(), 2048),
+        ];
+        let s = minimal(&t, &plain(80, true), Some("t.sg1"));
+        let cover = line_of(&s, "file     ├─ cover.jpg");
+        assert!(cover.ends_with("Ward") && !cover.contains(" 0 B"), "{s}");
+        // The Tome's total only counts what can be read, and says so.
+        let root = line_of(&s, "Tome     t.sg1");
+        assert!(root.ends_with("3.0 KiB+"), "{s}");
+        assert!(!line_of(&s, "file     ├─ notes.txt").contains('+'), "{s}");
+        let c = merge_size(merge_size(0, 5), SIZE_UNKNOWN);
+        assert_eq!(c, 5 | PARTIAL);
+        assert_eq!(merge_size(c, 7), 12 | PARTIAL);
+    }
+
+    #[test]
+    fn minimal_codex_and_covenant_opt_ins_are_facts_and_defaults_are_silent() {
+        let facts =
+            |recipients, of, features: Vec<&'static str>, signer| crate::identify::CodexFacts {
+                name: Some("book".into()),
+                count: Some(2),
+                vault_of: of,
+                recipients,
+                signer,
+                features,
+            };
+        // A plain vault: its kind is on the name row; no lock, no options.
+        let mut v = about(What::CodexVault, None);
+        v.codex = Some(facts(Some(0), Some("folder"), vec![], None));
+        let s = minimal(&v, &plain(80, true), Some("album.sigil"));
+        assert!(line_of(&s, "name").ends_with("book · folder"), "{s}");
+        assert!(
+            !s.lines()
+                .any(|l| l.starts_with("lock") || l.starts_with("options")),
+            "{s}"
+        );
+        // Remembered keys are an opt-in feature of this vault.
+        v.codex = Some(facts(Some(2), Some("file"), vec![], None));
+        let s = minimal(&v, &plain(80, true), Some("a.sigil"));
+        assert!(
+            line_of(&s, "lock").ends_with("new versions locked to 2 identity keys"),
+            "{s}"
+        );
+        // A signed log with options; an unsigned plain log shows neither row.
+        let mut g = about(What::CodexLog, None);
+        g.codex = Some(facts(
+            None,
+            None,
+            vec![
+                "file names, sizes and hashes sealed (private index)",
+                "new entries padded to hide exact sizes",
+                "each entry has its own key",
+            ],
+            Some([7u8; 32]),
+        ));
+        let s = minimal(&g, &plain(80, true), Some("b.sigil"));
+        assert!(
+            line_of(&s, "signed").contains("every entry · key 07070707"),
+            "{s}"
+        );
+        assert!(
+            line_of(&s, "options").ends_with("private index · padded entries · key per entry"),
+            "{s}"
+        );
+        g.codex = Some(facts(None, None, vec![], None));
+        let s = minimal(&g, &plain(80, true), Some("b.sigil"));
+        assert!(
+            !s.lines()
+                .any(|l| l.starts_with("signed") || l.starts_with("options")),
+            "{s}"
+        );
+        // A covenant is shown only when attached.
+        let mut l = label(12, 16, Lock::None);
+        l.covenant = true;
+        let c = about(What::Archive, Some(l));
+        let s = minimal(&c, &plain(80, true), None);
+        assert!(line_of(&s, "covenant").ends_with("attached"), "{s}");
+        let plain_a = about(What::Archive, Some(label(12, 16, Lock::None)));
+        assert!(!minimal(&plain_a, &plain(80, true), None).contains("covenant"));
+    }
+
+    #[test]
+    fn minimal_card_is_as_wide_as_its_content() {
+        let a = about(What::Archive, Some(label(12, 16, Lock::None)));
+        let w56 = minimal(&a, &plain(56, true), Some("a.sg1"));
+        let w100 = minimal(&a, &plain(100, true), Some("a.sg1"));
+        let width = |s: &str| s.lines().map(cols).max().unwrap_or(0);
+        assert!(width(&w56) <= 56 - EDGE, "{w56}");
+        assert!(
+            width(&w100) < 100 - EDGE,
+            "no stranded gap at 100 columns:\n{w100}"
+        );
+        // The rule, the badge and the size column share the card's right edge.
+        let rule = w100
+            .lines()
+            .find(|l| l.starts_with('─'))
+            .map(cols)
+            .unwrap_or(0);
+        assert_eq!(cols(w100.lines().next().unwrap_or("")), rule, "{w100}");
     }
 
     #[test]
@@ -2674,7 +3028,7 @@ mod tests {
             "amber when repairable: {s:?}"
         );
         assert!(
-            strip(&s).contains("⚠ opens as it is, but needs repair"),
+            strip(&s).contains("⚠ opens as it is") && !strip(&s).contains("run:"),
             "{s}"
         );
         // The lock line is never colored.
@@ -2827,7 +3181,16 @@ mod tests {
 
     /// Value columns share a start; size columns share a right edge.
     fn assert_columns(s: &str, width: usize) {
-        let w = width.clamp(MIN_WIDTH, MAX_WIDTH).saturating_sub(EDGE);
+        // The card is as wide as its content, never wider than the terminal allows.
+        let max = width.clamp(MIN_WIDTH, MAX_WIDTH).saturating_sub(EDGE);
+        let w = s
+            .lines()
+            .find(|l| l.starts_with('─') || l.starts_with('-'))
+            .map_or(max, cols);
+        assert!(
+            w <= max && w >= MIN_CARD.min(max),
+            "card width {w} vs {max}\n{s}"
+        );
         let tree_pfx = ["├", "└", "│", "|-", "`-", "| "];
         let mut size_edges = Vec::new();
         for (i, line) in s.lines().enumerate() {
@@ -2943,7 +3306,7 @@ mod tests {
             head.starts_with("Archive · Seal") || head.starts_with("Archive · Reflection"),
             "{s}"
         );
-        assert!(head.contains("✓ healthy"), "{s}");
+        assert!(head.contains("✔ healthy"), "{s}");
         let raw = minimal(&a, &colored(80, ColorDepth::True), Some("s.sg1"));
         assert!(
             raw.contains("\x1b[1;38;2;51;162;110mArchive\x1b[0m"),
@@ -2960,12 +3323,12 @@ mod tests {
             "healthy must not be coloured: {head_raw:?}"
         );
         let c256 = minimal(&a, &colored(80, ColorDepth::Ansi256), Some("s.sg1"));
-        assert!(c256.contains("\x1b[1;38;5;71mArchive\x1b[0m"), "{c256:?}");
+        assert!(c256.contains("\x1b[1;38;5;29mArchive\x1b[0m"), "{c256:?}");
         let basic = minimal(&a, &colored(80, ColorDepth::Basic), Some("s.sg1"));
         assert!(basic.contains("\x1b[1;32mArchive\x1b[0m"), "{basic:?}");
         let plain_s = minimal(&a, &plain(80, true), Some("s.sg1"));
         assert!(
-            !plain_s.contains('\x1b') && plain_s.contains("✓ healthy"),
+            !plain_s.contains('\x1b') && plain_s.contains("✔ healthy"),
             "{plain_s}"
         );
     }
