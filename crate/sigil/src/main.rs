@@ -4069,9 +4069,14 @@ fn about_status(
         if let Some((ok, deep)) = DEEP_READ_STATUS.with(|c| c.borrow().clone()) {
             let repair = st.is_some_and(|s| s.verdict == sigil::status::Verdict::NeedsRepair);
             return match (ok, repair) {
-                (true, true) => format!("opens as it is, but needs repair (run: {mend}); {deep}"),
-                (true, false) => format!("healthy; {deep}"),
-                (false, _) => deep,
+                (true, true) => (
+                    Tone::Warn,
+                    format!("opens as it is, but needs repair (run: {mend}); {deep}"),
+                ),
+                (true, false) => (Tone::Good, format!("healthy; {deep}")),
+                // A key problem is not damage: neutral, not red.
+                (false, _) if deep.starts_with("structure checks out") => (Tone::Neutral, deep),
+                (false, _) => (Tone::Bad, deep),
             };
         }
     }
