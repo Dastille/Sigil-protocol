@@ -1655,6 +1655,7 @@ fn pieces_block(
     live: Option<u32>,
     tone: Tone,
     this: Option<(u32, String)>,
+    count_in_status: bool,
     width: usize,
     used: &mut Vec<&'static str>,
 ) {
@@ -1743,10 +1744,13 @@ fn pieces_block(
         ln.add(st, DIM, &format!("{:<w$} ", "intact", w = TYPE_W));
         draw_cells(&mut ln, st, y, &kinds, mode);
         out.push(ln);
-        let mut fact = Ln::new();
-        fact.pad_to(LEFT);
-        fact.add(st, DIM, &format!("{live} intact, {bad} damaged or missing"));
-        out.push(fact);
+        // The count is said once: here, unless the status line below already says it.
+        if !count_in_status {
+            let mut fact = Ln::new();
+            fact.pad_to(LEFT);
+            fact.add(st, DIM, &format!("{live} intact, {bad} damaged or missing"));
+            out.push(fact);
+        }
         used.push("bad");
     }
 }
@@ -1997,12 +2001,25 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
 
     // Structure.
     let tone = a.tone;
+    // `⚠ opens now; N pieces damaged or missing`: the one place the damaged count is said
+    // when the file still opens as it is (the `intact` row then shows it as cells only).
+    let missing = a.label.as_ref().and_then(|l| {
+        a.live
+            .map(|v| l.total.max(1).saturating_sub(v))
+            .filter(|&n| n > 0)
+    });
+    let opens_now = tone == Tone::Warn
+        && missing.is_some()
+        && full
+            .integrity
+            .iter()
+            .any(|r| r.key == "Status" && r.value.starts_with("opens as it is"));
     match a.what {
         What::Archive => {
             if let Some(l) = l {
                 let cap = repair_caption(l, "");
                 pieces_block(
-                    &mut out, st, y, l, "pieces", &cap, a.live, tone, None, w, &mut used,
+                    &mut out, st, y, l, "pieces", &cap, a.live, tone, None, opens_now, w, &mut used,
                 );
             }
         }
@@ -2027,7 +2044,7 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
                 out.push(Ln::new());
                 let cap = repair_caption(l, "");
                 pieces_block(
-                    &mut out, st, y, l, "pieces", &cap, a.live, tone, None, w, &mut used,
+                    &mut out, st, y, l, "pieces", &cap, a.live, tone, None, opens_now, w, &mut used,
                 );
             }
         }
@@ -2060,7 +2077,7 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
             if let Some(l) = l {
                 let cap = repair_caption(l, "");
                 pieces_block(
-                    &mut out, st, y, l, "pieces", &cap, None, tone, None, w, &mut used,
+                    &mut out, st, y, l, "pieces", &cap, None, tone, None, false, w, &mut used,
                 );
             }
         }
@@ -2078,6 +2095,7 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
                     None,
                     tone,
                     Some((p.number, what)),
+                    false,
                     w,
                     &mut used,
                 );
@@ -2222,6 +2240,7 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
                     a.live,
                     tone,
                     None,
+                    opens_now,
                     w,
                     &mut used,
                 );
@@ -2247,7 +2266,8 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
     // and only when it was not already drawn as a check row.
     if check.is_none() {
         if let Some(s) = full.integrity.iter().find(|r| r.key == "Status") {
-            if let Some(fact) = status_fact(tone, &s.value).filter(|_| tone != Tone::Good) {
+            if let Some(fact) = status_fact(tone, &s.value, missing).filter(|_| tone != Tone::Good)
+            {
                 out.push(Ln::new());
                 let text = fold(&fact, st.unicode);
                 let prefix = if tone == Tone::Neutral {
@@ -2312,7 +2332,7 @@ fn log_option(feature: &str) -> &str {
 /// already give, with no command to run and no advice (`NOT recoverable from this copy
 /// alone` keeps its qualifier: another copy may still be good). Commands live behind
 /// `--details`.
-fn status_fact(tone: Tone, text: &str) -> Option<String> {
+fn status_fact(tone: Tone, text: &str, missing: Option<u32>) -> Option<String> {
     let t = text
         .find(" (run: ")
         .map_or(text, |i| &text[..i])
@@ -2320,7 +2340,14 @@ fn status_fact(tone: Tone, text: &str) -> Option<String> {
         .to_string();
     match tone {
         Tone::Good => None,
-        Tone::Warn if t.starts_with("opens as it is") => Some("opens as it is".into()),
+        // The fact about this file: it opens now, before any repair, and what is damaged.
+        Tone::Warn if t.starts_with("opens as it is") => Some(match missing {
+            Some(n) => format!(
+                "opens now; {} damaged or missing",
+                count(u64::from(n), "piece", "pieces")
+            ),
+            None => "opens now".into(),
+        }),
         Tone::Neutral if t.starts_with("this piece could not be checked") => None,
         _ => Some(t),
     }
@@ -2752,23 +2779,37 @@ mod tests {
 
     #[test]
     fn minimal_status_is_a_fact_without_commands_or_advice() {
-        assert_eq!(status_fact(Tone::Good, "all fine"), None);
+        assert_eq!(status_fact(Tone::Good, "all fine", None), None);
         assert_eq!(
             status_fact(
                 Tone::Bad,
-                "NOT recoverable from this copy alone (run: sigil mend)"
+                "NOT recoverable from this copy alone (run: sigil mend)",
+                None
             ),
             Some("NOT recoverable from this copy alone".to_string())
         );
         assert_eq!(
             status_fact(
                 Tone::Warn,
-                "opens as it is, but needs repair (run: sigil mend a.sg1)"
+                "opens as it is, but needs repair (run: sigil mend a.sg1)",
+                Some(3)
             ),
-            Some("opens as it is".to_string())
+            Some("opens now; 3 pieces damaged or missing".to_string())
         );
         assert_eq!(
-            status_fact(Tone::Neutral, "this piece could not be checked alone"),
+            status_fact(
+                Tone::Warn,
+                "opens as it is, but needs repair (run: sigil mend a.sg1)",
+                Some(1)
+            ),
+            Some("opens now; 1 piece damaged or missing".to_string())
+        );
+        assert_eq!(
+            status_fact(Tone::Warn, "opens as it is, but needs repair", None),
+            Some("opens now".to_string())
+        );
+        assert_eq!(
+            status_fact(Tone::Neutral, "this piece could not be checked alone", None),
             None
         );
     }
@@ -3028,9 +3069,13 @@ mod tests {
             "amber when repairable: {s:?}"
         );
         assert!(
-            strip(&s).contains("⚠ opens as it is") && !strip(&s).contains("run:"),
+            strip(&s).contains("⚠ opens now; 2 pieces damaged or missing")
+                && !strip(&s).contains("run:"),
             "{s}"
         );
+        // The damaged count is said once: the `intact` row is cells only then.
+        assert_eq!(strip(&s).matches("damaged or missing").count(), 1, "{s}");
+        assert!(!strip(&s).contains("opens as it is"), "{s}");
         // The lock line is never colored.
         let lock = s.lines().find(|l| l.contains("lock")).unwrap_or("");
         assert!(

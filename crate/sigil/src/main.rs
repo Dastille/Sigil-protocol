@@ -416,6 +416,8 @@ use std::process::{Command, Stdio};
 #[derive(Parser)]
 #[command(
     name = "sigil",
+    // The product name as branding (the version line); the command stays `sigil`.
+    display_name = "SIGIL",
     version = concat!(env!("CARGO_PKG_VERSION"), " (commit ", env!("SIGIL_GIT_COMMIT"), ")"),
     about = "Wrap a file so a damaged copy can still be restored, and so you can tell if it was swapped.",
     long_about = "Inscribe makes a .sg1 Sigil Archive. Scry checks it without unpacking. De-scribe gets the original back.\nDefault redundancy style is Reflection (~1.3× size, ~25% repair). Seal is opt-in for worse damage.\nFriendly start page (recipes + guide links): docs/START.md in the repo.\nNo command replaces an existing output unless you add --force; the input itself is never replaced.\nExit codes: 0 ok; 1 error, wrong or missing key, or the output already exists (nothing written); 2 not recoverable / too damaged (nothing written; includes a damaged Tome folder list) or usage error; 3 nothing could be checked; 4 repair skipped (too long, or you said no); 5 damaged, `sigil mend` repairs it (checked in memory; cannot open as-is); 6 damaged, repair not checked (time limit SIGIL_SCRY_PROBE_SECS, default 3 s): run `sigil mend`; 130 stopped with Ctrl-C.",
@@ -3855,13 +3857,17 @@ fn show_brand_banner() {
     };
     if is_version {
         let side = vec![
-            format!("sigil {}", env!("CARGO_PKG_VERSION")),
+            format!("{} {}", sigil::logo::WORDMARK, env!("CARGO_PKG_VERSION")),
             format!("commit {}", env!("SIGIL_GIT_COMMIT")),
         ];
         println!("{}", sigil::logo::banner(&style, &side));
         std::process::exit(0);
     }
-    println!("{}\n", sigil::logo::banner(&style, &[]));
+    // `SIGIL` beside the mark (under it when narrow), then the help text.
+    println!(
+        "{}\n",
+        sigil::logo::banner(&style, &[sigil::logo::WORDMARK.to_string()])
+    );
 }
 
 fn main() {

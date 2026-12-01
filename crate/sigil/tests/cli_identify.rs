@@ -1081,7 +1081,7 @@ fn the_logo_is_only_for_help_and_version_at_a_terminal() {
     let v = sigil(&d, &["--version"]);
     let t = out(&v);
     assert_eq!(t.lines().count(), 1, "{t}");
-    assert!(t.starts_with("sigil ") && !t.contains('\x1b'), "{t}");
+    assert!(t.starts_with("SIGIL ") && !t.contains('\x1b'), "{t}");
     let h = sigil(&d, &["--help"]);
     let t = out(&h);
     assert!(t.starts_with("Inscribe makes"), "{t}");

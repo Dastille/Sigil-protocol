@@ -126,7 +126,7 @@ mod tests {
     fn colour_is_emerald_only_when_allowed_and_plain_otherwise() {
         let b = banner(&style(true, true, 80), &[]);
         assert!(b.contains("\x1b[38;2;51;162;110m"), "{b:?}");
-        let plain = banner(&style(false, true, 80), &["sigil 1".into()]);
+        let plain = banner(&style(false, true, 80), &["SIGIL 1".into()]);
         assert!(!plain.contains('\x1b'), "{plain:?}");
         assert!(wordmark(&style(true, true, 80)).contains("\x1b[1;38;2;51;162;110mSIGIL"));
         assert_eq!(wordmark(&style(false, true, 80)), "SIGIL");
@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn narrow_terminals_get_the_wordmark_and_every_line_fits() {
-        let side = vec!["sigil 0.9.0".to_string(), "commit abcdef0".to_string()];
+        let side = vec!["SIGIL 0.9.0".to_string(), "commit abcdef0".to_string()];
         for unicode in [true, false] {
             for width in [20, 29, 30, 40, 56, 80, 100] {
                 let b = banner(&style(false, unicode, width), &side);
@@ -154,7 +154,7 @@ mod tests {
         let wide = banner(&style(false, true, 80), &side);
         assert!(
             wide.lines()
-                .any(|l| l.contains("│") && l.contains("sigil 0.9.0")),
+                .any(|l| l.contains("│") && l.contains("SIGIL 0.9.0")),
             "{wide}"
         );
         let tight = banner(&style(false, true, 30), &side);
