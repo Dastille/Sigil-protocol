@@ -4277,17 +4277,7 @@ fn scry_verdict(
         ) {
             about.sky = sigil::identify::SkyFacts::from_report(&text, 1000);
             if let Some(sky) = about.sky.as_mut() {
-                sky.peeks = sky
-                    .stars
-                    .iter()
-                    .map(|(kind, name, _)| {
-                        if kind != "star" {
-                            return None;
-                        }
-                        let path = sigil::constellation_member_star(input, name, None, &[]).ok()?;
-                        sigil::peek_star_tome(&path)
-                    })
-                    .collect();
+                sigil::fill_star_peeks(input, sky);
             }
         }
         if about.what == sigil::identify::What::Tome {

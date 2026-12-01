@@ -894,9 +894,12 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
     let o = minimal_run(&d, &["sky.sigil"], &[]);
     let e = err(&o);
     assert!(e.starts_with("CONSTELLATION"), "{e}");
-    assert!(e.contains("stars     2 stars"), "{e}");
-    assert!(e.contains("├─ ★ one.bin"), "{e}");
-    assert!(e.contains("└─ ★ two.bin"), "{e}");
+    assert!(e.contains("sky.sigil") && e.contains("2 stars"), "{e}");
+    assert!(
+        e.contains("star") && e.contains("sky.sigil › one.bin"),
+        "{e}"
+    );
+    assert!(e.contains("sky.sigil › two.bin"), "{e}");
     assert!(e.contains("29.3 KiB"), "{e}");
     assert!(e.contains("rebuild the card"), "{e}");
 
@@ -965,7 +968,10 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
         &["inscribe", "--old-tome-layout", "-o", "old.sg1", "album"],
     );
     let e = err(&minimal_run(&d, &["old.sg1"], &[]));
-    assert!(e.contains("└─ one.bin"), "{e}");
+    assert!(
+        e.contains("└─") && e.contains("file") && e.contains("one.bin"),
+        "{e}"
+    );
     assert!(e.contains("rebuild each file (old layout"), "{e}");
 }
 
@@ -985,20 +991,42 @@ fn the_minimal_view_draws_a_nested_tome_and_a_constellation_of_tomes() {
     let e = err(&minimal_run(&d, &["album.sg1"], &[]));
     assert!(e.starts_with("TOME"), "{e}");
     assert!(!e.contains("folder archive"), "{e}");
-    assert!(e.contains("contents"), "{e}");
-    assert!(e.contains("the packed folder's name is not stored"), "{e}");
+    assert!(e.contains("album.sg1") && e.contains("Tome"), "{e}");
+    assert!(e.contains("restores as a folder named album"), "{e}");
     assert!(
-        e.contains("one/") && e.contains("two/") && e.contains("three/") && e.contains("nested/"),
+        !e.contains("contents") && !e.contains("the packed folder's name is not stored"),
         "{e}"
     );
-    assert!(e.contains("(empty)"), "{e}");
+    assert!(
+        e.contains("album.sg1 › one")
+            && e.contains("album.sg1 › two")
+            && e.contains("album.sg1 › three")
+            && e.contains("album.sg1 › three › nested"),
+        "{e}"
+    );
+    assert!(
+        e.contains("(empty)") && e.contains("album.sg1 › scratch"),
+        "{e}"
+    );
+    assert!(!e.contains("album/"), "{e}");
 
-    fs::create_dir_all(d.join("summer")).expect("mkdir");
-    fs::create_dir_all(d.join("winter")).expect("mkdir");
-    fs::create_dir_all(d.join("spring")).expect("mkdir");
-    fs::write(d.join("summer/s.bin"), vec![1u8; 10_000]).expect("write");
-    fs::write(d.join("winter/w.bin"), vec![2u8; 12_000]).expect("write");
-    fs::write(d.join("spring/p.bin"), vec![3u8; 8_000]).expect("write");
+    // Locked Tome: the real file name is still the root; files stay hidden.
+    ok(
+        &d,
+        &["inscribe", "--pass", "pw-lock", "-o", "locked.sg1", "album"],
+    );
+    let e = err(&minimal_run(&d, &["locked.sg1"], &[]));
+    assert!(e.contains("locked.sg1"), "{e}");
+    assert!(e.contains("files hidden inside the lock"), "{e}");
+    assert!(!e.contains("album.sg1 › one"), "{e}");
+
+    for season in ["summer", "winter", "spring"] {
+        let root = d.join(season);
+        fs::create_dir_all(root.join("photos")).expect("mkdir");
+        fs::write(root.join("notes.txt"), format!("{season} notes")).expect("write");
+        fs::write(root.join("cover.jpg"), vec![1u8; 10_000]).expect("write");
+        fs::write(root.join("photos/01.jpg"), vec![2u8; 8_000]).expect("write");
+    }
     ok(&d, &["inscribe", "-o", "summer.sg1", "summer"]);
     ok(&d, &["inscribe", "-o", "winter.sg1", "winter"]);
     ok(&d, &["inscribe", "-o", "spring.sg1", "spring"]);
@@ -1008,12 +1036,29 @@ fn the_minimal_view_draws_a_nested_tome_and_a_constellation_of_tomes() {
     let e = err(&minimal_run(&d, &["trips.sigil"], &[]));
     assert!(e.starts_with("CONSTELLATION"), "{e}");
     assert!(
-        e.contains("summer.sg1") && e.contains("winter.sg1") && e.contains("spring.sg1"),
+        e.contains("trips.sigil › summer.sg1")
+            && e.contains("trips.sigil › winter.sg1")
+            && e.contains("trips.sigil › spring.sg1"),
         "{e}"
     );
-    assert!(e.contains("Tome"), "{e}");
+    assert!(e.contains("Tome") && !e.contains("Tome ·"), "{e}");
     assert!(
-        e.contains("s.bin") && e.contains("w.bin") && e.contains("p.bin"),
+        e.contains("notes.txt")
+            && e.contains("cover.jpg")
+            && e.contains("trips.sigil › summer.sg1 › photos"),
+        "{e}"
+    );
+
+    ok(
+        &d,
+        &["constellation", "atlas", "trips.sigil", "-o", "trips.sga"],
+    );
+    let e = err(&minimal_run(&d, &["trips.sga"], &[]));
+    assert!(e.starts_with("ATLAS"), "{e}");
+    assert!(
+        e.contains("trips.sga › summer.sg1")
+            && e.contains("trips.sga › winter.sg1")
+            && e.contains("notes.txt"),
         "{e}"
     );
 }

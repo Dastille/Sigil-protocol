@@ -918,6 +918,7 @@ struct Sym {
     arrow: &'static str,
     dot: &'static str,
     ell: &'static str,
+    crumb: &'static str,
 }
 
 const SYM_UNI: Sym = Sym {
@@ -940,6 +941,7 @@ const SYM_UNI: Sym = Sym {
     arrow: "→",
     dot: "·",
     ell: "…",
+    crumb: " › ",
 };
 
 const SYM_ASCII: Sym = Sym {
@@ -962,6 +964,7 @@ const SYM_ASCII: Sym = Sym {
     arrow: "->",
     dot: "-",
     ell: "...",
+    crumb: " > ",
 };
 
 /// Width of the left column of the diagram (`pieces  `).
@@ -1095,23 +1098,167 @@ fn build_folder_tree(files: &[(String, u64)], empty: &[String]) -> TNode {
     root
 }
 
-fn dir_summary(files: u64, bytes: u64, y: &Sym) -> String {
-    format!(
-        "{} {} {}",
-        count(files, "file", "files"),
-        y.dot,
-        crate::pretty::human_bytes(bytes)
-    )
+/// Width of the right-aligned size column on a tree line.
+const SIZE_W: usize = 10;
+
+/// Fixed width of the leading type word (`folder`, `Tome`, `file`, `star`, `(empty)`).
+const TYPE_W: usize = 7;
+
+/// The path as the user typed it, escaped. No invented extension, no added slash.
+fn archive_path(file: Option<&str>) -> String {
+    let raw = file
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("tome.sg1");
+    crate::shown::name(raw)
 }
 
-/// Draw a Tome's contents under the left-column key `contents`. The pack does
-/// not store the original folder's name, so that name is never invented here.
+fn path_file_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(crate::shown::name)
+        .unwrap_or_else(|| crate::shown::name(path))
+}
+
+/// Stem used when a Tome is restored (the folder is named after the file).
+fn restore_stem(file_name: &str) -> String {
+    let stem = file_name
+        .strip_suffix(".sg1")
+        .or_else(|| file_name.strip_suffix(".sga"))
+        .unwrap_or(file_name);
+    if stem.is_empty() {
+        file_name.to_string()
+    } else {
+        crate::shown::name(stem)
+    }
+}
+
+/// Join breadcrumb parts with the style's separator (` › ` or ` > `).
+fn crumb(y: &Sym, parts: &[String]) -> String {
+    parts
+        .iter()
+        .filter(|p| !p.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(y.crumb)
+}
+
+/// Truncate the middle of a path or breadcrumb, keeping the last component when it fits.
+fn fit_middle(s: &str, w: usize, ell: &str) -> String {
+    if w == 0 {
+        return String::new();
+    }
+    if cols(s) <= w {
+        return s.to_string();
+    }
+    let budget = w.saturating_sub(cols(ell));
+    if budget < 2 {
+        return fit(s, w, ell);
+    }
+    let sep_at = s
+        .rfind(" › ")
+        .or_else(|| s.rfind(" > "))
+        .or_else(|| s.rfind('/'));
+    let tail = match sep_at {
+        Some(i) => {
+            let skip = if s[i..].starts_with(" › ") {
+                " › ".len()
+            } else if s[i..].starts_with(" > ") {
+                " > ".len()
+            } else {
+                1
+            };
+            &s[i + skip..]
+        }
+        None => "",
+    };
+    let tail_w = cols(tail);
+    if tail_w > 0 && tail_w <= budget.saturating_sub(1) {
+        let head_budget = budget - tail_w;
+        let mut head = String::new();
+        for ch in s.chars() {
+            let next = format!("{head}{ch}");
+            if cols(&next) > head_budget {
+                break;
+            }
+            head = next;
+        }
+        return format!("{head}{ell}{tail}");
+    }
+    let tail_budget = (budget / 2).max(1);
+    let head_budget = budget.saturating_sub(tail_budget).max(1);
+    let mut head = String::new();
+    for ch in s.chars() {
+        let next = format!("{head}{ch}");
+        if cols(&next) > head_budget {
+            break;
+        }
+        head = next;
+    }
+    let mut end = String::new();
+    for ch in s.chars().rev() {
+        let next = format!("{ch}{end}");
+        if cols(&next) > tail_budget {
+            break;
+        }
+        end = next;
+    }
+    format!("{head}{ell}{end}")
+}
+
+/// One tree line: a fixed-width dim type word, then the path or name, with
+/// the size right-aligned in a shared column when present.
+#[allow(clippy::too_many_arguments)]
+fn tree_line(
+    out: &mut Vec<Ln>,
+    st: &CardStyle,
+    y: &Sym,
+    w: usize,
+    branch: &str,
+    kind: &str,
+    name: &str,
+    extra: &str,
+    size: Option<u64>,
+    note: &str,
+) {
+    let mut ln = Ln::new();
+    ln.pad_to(LEFT);
+    if !branch.is_empty() {
+        ln.add(st, FRAME, branch);
+        ln.add(st, "", " ");
+    }
+    if !kind.is_empty() {
+        ln.add(st, DIM, &format!("{kind:<kw$}", kw = TYPE_W));
+        ln.add(st, "", " ");
+    }
+    let reserve = if size.is_some() { SIZE_W + 1 } else { 0 };
+    let room = w.saturating_sub(cols(&ln.plain) + reserve);
+    let shown = fit_middle(&format!("{name}{extra}"), room, y.ell);
+    ln.add(st, "", &shown);
+    if !note.is_empty() && cols(&ln.plain) + 1 + cols(note) + reserve <= w {
+        ln.add(st, DIM, &format!(" {note}"));
+    }
+    if let Some(b) = size {
+        ln.pad_to(w.saturating_sub(SIZE_W));
+        ln.add(
+            st,
+            DIM,
+            &format!("{:>w$}", crate::pretty::human_bytes(b), w = SIZE_W),
+        );
+    }
+    out.push(ln);
+}
+
+/// Draw a Tome as a tree whose root is the archive's real path, with a type
+/// word on each node and breadcrumbs on folders (`holiday.sg1 › one`).
 #[allow(clippy::too_many_arguments)]
 fn draw_tome_contents(
     out: &mut Vec<Ln>,
     st: &CardStyle,
     y: &Sym,
     w: usize,
+    root_name: &str,
     files: &[(String, u64)],
     empty: &[String],
     members: u64,
@@ -1125,76 +1272,143 @@ fn draw_tome_contents(
         files.len() as u64
     };
     let bytes: u64 = files.iter().map(|(_, b)| *b).sum();
-    let mut ln = Ln::new();
-    ln.add(st, KEY, &format!("  {:<kw$}", "contents", kw = LEFT - 2));
     if hidden {
-        ln.add(
+        tree_line(
+            out,
             st,
+            y,
+            w,
             "",
+            "Tome",
+            root_name,
             &format!(
-                "{} (names hidden inside the lock)",
+                " {} {} (files hidden inside the lock)",
+                y.dot,
                 count(n, "file", "files")
             ),
+            None,
+            "",
         );
-        out.push(ln);
         return;
     }
-    ln.add(st, "", &dir_summary(n, bytes, y));
-    out.push(ln);
+    tree_line(
+        out,
+        st,
+        y,
+        w,
+        "",
+        "Tome",
+        root_name,
+        &format!(" {} {}", y.dot, count(n, "file", "files")),
+        Some(bytes),
+        "",
+    );
     let mut note = Ln::new();
     note.pad_to(LEFT);
-    note.add(st, DIM, "(the packed folder's name is not stored)");
+    note.add(
+        st,
+        DIM,
+        &format!(
+            "(restores as a folder named {})",
+            restore_stem(&path_file_name(root_name))
+        ),
+    );
     out.push(note);
     let root = build_folder_tree(files, empty);
     if root.kids.is_empty() && empty.is_empty() {
         return;
     }
-    draw_tree_kids(out, st, y, w, &root, "", 1, max_depth, max_per);
+    let trail = vec![path_file_name(root_name)];
+    draw_tree_kids(out, st, y, w, &root, "", &trail, 1, max_depth, max_per);
 }
 
-fn draw_star_tome_peek(
+fn folder_extra(y: &Sym, files: u64, empty: bool) -> String {
+    if empty {
+        String::new()
+    } else {
+        format!(" {} {}", y.dot, count(files, "file", "files"))
+    }
+}
+
+/// A Tome star as a `Tome` node named with the breadcrumb so far
+/// (`seasons.sigil › winter.sg1`).
+#[allow(clippy::too_many_arguments)]
+fn draw_tome_star(
     out: &mut Vec<Ln>,
     st: &CardStyle,
     y: &Sym,
     w: usize,
+    branch: &str,
+    trail: &[String],
     peek: &TomePeek,
-    prefix: &str,
+    child_prefix: &str,
 ) {
+    let n = peek.members.max(peek.files.len() as u64);
     let bytes: u64 = peek.files.iter().map(|(_, b)| *b).sum();
-    let mut ln = Ln::new();
-    ln.pad_to(LEFT);
-    ln.add(st, FRAME, prefix);
+    let name = crumb(y, trail);
     if peek.hidden {
-        ln.add(
+        tree_line(
+            out,
             st,
-            DIM,
+            y,
+            w,
+            branch,
+            "Tome",
+            &name,
             &format!(
-                "Tome {} {} (names hidden inside the lock)",
+                " {} {} (files hidden inside the lock)",
                 y.dot,
-                count(peek.members, "file", "files")
+                count(n, "file", "files")
             ),
+            None,
+            "",
         );
-        out.push(ln);
         return;
     }
     if peek.files.is_empty() && peek.empty.is_empty() {
-        ln.add(st, DIM, "Tome (open the star to list its files)");
-        out.push(ln);
+        tree_line(
+            out,
+            st,
+            y,
+            w,
+            branch,
+            "Tome",
+            &name,
+            " (open the star to list its files)",
+            None,
+            "",
+        );
         return;
     }
-    let n = peek.members.max(peek.files.len() as u64);
-    ln.add(
+    tree_line(
+        out,
         st,
+        y,
+        w,
+        branch,
+        "Tome",
+        &name,
+        &folder_extra(y, n, false),
+        Some(bytes),
         "",
-        &format!("Tome {} {}", y.dot, dir_summary(n, bytes, y)),
     );
-    out.push(ln);
     let root = build_folder_tree(&peek.files, &peek.empty);
-    draw_tree_kids(out, st, y, w, &root, prefix, 1, PEEK_DEPTH, PEEK_PER);
+    draw_tree_kids(
+        out,
+        st,
+        y,
+        w,
+        &root,
+        child_prefix,
+        trail,
+        1,
+        PEEK_DEPTH,
+        PEEK_PER,
+    );
 }
 
-/// Draw `node`'s children as a tree, `prefix` being the already-drawn indent
-/// (`""` at the Tome root, `"│  "` or `"   "` under a parent).
+/// Draw `node`'s children as a tree. Folders show the breadcrumb from `trail`;
+/// files show only their own name. No trailing slashes.
 #[allow(clippy::too_many_arguments)]
 fn draw_tree_kids(
     out: &mut Vec<Ln>,
@@ -1203,6 +1417,7 @@ fn draw_tree_kids(
     w: usize,
     node: &TNode,
     prefix: &str,
+    trail: &[String],
     depth: usize,
     max_depth: usize,
     max_per: usize,
@@ -1229,29 +1444,54 @@ fn draw_tree_kids(
     for (i, kid) in kids.iter().take(show).enumerate() {
         let last = i + 1 == show && more == 0;
         let branch = if last { y.last } else { y.tee };
-        let mut ln = Ln::new();
-        ln.pad_to(LEFT);
-        ln.add(st, FRAME, &format!("{prefix}{branch}"));
-        let label = if kid.is_dir {
-            let name = format!("{}/", crate::shown::name(&kid.name));
-            if kid.empty && kid.kids.is_empty() {
-                format!("{name}  (empty)")
-            } else {
-                format!("{name} {} {}", y.dot, dir_summary(kid.files, kid.size, y))
-            }
+        let mut kid_trail = trail.to_vec();
+        kid_trail.push(crate::shown::name(&kid.name));
+        let empty_dir = kid.is_dir && kid.empty && kid.kids.is_empty();
+        let kind = if empty_dir {
+            "(empty)"
+        } else if kid.is_dir {
+            "folder"
         } else {
-            let name = crate::shown::name(&kid.name);
-            format!("{name}  {:>10}", crate::pretty::human_bytes(kid.size))
+            "file"
         };
-        let room = w.saturating_sub(LEFT + cols(prefix) + cols(branch) + 1);
-        let shown = fit(&label, room, y.ell);
-        ln.add(st, "", " ")
-            .add(st, if kid.empty { DIM } else { "" }, &shown);
-        out.push(ln);
+        let name = if kid.is_dir {
+            crumb(y, &kid_trail)
+        } else {
+            crate::shown::name(&kid.name)
+        };
+        let extra = if kid.is_dir {
+            folder_extra(y, kid.files, empty_dir)
+        } else {
+            String::new()
+        };
+        let size = if empty_dir { None } else { Some(kid.size) };
+        tree_line(
+            out,
+            st,
+            y,
+            w,
+            &format!("{prefix}{branch}"),
+            kind,
+            &name,
+            &extra,
+            size,
+            "",
+        );
         if kid.is_dir && !kid.kids.is_empty() {
             let bar = y.v_pad();
             let next = format!("{prefix}{}", if last { "   " } else { &bar });
-            draw_tree_kids(out, st, y, w, kid, &next, depth + 1, max_depth, max_per);
+            draw_tree_kids(
+                out,
+                st,
+                y,
+                w,
+                kid,
+                &next,
+                &kid_trail,
+                depth + 1,
+                max_depth,
+                max_per,
+            );
         }
     }
     if more > 0 {
@@ -1656,6 +1896,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
                 st,
                 y,
                 w,
+                &archive_path(file),
                 &a.tome_files,
                 &a.tome_empty,
                 n,
@@ -1836,76 +2077,67 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
                             w,
                         );
                     }
-                    let mut head = Ln::new();
-                    head.add(st, KEY, &format!("  {:<kw$}", "stars", kw = LEFT - 2));
-                    head.add(st, "", &count(sky.total, "star", "stars"));
-                    if sky.unique < sky.total {
-                        head.add(st, DIM, &format!("  ({} distinct contents: stars with the same content are stored once)", sky.unique));
+                    let root = archive_path(file);
+                    let base = path_file_name(&root);
+                    let extra = if sky.unique < sky.total {
+                        format!(
+                            " {} {}  ({} distinct contents: stars with the same content are stored once)",
+                            y.dot,
+                            count(sky.total, "star", "stars"),
+                            sky.unique
+                        )
+                    } else {
+                        format!(" {} {}", y.dot, count(sky.total, "star", "stars"))
+                    };
+                    tree_line(&mut out, st, y, w, "", "", &root, &extra, None, "");
+                    if sky.peeks.iter().any(|p| p.is_some()) {
+                        let mut note = Ln::new();
+                        note.pad_to(LEFT);
+                        note.add(
+                            st,
+                            DIM,
+                            "(a Tome restores as a folder named after the file)",
+                        );
+                        out.push(note);
                     }
-                    out.push(head);
                     const SHOW: usize = 6;
                     let shown = sky.stars.iter().take(SHOW).collect::<Vec<_>>();
-                    let name_w = shown
-                        .iter()
-                        .map(|(_, n, _)| cols(&crate::shown::name(n)))
-                        .max()
-                        .unwrap_or(0)
-                        .min(w.saturating_sub(LEFT + 36));
                     for (i, (kind, name, size)) in shown.iter().enumerate() {
                         let last = i + 1 == shown.len() && sky.stars.len() <= SHOW;
-                        let mut ln = Ln::new();
-                        ln.pad_to(LEFT);
-                        ln.add(st, FRAME, if last { y.last } else { y.tee });
-                        let missing = kind == "MISSING";
-                        let (sym, code) = if missing {
-                            (y.bad, health_code(Tone::Bad))
-                        } else {
-                            (if st.unicode { "★" } else { "*" }, GOLD)
-                        };
-                        ln.add(st, "", " ").add(st, code, sym);
-                        let mut n = crate::shown::name(name);
-                        if cols(&n) > name_w {
-                            n = n.chars().take(name_w.saturating_sub(1)).collect::<String>()
-                                + y.ell;
+                        let branch = if last { y.last } else { y.tee };
+                        let peek = sky.peeks.get(i).and_then(|p| p.as_ref());
+                        let mut trail = vec![base.clone()];
+                        trail.push(crate::shown::name(name));
+                        if let Some(p) = peek {
+                            let bar = y.v_pad();
+                            let child = if last { "   ".to_string() } else { bar };
+                            draw_tome_star(&mut out, st, y, w, branch, &trail, p, &child);
+                            continue;
                         }
-                        ln.add(st, "", &format!(" {n}"));
-                        ln.pad_to(LEFT + 5 + name_w + 2);
-                        let size = size
+                        let missing = kind == "MISSING";
+                        let bytes = size
                             .strip_suffix(" bytes")
-                            .and_then(|b| b.parse::<u64>().ok())
-                            .map(crate::pretty::human_bytes)
-                            .unwrap_or_else(|| crate::shown::name(size));
-                        ln.add(st, DIM, &format!("{size:>10}"));
+                            .and_then(|b| b.parse::<u64>().ok());
                         let wh = match kind.as_str() {
                             "star" => "its own archive, found",
                             "packed" => "packed inside the card",
                             "atlas" => "inside this bag",
                             _ => "MISSING: its archive was not found",
                         };
-                        ln.add(
+                        tree_line(
+                            &mut out,
                             st,
-                            if missing { health_code(Tone::Bad) } else { DIM },
-                            &format!("  {wh}"),
+                            y,
+                            w,
+                            branch,
+                            "star",
+                            &crumb(y, &trail),
+                            "",
+                            if missing { None } else { bytes },
+                            wh,
                         );
-                        if cols(&ln.plain) > w {
-                            // Too long for the line: keep the name and the size.
-                            let mut short = Ln::new();
-                            short.pad_to(LEFT);
-                            short.add(st, FRAME, if last { y.last } else { y.tee });
-                            short.add(st, "", " ").add(st, code, sym);
-                            short.add(st, "", &format!(" {n}  {size}"));
-                            out.push(short);
-                        } else {
-                            out.push(ln);
-                        }
                         if missing {
                             used.push("bad");
-                        }
-                        let peek = sky.peeks.get(i).and_then(|p| p.as_ref());
-                        if let Some(p) = peek {
-                            let bar = y.v_pad();
-                            let branch_pad = if last { "   ".to_string() } else { bar };
-                            draw_star_tome_peek(&mut out, st, y, w, p, &branch_pad);
                         }
                     }
                     if sky.stars.len() > SHOW {
@@ -2301,21 +2533,29 @@ mod tests {
             ("b.jpg".into(), 20),
             ("c.jpg".into(), 30),
         ];
-        let s = minimal(&t, &plain(80, true), None);
+        let s = minimal(&t, &plain(80, true), Some("album.sg1"));
         assert!(
-            s.contains("contents  3 files")
-                && s.contains("├─ a.jpg")
-                && s.contains("└─ c.jpg")
-                && s.contains("the packed folder's name is not stored"),
+            s.contains("Tome")
+                && s.contains("album.sg1")
+                && s.contains("3 files")
+                && s.contains("file")
+                && s.contains("a.jpg")
+                && s.contains("c.jpg")
+                && s.contains("restores as a folder named album")
+                && !s.contains("contents")
+                && !s.contains("the packed folder's name is not stored")
+                && !s.contains("album/"),
             "{s}"
         );
-        // Warded Tome: names hidden, count only.
+        // Warded Tome: root still uses the real file name; files stay hidden.
         let mut h = about(What::Tome, Some(label(12, 16, Lock::Passphrase)));
         h.members = Some(7);
         h.tome_version = Some(5);
-        let s = minimal(&h, &plain(80, true), None);
+        let s = minimal(&h, &plain(80, true), Some("secret.sg1"));
         assert!(
-            s.contains("7 files (names hidden inside the lock)") && !s.contains("├─"),
+            s.contains("secret.sg1")
+                && s.contains("7 files (files hidden inside the lock)")
+                && !s.contains("├─"),
             "{s}"
         );
         assert!(s.contains("┌─ Ward lock"), "{s}");
@@ -2392,18 +2632,40 @@ mod tests {
             ("three/nested/d.jpg".into(), 400),
         ];
         t.tome_empty = vec!["scratch".into()];
-        let s = minimal(&t, &plain(80, true), None);
+        let s = minimal(&t, &plain(80, true), Some("holiday.sg1"));
         assert!(s.starts_with("TOME"), "{s}");
         assert!(!s.contains("folder archive"), "{s}");
-        assert!(s.contains("contents  4 files"), "{s}");
-        assert!(s.contains("the packed folder's name is not stored"), "{s}");
-        assert!(s.contains("├─ one/") && s.contains("2 files"), "{s}");
         assert!(
-            s.contains("two/") && s.contains("three/") && s.contains("nested/"),
+            s.contains("Tome") && s.contains("holiday.sg1") && s.contains("4 files"),
             "{s}"
         );
-        assert!(s.contains("scratch/  (empty)"), "{s}");
+        assert!(s.contains("restores as a folder named holiday"), "{s}");
+        assert!(
+            !s.contains("contents") && !s.contains("the packed folder's name is not stored"),
+            "{s}"
+        );
+        assert!(
+            s.contains("holiday.sg1 › one") && s.contains("2 files"),
+            "{s}"
+        );
+        assert!(
+            s.contains("holiday.sg1 › two")
+                && s.contains("holiday.sg1 › three")
+                && s.contains("holiday.sg1 › three › nested"),
+            "{s}"
+        );
+        assert!(
+            s.contains("(empty)") && s.contains("holiday.sg1 › scratch"),
+            "{s}"
+        );
         assert!(s.contains("a.jpg") && s.contains("d.jpg"), "{s}");
+        assert!(!s.contains("holiday/") && !s.contains("one/"), "{s}");
+        let ascii = minimal(&t, &plain(80, false), Some("holiday.sg1"));
+        assert!(ascii.is_ascii(), "{ascii}");
+        assert!(
+            ascii.contains("holiday.sg1 > one") && ascii.contains("holiday.sg1 > three > nested"),
+            "{ascii}"
+        );
 
         // Hostile wide and deep list: caps at TREE_PER per level and TREE_DEPTH.
         let mut h = about(What::Tome, Some(label(12, 16, Lock::None)));
@@ -2421,9 +2683,12 @@ mod tests {
             files.push((format!("{path}/x.bin"), 1));
         }
         h.tome_files = files;
-        let s = minimal(&h, &plain(80, true), None);
-        assert!(s.contains("d0/"), "{s}");
-        assert!(!s.contains("d8/"), "{s}");
+        let s = minimal(&h, &plain(80, true), Some("wide.sg1"));
+        assert!(
+            s.contains("wide.sg1") && s.contains("wide.sg1 › wide") && s.contains("d0"),
+            "{s}"
+        );
+        assert!(!s.contains("d8"), "{s}");
         let listed = (0..20)
             .filter(|i| s.contains(&format!("f{i:02}.bin")))
             .count();
@@ -2450,10 +2715,18 @@ mod tests {
             total: 1,
             unique: 1,
         });
-        let s = minimal(&sky, &plain(80, true), None);
+        let s = minimal(&sky, &plain(80, true), Some("trips.sigil"));
         assert!(s.starts_with("CONSTELLATION"), "{s}");
-        assert!(s.contains("summer.sg1"), "{s}");
+        assert!(
+            s.contains("trips.sigil") && s.contains("trips.sigil › summer.sg1"),
+            "{s}"
+        );
         assert!(s.contains("Tome") && s.contains("beach.jpg"), "{s}");
+        assert!(s.contains("trips.sigil › summer.sg1 › more"), "{s}");
+        assert!(!s.contains("summer/") && !s.contains("Tome ·"), "{s}");
+        let ascii = minimal(&sky, &plain(80, false), Some("trips.sigil"));
+        assert!(ascii.is_ascii(), "{ascii}");
+        assert!(ascii.contains("trips.sigil > summer.sg1"), "{ascii}");
         // PEEK_PER is 3, so not every file under more/ is listed.
         let under = ["x.jpg", "y.jpg", "z.jpg"]
             .iter()
