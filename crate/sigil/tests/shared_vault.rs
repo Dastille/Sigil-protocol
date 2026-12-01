@@ -455,6 +455,9 @@ fn unsupported_commands_refuse() {
     assert!(e.to_string().contains("not available"), "{e}");
     let e = sigil::vault_remove_version(&live, 1, None, false, false).unwrap_err();
     assert!(e.to_string().contains("not available"), "{e}");
+    // Commands that read a .sg1 point a shared Codex at `vault versions`, not `doctor`.
+    let o = fails(t.path(), &["scry", "album.sigil"]);
+    assert!(o.contains("sigil vault versions"), "{o}");
     // A single file cannot be a shared-file vault.
     fs::write(t.path().join("single.txt"), b"x").unwrap();
     let o = fails(t.path(), &["vault", "track", "--shared", "single.txt"]);

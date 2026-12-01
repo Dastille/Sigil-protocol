@@ -129,6 +129,16 @@ pub fn folder(path: &Path) -> Option<(String, Vec<String>)> {
     if !path.is_dir() {
         return None;
     }
+    if crate::shared::is_shared_codex(path) {
+        return Some((
+            format!(
+                "{} is a folder, not a file. This folder is a shared-file vault. List its versions with: sigil vault versions {}",
+                shown(path),
+                word(path)
+            ),
+            Vec::new(),
+        ));
+    }
     if crate::container::is_container(path) {
         return Some((
             format!(
