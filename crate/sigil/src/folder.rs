@@ -2207,6 +2207,102 @@ pub fn scry_dir_keys(
     Ok(render_listing(&list_dir_pack(input)?))
 }
 
+/// A Tome's file list and empty folders, read without a key when the list is not
+/// inside a lock. A Warded Tome returns only the member count (`hidden`).
+pub fn list_tome_contents(input: &Path) -> Option<crate::identify::TomePeek> {
+    let ver = tome_version(input)?;
+    if is_warded(ver) && locked_without_key(input, None, &[]) {
+        let n = sealed_dir_body_loc(input).ok().flatten()?.0 as u64;
+        return Some(crate::identify::TomePeek {
+            files: Vec::new(),
+            empty: Vec::new(),
+            members: n,
+            hidden: true,
+        });
+    }
+    let entries = list_dir_pack(input).ok()?;
+    let files: Vec<(String, u64)> = entries
+        .into_iter()
+        .map(|e| (e.path, e.orig.unwrap_or(0)))
+        .collect();
+    let members = files.len() as u64;
+    let empty = if ver == DIR_VER_PROTECTED_DETAILS {
+        tome_details(input, None, &[])
+            .ok()
+            .flatten()
+            .map(|d| d.folders.into_iter().map(|f| f.rel).collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Some(crate::identify::TomePeek {
+        files,
+        empty,
+        members,
+        hidden: false,
+    })
+}
+
+/// If `star` is itself a Tome, or is an unlocked archive whose payload is a Tome,
+/// return that Tome's list. Bounded: stars larger than 32 MiB are skipped, and a
+/// locked star is not opened. Failures return `None` and never surface as an error.
+pub fn peek_star_tome(star: &Path) -> Option<crate::identify::TomePeek> {
+    const PEEK_STAR_MAX: u64 = 32 << 20;
+    let len = fs::metadata(star).ok()?.len();
+    if len == 0 || len > PEEK_STAR_MAX {
+        return None;
+    }
+    if tome_version(star).is_some() {
+        return list_tome_contents(star);
+    }
+    let about = crate::identify::about(star).ok()?;
+    if about.what != crate::identify::What::Archive {
+        return None;
+    }
+    // Only an unlocked archive is opened; a locked payload is not guessed at.
+    let unlocked = about
+        .label
+        .as_ref()
+        .is_some_and(|l| l.lock == crate::identify::Lock::None);
+    if !unlocked {
+        return None;
+    }
+    let tmp = peek_temp("star-tome")?;
+    let _guard = RemoveOnDrop(tmp.clone());
+    crate::work::unseal_path(star, &tmp, None, &[]).ok()?;
+    list_tome_contents(&tmp)
+}
+
+/// A 0600 scratch path for a short-lived plaintext peek; the caller must remove it.
+fn peek_temp(tag: &str) -> Option<PathBuf> {
+    let mut raw = [0u8; 8];
+    getrandom::getrandom(&mut raw).ok()?;
+    let path = std::env::temp_dir().join(format!(
+        "sigil-{tag}-{}-{:016x}",
+        std::process::id(),
+        u64::from_le_bytes(raw)
+    ));
+    let f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+    }
+    drop(f);
+    Some(path)
+}
+
+struct RemoveOnDrop(PathBuf);
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 /// [`scry_dir_keys`] plus a keyless recoverability verdict: `Some(reason)` when a
 /// member (plain Tome) or the locked body (Warded Tome) cannot be restored by `sigil mend`
 /// (see [`crate::recovery::assess_tome`]).

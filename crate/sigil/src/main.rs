@@ -3924,8 +3924,23 @@ fn main() {
                 }
                 if j.is_none() && !h.hints.is_empty() {
                     eprintln!("\nWhat you can try:");
+                    use std::io::IsTerminal;
+                    let tty = std::io::stderr().is_terminal();
+                    let width = term_cols().unwrap_or(80).clamp(56, 100);
                     for opt in &h.hints {
-                        eprintln!("  - {}", sigil::shown::line(opt));
+                        let line = sigil::shown::line(opt);
+                        if tty {
+                            let parts = sigil::card::wrap(&line, width.saturating_sub(4));
+                            for (i, part) in parts.iter().enumerate() {
+                                if i == 0 {
+                                    eprintln!("  - {part}");
+                                } else {
+                                    eprintln!("    {part}");
+                                }
+                            }
+                        } else {
+                            eprintln!("  - {line}");
+                        }
                     }
                 }
             } else {
@@ -4181,17 +4196,11 @@ fn about_non_archive(input: &Path) {
     };
     match about.what {
         What::CodexVault => {
-            let st = format!(
-                "not checked by scry (run: sigil doctor {})",
-                input.display()
-            );
+            let st = format!("run: sigil doctor {}", input.display());
             show_about(about, input, Some((Tone::Neutral, st)));
         }
         What::CodexLog => {
-            let st = format!(
-                "not checked by scry (run: sigil log verify {})",
-                input.display()
-            );
+            let st = format!("run: sigil log verify {}", input.display());
             show_about(about, input, Some((Tone::Neutral, st)));
         }
         What::Piece => {
@@ -4267,12 +4276,28 @@ fn scry_verdict(
             sigil::identify::What::Constellation | sigil::identify::What::Atlas
         ) {
             about.sky = sigil::identify::SkyFacts::from_report(&text, 1000);
+            if let Some(sky) = about.sky.as_mut() {
+                sky.peeks = sky
+                    .stars
+                    .iter()
+                    .map(|(kind, name, _)| {
+                        if kind != "star" {
+                            return None;
+                        }
+                        let path = sigil::constellation_member_star(input, name, None, &[]).ok()?;
+                        sigil::peek_star_tome(&path)
+                    })
+                    .collect();
+            }
         }
         if about.what == sigil::identify::What::Tome {
-            // The files the report above already lists (`file  <path>  <n> bytes`).
+            // The files the report already lists (`file` / `nest  <path>  <n> bytes`).
             about.tome_files = text
                 .lines()
-                .filter_map(|l| l.strip_prefix("file  "))
+                .filter_map(|l| {
+                    l.strip_prefix("file  ")
+                        .or_else(|| l.strip_prefix("nest  "))
+                })
                 .filter_map(|r| {
                     let (path, n) = r.rsplit_once("  ")?;
                     let n = n.strip_suffix(" bytes")?.parse().ok()?;
@@ -4280,6 +4305,17 @@ fn scry_verdict(
                 })
                 .take(1000)
                 .collect();
+            if let Some(p) = sigil::list_tome_contents(input) {
+                if !p.hidden {
+                    if !p.files.is_empty() {
+                        about.tome_files = p.files;
+                    }
+                    about.tome_empty = p.empty;
+                    if about.members.is_none() {
+                        about.members = Some(p.members);
+                    }
+                }
+            }
         }
         let target = star.or(mend_target).unwrap_or(input);
         Some(print_about(

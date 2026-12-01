@@ -893,7 +893,7 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
     ok(&d, &["constellation", "add", "sky.sigil", "two.bin"]);
     let o = minimal_run(&d, &["sky.sigil"], &[]);
     let e = err(&o);
-    assert!(e.starts_with("CODEX · constellation"), "{e}");
+    assert!(e.starts_with("CONSTELLATION"), "{e}");
     assert!(e.contains("stars     2 stars"), "{e}");
     assert!(e.contains("├─ ★ one.bin"), "{e}");
     assert!(e.contains("└─ ★ two.bin"), "{e}");
@@ -910,7 +910,7 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
         .expect("an .sga bag");
     let o = minimal_run(&d, &[bag.to_str().unwrap_or("")], &[]);
     let e = err(&o);
-    assert!(e.starts_with("ATLAS BAG"), "{e}");
+    assert!(e.starts_with("ATLAS"), "{e}");
     assert!(e.contains("constellation \"sky\""), "{e}");
     assert_eq!(e.matches("inside this bag").count(), 2, "{e}");
 
@@ -967,4 +967,53 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
     let e = err(&minimal_run(&d, &["old.sg1"], &[]));
     assert!(e.contains("└─ one.bin"), "{e}");
     assert!(e.contains("rebuild each file (old layout"), "{e}");
+}
+
+#[test]
+fn the_minimal_view_draws_a_nested_tome_and_a_constellation_of_tomes() {
+    let d = common::scratch("identify-minimal-nested");
+    for (dir, name) in [
+        ("album/one", "a.bin"),
+        ("album/two", "b.bin"),
+        ("album/three/nested", "c.bin"),
+    ] {
+        fs::create_dir_all(d.join(dir)).expect("mkdir");
+        fs::write(d.join(dir).join(name), vec![7u8; 20_000]).expect("write");
+    }
+    fs::create_dir_all(d.join("album/scratch")).expect("mkdir empty");
+    ok(&d, &["inscribe", "-o", "album.sg1", "album"]);
+    let e = err(&minimal_run(&d, &["album.sg1"], &[]));
+    assert!(e.starts_with("TOME"), "{e}");
+    assert!(!e.contains("folder archive"), "{e}");
+    assert!(e.contains("contents"), "{e}");
+    assert!(e.contains("the packed folder's name is not stored"), "{e}");
+    assert!(
+        e.contains("one/") && e.contains("two/") && e.contains("three/") && e.contains("nested/"),
+        "{e}"
+    );
+    assert!(e.contains("(empty)"), "{e}");
+
+    fs::create_dir_all(d.join("summer")).expect("mkdir");
+    fs::create_dir_all(d.join("winter")).expect("mkdir");
+    fs::create_dir_all(d.join("spring")).expect("mkdir");
+    fs::write(d.join("summer/s.bin"), vec![1u8; 10_000]).expect("write");
+    fs::write(d.join("winter/w.bin"), vec![2u8; 12_000]).expect("write");
+    fs::write(d.join("spring/p.bin"), vec![3u8; 8_000]).expect("write");
+    ok(&d, &["inscribe", "-o", "summer.sg1", "summer"]);
+    ok(&d, &["inscribe", "-o", "winter.sg1", "winter"]);
+    ok(&d, &["inscribe", "-o", "spring.sg1", "spring"]);
+    ok(&d, &["constellation", "add", "trips.sigil", "summer.sg1"]);
+    ok(&d, &["constellation", "add", "trips.sigil", "winter.sg1"]);
+    ok(&d, &["constellation", "add", "trips.sigil", "spring.sg1"]);
+    let e = err(&minimal_run(&d, &["trips.sigil"], &[]));
+    assert!(e.starts_with("CONSTELLATION"), "{e}");
+    assert!(
+        e.contains("summer.sg1") && e.contains("winter.sg1") && e.contains("spring.sg1"),
+        "{e}"
+    );
+    assert!(e.contains("Tome"), "{e}");
+    assert!(
+        e.contains("s.bin") && e.contains("w.bin") && e.contains("p.bin"),
+        "{e}"
+    );
 }

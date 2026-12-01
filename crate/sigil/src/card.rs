@@ -24,7 +24,8 @@
 //! Without a UTF-8 locale (or with `SIGIL_ASCII=1`) the frame is plain ASCII.
 //! Stored names are shown escaped ([`crate::shown::name`]), so they cannot style the card.
 
-use crate::identify::{About, Label, Lock, Signed, Tone, What};
+use crate::identify::{About, Label, Lock, Signed, TomePeek, Tone, What};
+use std::collections::BTreeMap;
 
 /// Narrowest and widest card, in terminal columns.
 pub const MIN_WIDTH: usize = 56;
@@ -82,7 +83,7 @@ pub struct Row {
 /// The card's content, before drawing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
-    /// Kind, in capitals: `SIGIL ARCHIVE · Seal`, `TOME · folder archive`, `CODEX · vault`.
+    /// Kind, in capitals: `SIGIL ARCHIVE · Seal`, `TOME`, `VAULT`.
     pub title: String,
     /// Short badges on the title line: lock state, then status. `true` puts the tone's
     /// symbol before the word.
@@ -284,7 +285,11 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         }
         What::LargeFile => {
             let lf = a.large.as_ref();
-            c.title = "SIGIL ARCHIVE · large file".into();
+            let style = l.map(|l| crate::identify::style_name(l.mode));
+            c.title = match style {
+                Some(st) => format!("SIGIL ARCHIVE · {st}"),
+                None => "SIGIL ARCHIVE".into(),
+            };
             let parts = lf.map(|f| count(u64::from(f.parts), "part", "parts"));
             c.identity.push(row(
                 "Type",
@@ -298,7 +303,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
             }
         }
         What::Tome => {
-            c.title = "TOME · folder archive".into();
+            c.title = "TOME".into();
             c.identity
                 .push(row("Type", "Tome, a whole folder in one file"));
             if let Some(n) = a.members {
@@ -317,11 +322,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         }
         What::Constellation => {
             let codex = a.codex.as_ref();
-            c.title = if codex.is_some() {
-                "CODEX · constellation".into()
-            } else {
-                "CONSTELLATION".into()
-            };
+            c.title = "CONSTELLATION".into();
             c.identity
                 .push(row("Type", "constellation, a named list of archived files"));
             if let Some(n) = codex.and_then(|c| c.name.as_deref()) {
@@ -332,7 +333,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
             }
         }
         What::Atlas => {
-            c.title = "ATLAS BAG".into();
+            c.title = "ATLAS".into();
             c.identity.push(row(
                 "Type",
                 "atlas bag, a constellation packed into one file",
@@ -343,7 +344,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         }
         What::CodexVault => {
             let x = a.codex.clone().unwrap_or_default();
-            c.title = "CODEX · vault".into();
+            c.title = "VAULT".into();
             let of = x.vault_of.unwrap_or("file or folder");
             c.identity.push(row(
                 "Type",
@@ -358,7 +359,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
             match x.recipients {
                 Some(0) => c.protection.push(row(
                     "Lock",
-                    "set per version (new versions get no identity-key lock unless asked)",
+                    "each version can have its own lock; a new version is unlocked unless you ask",
                 )),
                 Some(n) => c.protection.push(row(
                     "Lock",
@@ -373,7 +374,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         }
         What::CodexLog => {
             let x = a.codex.clone().unwrap_or_default();
-            c.title = "CODEX · segment log".into();
+            c.title = "SEGMENT LOG".into();
             c.identity
                 .push(row("Type", "Codex segment log, entries added over time"));
             if let Some(n) = &x.name {
@@ -395,7 +396,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
             c.features.extend(x.features.iter().map(|s| s.to_string()));
         }
         What::Piece => {
-            c.title = "PIECE · part of a Sigil Archive".into();
+            c.title = "PIECE".into();
             c.details_note = Some("checks it as if it were a whole archive");
             match &a.piece {
                 Some(p) => {
@@ -444,7 +445,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
             }
         }
         What::Mana => {
-            c.title = "CHANNEL · mana packet".into();
+            c.title = "MANA PACKET".into();
             c.details_note = Some("checks it as if it were a whole archive");
             match &a.mana {
                 Some(m) => {
@@ -620,6 +621,23 @@ pub fn cols(s: &str) -> usize {
 }
 
 /// Split `s` into lines of at most `w` columns, at spaces where possible.
+fn fit(s: &str, w: usize, ell: &str) -> String {
+    if cols(s) <= w {
+        return s.to_string();
+    }
+    let keep = w.saturating_sub(cols(ell));
+    let mut out = String::new();
+    for ch in s.chars() {
+        let next = format!("{out}{ch}");
+        if cols(&next) > keep {
+            break;
+        }
+        out = next;
+    }
+    out.push_str(ell);
+    out
+}
+
 pub fn wrap(s: &str, w: usize) -> Vec<String> {
     let w = w.max(8);
     let mut out = Vec::new();
@@ -999,6 +1017,259 @@ fn caption(out: &mut Vec<Ln>, mut ln: Ln, st: &CardStyle, text: &str, w: usize) 
     }
 }
 
+/// Bounds for a Tome tree drawn as the main structure.
+const TREE_DEPTH: usize = 4;
+const TREE_PER: usize = 8;
+/// Tighter bounds when a Tome is nested under a constellation star.
+const PEEK_DEPTH: usize = 3;
+const PEEK_PER: usize = 3;
+
+struct TNode {
+    name: String,
+    is_dir: bool,
+    empty: bool,
+    size: u64,
+    files: u64,
+    kids: BTreeMap<String, TNode>,
+}
+
+impl TNode {
+    fn new(name: String, is_dir: bool) -> Self {
+        Self {
+            name,
+            is_dir,
+            empty: false,
+            size: 0,
+            files: 0,
+            kids: BTreeMap::new(),
+        }
+    }
+}
+
+fn build_folder_tree(files: &[(String, u64)], empty: &[String]) -> TNode {
+    let mut root = TNode::new(String::new(), true);
+    for (path, size) in files {
+        let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() {
+            continue;
+        }
+        root.size = root.size.saturating_add(*size);
+        root.files = root.files.saturating_add(1);
+        let mut cur = &mut root;
+        for (i, part) in parts.iter().enumerate() {
+            let last = i + 1 == parts.len();
+            cur = cur
+                .kids
+                .entry((*part).to_string())
+                .or_insert_with(|| TNode::new((*part).to_string(), !last));
+            if last {
+                cur.is_dir = false;
+                cur.empty = false;
+                cur.size = *size;
+                cur.files = 1;
+            } else {
+                cur.is_dir = true;
+                cur.size = cur.size.saturating_add(*size);
+                cur.files = cur.files.saturating_add(1);
+            }
+        }
+    }
+    for path in empty {
+        let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() {
+            continue;
+        }
+        let mut cur = &mut root;
+        for (i, part) in parts.iter().enumerate() {
+            let last = i + 1 == parts.len();
+            cur = cur
+                .kids
+                .entry((*part).to_string())
+                .or_insert_with(|| TNode::new((*part).to_string(), true));
+            cur.is_dir = true;
+            if last && cur.kids.is_empty() && cur.files == 0 {
+                cur.empty = true;
+            }
+        }
+    }
+    root
+}
+
+fn dir_summary(files: u64, bytes: u64, y: &Sym) -> String {
+    format!(
+        "{} {} {}",
+        count(files, "file", "files"),
+        y.dot,
+        crate::pretty::human_bytes(bytes)
+    )
+}
+
+/// Draw a Tome's contents under the left-column key `contents`. The pack does
+/// not store the original folder's name, so that name is never invented here.
+#[allow(clippy::too_many_arguments)]
+fn draw_tome_contents(
+    out: &mut Vec<Ln>,
+    st: &CardStyle,
+    y: &Sym,
+    w: usize,
+    files: &[(String, u64)],
+    empty: &[String],
+    members: u64,
+    hidden: bool,
+    max_depth: usize,
+    max_per: usize,
+) {
+    let n = if members > 0 {
+        members
+    } else {
+        files.len() as u64
+    };
+    let bytes: u64 = files.iter().map(|(_, b)| *b).sum();
+    let mut ln = Ln::new();
+    ln.add(st, KEY, &format!("  {:<kw$}", "contents", kw = LEFT - 2));
+    if hidden {
+        ln.add(
+            st,
+            "",
+            &format!(
+                "{} (names hidden inside the lock)",
+                count(n, "file", "files")
+            ),
+        );
+        out.push(ln);
+        return;
+    }
+    ln.add(st, "", &dir_summary(n, bytes, y));
+    out.push(ln);
+    let mut note = Ln::new();
+    note.pad_to(LEFT);
+    note.add(st, DIM, "(the packed folder's name is not stored)");
+    out.push(note);
+    let root = build_folder_tree(files, empty);
+    if root.kids.is_empty() && empty.is_empty() {
+        return;
+    }
+    draw_tree_kids(out, st, y, w, &root, "", 1, max_depth, max_per);
+}
+
+fn draw_star_tome_peek(
+    out: &mut Vec<Ln>,
+    st: &CardStyle,
+    y: &Sym,
+    w: usize,
+    peek: &TomePeek,
+    prefix: &str,
+) {
+    let bytes: u64 = peek.files.iter().map(|(_, b)| *b).sum();
+    let mut ln = Ln::new();
+    ln.pad_to(LEFT);
+    ln.add(st, FRAME, prefix);
+    if peek.hidden {
+        ln.add(
+            st,
+            DIM,
+            &format!(
+                "Tome {} {} (names hidden inside the lock)",
+                y.dot,
+                count(peek.members, "file", "files")
+            ),
+        );
+        out.push(ln);
+        return;
+    }
+    if peek.files.is_empty() && peek.empty.is_empty() {
+        ln.add(st, DIM, "Tome (open the star to list its files)");
+        out.push(ln);
+        return;
+    }
+    let n = peek.members.max(peek.files.len() as u64);
+    ln.add(
+        st,
+        "",
+        &format!("Tome {} {}", y.dot, dir_summary(n, bytes, y)),
+    );
+    out.push(ln);
+    let root = build_folder_tree(&peek.files, &peek.empty);
+    draw_tree_kids(out, st, y, w, &root, prefix, 1, PEEK_DEPTH, PEEK_PER);
+}
+
+/// Draw `node`'s children as a tree, `prefix` being the already-drawn indent
+/// (`""` at the Tome root, `"│  "` or `"   "` under a parent).
+#[allow(clippy::too_many_arguments)]
+fn draw_tree_kids(
+    out: &mut Vec<Ln>,
+    st: &CardStyle,
+    y: &Sym,
+    w: usize,
+    node: &TNode,
+    prefix: &str,
+    depth: usize,
+    max_depth: usize,
+    max_per: usize,
+) {
+    if depth > max_depth {
+        let n = node.kids.len();
+        if n == 0 {
+            return;
+        }
+        let mut ln = Ln::new();
+        ln.pad_to(LEFT);
+        ln.add(st, FRAME, prefix);
+        ln.add(
+            st,
+            DIM,
+            &format!("{} {} more inside", y.ell, count(n as u64, "item", "items")),
+        );
+        out.push(ln);
+        return;
+    }
+    let kids: Vec<&TNode> = node.kids.values().collect();
+    let show = kids.len().min(max_per);
+    let more = kids.len().saturating_sub(show);
+    for (i, kid) in kids.iter().take(show).enumerate() {
+        let last = i + 1 == show && more == 0;
+        let branch = if last { y.last } else { y.tee };
+        let mut ln = Ln::new();
+        ln.pad_to(LEFT);
+        ln.add(st, FRAME, &format!("{prefix}{branch}"));
+        let label = if kid.is_dir {
+            let name = format!("{}/", crate::shown::name(&kid.name));
+            if kid.empty && kid.kids.is_empty() {
+                format!("{name}  (empty)")
+            } else {
+                format!("{name} {} {}", y.dot, dir_summary(kid.files, kid.size, y))
+            }
+        } else {
+            let name = crate::shown::name(&kid.name);
+            format!("{name}  {:>10}", crate::pretty::human_bytes(kid.size))
+        };
+        let room = w.saturating_sub(LEFT + cols(prefix) + cols(branch) + 1);
+        let shown = fit(&label, room, y.ell);
+        ln.add(st, "", " ")
+            .add(st, if kid.empty { DIM } else { "" }, &shown);
+        out.push(ln);
+        if kid.is_dir && !kid.kids.is_empty() {
+            let bar = y.v_pad();
+            let next = format!("{prefix}{}", if last { "   " } else { &bar });
+            draw_tree_kids(out, st, y, w, kid, &next, depth + 1, max_depth, max_per);
+        }
+    }
+    if more > 0 {
+        let mut ln = Ln::new();
+        ln.pad_to(LEFT);
+        ln.add(st, FRAME, &format!("{prefix}{}", y.last));
+        ln.add(st, DIM, &format!(" {} {more} more", y.ell));
+        out.push(ln);
+    }
+}
+
+impl Sym {
+    fn v_pad(&self) -> String {
+        // Vertical bar plus two spaces, so "│  └─" lines up under "├─ name".
+        format!("{}  ", self.v)
+    }
+}
+
 /// How a row of pieces is drawn: one cell per piece, spaced when it fits.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cells {
@@ -1108,7 +1379,7 @@ fn pieces_block(
         } else {
             ln.add(st, "", &vec![y.label; copies].join(" "));
         }
-        let each = if left == "each part" {
+        let each = if caption_text.contains("rebuild a part") {
             " in each part"
         } else {
             ""
@@ -1344,7 +1615,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
     if a.what == What::Atlas {
         row(
             "Lock",
-            "not recorded in the bag's header; each star inside keeps its own label",
+            "this bag has no lock of its own; each star keeps the lock it had",
             "",
             &mut out,
         );
@@ -1378,53 +1649,20 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
             }
         }
         What::Tome => {
-            let n = a.members.unwrap_or(a.tome_files.len() as u64);
-            let mut ln = Ln::new();
-            ln.add(st, KEY, &format!("  {:<kw$}", "folder", kw = LEFT - 2));
             let hidden = matches!(a.tome_version, Some(2) | Some(5)) && a.tome_files.is_empty();
-            ln.add(st, "", &count(n, "file", "files"));
-            if hidden {
-                ln.add(st, DIM, " (names hidden inside the lock)");
-            }
-            out.push(ln);
-            const SHOW: usize = 6;
-            let files = &a.tome_files;
-            let shown: Vec<&(String, u64)> = files.iter().take(SHOW).collect();
-            let name_w = shown
-                .iter()
-                .map(|(p, _)| cols(&crate::shown::name(p)))
-                .max()
-                .unwrap_or(0)
-                .min(w.saturating_sub(LEFT + 16));
-            for (i, (p, b)) in shown.iter().enumerate() {
-                let last = i + 1 == shown.len() && files.len() <= SHOW;
-                let mut ln = Ln::new();
-                ln.pad_to(LEFT);
-                ln.add(st, FRAME, if last { y.last } else { y.tee });
-                let name = crate::shown::name(p);
-                let name = if cols(&name) > name_w {
-                    let mut s: String = name.chars().take(name_w.saturating_sub(1)).collect();
-                    s.push_str(y.ell);
-                    s
-                } else {
-                    name
-                };
-                ln.add(st, "", &format!(" {name}"));
-                ln.pad_to(LEFT + 3 + name_w + 2);
-                ln.add(st, DIM, &format!("{:>10}", crate::pretty::human_bytes(*b)));
-                out.push(ln);
-            }
-            if files.len() > SHOW {
-                let mut ln = Ln::new();
-                ln.pad_to(LEFT);
-                ln.add(st, FRAME, y.last);
-                ln.add(
-                    st,
-                    DIM,
-                    &format!(" {} and {} more", y.ell, files.len() - SHOW),
-                );
-                out.push(ln);
-            }
+            let n = a.members.unwrap_or(a.tome_files.len() as u64);
+            draw_tome_contents(
+                &mut out,
+                st,
+                y,
+                w,
+                &a.tome_files,
+                &a.tome_empty,
+                n,
+                hidden,
+                TREE_DEPTH,
+                TREE_PER,
+            );
             if let Some(l) = l {
                 let what = if a.large.is_some() {
                     "rebuild each part"
@@ -1468,17 +1706,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
             if let Some(l) = l {
                 let cap = repair_caption(l, "rebuild a part");
                 pieces_block(
-                    &mut out,
-                    st,
-                    y,
-                    l,
-                    "each part",
-                    &cap,
-                    None,
-                    tone,
-                    None,
-                    w,
-                    &mut used,
+                    &mut out, st, y, l, "pieces", &cap, None, tone, None, w, &mut used,
                 );
             }
         }
@@ -1672,6 +1900,12 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
                         }
                         if missing {
                             used.push("bad");
+                        }
+                        let peek = sky.peeks.get(i).and_then(|p| p.as_ref());
+                        if let Some(p) = peek {
+                            let bar = y.v_pad();
+                            let branch_pad = if last { "   ".to_string() } else { bar };
+                            draw_star_tome_peek(&mut out, st, y, w, p, &branch_pad);
                         }
                     }
                     if sky.stars.len() > SHOW {
@@ -1961,6 +2195,7 @@ mod tests {
             tone: Tone::Good,
             live: None,
             tome_files: Vec::new(),
+            tome_empty: Vec::new(),
             sky: None,
             mana_beside: None,
         }
@@ -2068,7 +2303,10 @@ mod tests {
         ];
         let s = minimal(&t, &plain(80, true), None);
         assert!(
-            s.contains("folder    3 files") && s.contains("├─ a.jpg") && s.contains("└─ c.jpg"),
+            s.contains("contents  3 files")
+                && s.contains("├─ a.jpg")
+                && s.contains("└─ c.jpg")
+                && s.contains("the packed folder's name is not stored"),
             "{s}"
         );
         // Warded Tome: names hidden, count only.
@@ -2140,5 +2378,87 @@ mod tests {
             !lock.contains("\x1b[32m") && !lock.contains("\x1b[38;5;214m"),
             "{lock:?}"
         );
+    }
+
+    #[test]
+    fn minimal_tome_tree_is_recursive_and_bounded() {
+        let mut t = about(What::Tome, Some(label(12, 16, Lock::None)));
+        t.members = Some(4);
+        t.tome_version = Some(4);
+        t.tome_files = vec![
+            ("one/a.jpg".into(), 100),
+            ("one/b.jpg".into(), 200),
+            ("two/c.jpg".into(), 300),
+            ("three/nested/d.jpg".into(), 400),
+        ];
+        t.tome_empty = vec!["scratch".into()];
+        let s = minimal(&t, &plain(80, true), None);
+        assert!(s.starts_with("TOME"), "{s}");
+        assert!(!s.contains("folder archive"), "{s}");
+        assert!(s.contains("contents  4 files"), "{s}");
+        assert!(s.contains("the packed folder's name is not stored"), "{s}");
+        assert!(s.contains("├─ one/") && s.contains("2 files"), "{s}");
+        assert!(
+            s.contains("two/") && s.contains("three/") && s.contains("nested/"),
+            "{s}"
+        );
+        assert!(s.contains("scratch/  (empty)"), "{s}");
+        assert!(s.contains("a.jpg") && s.contains("d.jpg"), "{s}");
+
+        // Hostile wide and deep list: caps at TREE_PER per level and TREE_DEPTH.
+        let mut h = about(What::Tome, Some(label(12, 16, Lock::None)));
+        h.tome_version = Some(4);
+        let mut files = Vec::new();
+        for i in 0..20 {
+            files.push((format!("wide/f{i:02}.bin"), 10));
+        }
+        let mut path = String::new();
+        for i in 0..10 {
+            if !path.is_empty() {
+                path.push('/');
+            }
+            path.push_str(&format!("d{i}"));
+            files.push((format!("{path}/x.bin"), 1));
+        }
+        h.tome_files = files;
+        let s = minimal(&h, &plain(80, true), None);
+        assert!(s.contains("d0/"), "{s}");
+        assert!(!s.contains("d8/"), "{s}");
+        let listed = (0..20)
+            .filter(|i| s.contains(&format!("f{i:02}.bin")))
+            .count();
+        assert!(listed <= TREE_PER, "listed {listed}: {s}");
+        assert!(s.contains("more"), "{s}");
+
+        // A constellation star that is a Tome: nested peek, tighter cap.
+        let mut sky = about(What::Constellation, Some(label(8, 16, Lock::None)));
+        sky.sky = Some(crate::identify::SkyFacts {
+            title: "trips".into(),
+            stars: vec![("star".into(), "summer.sg1".into(), "1000 bytes".into())],
+            peeks: vec![Some(crate::identify::TomePeek {
+                files: vec![
+                    ("beach.jpg".into(), 100),
+                    ("pier.jpg".into(), 200),
+                    ("more/x.jpg".into(), 50),
+                    ("more/y.jpg".into(), 50),
+                    ("more/z.jpg".into(), 50),
+                ],
+                empty: vec![],
+                members: 5,
+                hidden: false,
+            })],
+            total: 1,
+            unique: 1,
+        });
+        let s = minimal(&sky, &plain(80, true), None);
+        assert!(s.starts_with("CONSTELLATION"), "{s}");
+        assert!(s.contains("summer.sg1"), "{s}");
+        assert!(s.contains("Tome") && s.contains("beach.jpg"), "{s}");
+        // PEEK_PER is 3, so not every file under more/ is listed.
+        let under = ["x.jpg", "y.jpg", "z.jpg"]
+            .iter()
+            .filter(|n| s.contains(*n))
+            .count();
+        assert!(under <= PEEK_PER, "under {under}: {s}");
     }
 }

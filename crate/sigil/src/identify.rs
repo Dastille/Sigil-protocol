@@ -367,8 +367,10 @@ pub struct About {
     pub tone: Tone,
     /// Intact pieces `scry` found (of the label's total), when it checked them.
     pub live: Option<u32>,
-    /// A Tome's files as `scry` already listed them: `(path, bytes)`.
+    /// A Tome's files as `scry` already listed them: `(relative path, bytes)`.
     pub tome_files: Vec<(String, u64)>,
+    /// Empty folders recorded in the Tome's file details, when readable without a key.
+    pub tome_empty: Vec<String>,
     /// A constellation's list as `scry` already read it (card or atlas bag).
     pub sky: Option<SkyFacts>,
     /// Channel packet: `.mana` files in the same folder (counted, not opened).
@@ -382,10 +384,26 @@ pub struct SkyFacts {
     /// `(where, name, size)`: where is `star` (own file found), `packed` (inside the
     /// card), `atlas` (inside the bag) or `MISSING`.
     pub stars: Vec<(String, String, String)>,
+    /// Inner Tome lists peeked from found, unlocked stars (same order as `stars`).
+    /// `None` means the star was not opened, or its payload is not a readable Tome.
+    pub peeks: Vec<Option<TomePeek>>,
     /// Stars in the list.
     pub total: u64,
     /// Distinct contents among them (stars with the same content are stored once).
     pub unique: u64,
+}
+
+/// A Tome's folder list, read without a key when that is possible.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TomePeek {
+    /// Relative paths and sizes (`name` has no root folder; the pack does not store one).
+    pub files: Vec<(String, u64)>,
+    /// Empty folders from file details, when that block is readable.
+    pub empty: Vec<String>,
+    /// Member count (files), even when names are hidden.
+    pub members: u64,
+    /// True when the list is inside a lock and was not opened.
+    pub hidden: bool,
 }
 
 impl SkyFacts {
@@ -457,6 +475,7 @@ impl About {
             tone: Tone::Neutral,
             live: None,
             tome_files: Vec::new(),
+            tome_empty: Vec::new(),
             sky: None,
             mana_beside: None,
         }
