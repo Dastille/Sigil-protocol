@@ -39,6 +39,37 @@
 
 ### Messages
 
+- `sigil scry` and `sigil verify` start with a plain summary of what the file is, read
+  without a key and without asking for a passphrase. No format change; exit codes are
+  unchanged.
+  - Rows: `What it is` (Sigil Archive with its style Reflection / Seal / Glyph, a
+    large-file archive and its part count, a Tome and its file count, a constellation or
+    atlas bag, a vault or segment-log Codex, a scatter piece, a Channel mana packet),
+    `Locked` (none; Ward with a passphrase or Talisman; Ward to N identity keys; either),
+    `Opens without a key`, `Repair data` (for example "any 12 of its 16 pieces rebuild it
+    (4 spare, so it survives losing about 25%)"; Glyph says it has none), `Signed`
+    (checked against the `.sig`; the key is shown short, and whether to trust it is left to
+    you), `Features` (Tome layout and file details, compression, spare label copies,
+    hidden name and size) and `Status`.
+  - A locked archive's name and size are never shown without the key; they are reported as
+    hidden inside the lock, and so is any padding. Older encrypted archives (v1/v2), whose
+    name and size are on the outside, now say they are locked and that their name is
+    readable without the key; before, the text report did not mention the lock at all.
+  - The summary goes to stderr, and only when stderr is a terminal, so scripts that read
+    stdout or the first stderr line see the same output as before. `SIGIL_SUMMARY=1` always
+    prints it, `SIGIL_SUMMARY=0` never. `--json` always adds the same facts as an `about`
+    object (after `report`; existing fields are unchanged).
+  - A scatter piece (`.sgp`) or a Channel mana packet given to `scry` / `verify` is named
+    as one ("piece 3 of 16 of a Sigil Archive of photo.jpg; any 12 pieces rebuild it with
+    `sigil gather`"), with its own checksum result, and the summary says that a piece is not
+    a whole archive. The check below it and its exit code are unchanged (a lone piece still
+    reports `NOT recoverable`, exit 2; a mana packet still exits 1).
+  - Every read for the summary is bounded: at most 1 MiB from one place in a file, 64 KiB
+    from its end for the spare label, 64 MiB for a piece's own checksum, 16 MiB for a Codex
+    text file and 4 KiB for a `.sig`.
+    Damaged, truncated or hostile input gives "unknown" rows, never a hang or a crash. A
+    corpus of 506 damaged-archive runs gave the same exit codes and, apart from the added
+    summary, the same output as before.
 - The most common input mistakes now get a plain message that names the path and says what
   to do, instead of a raw system message such as `No such file or directory (os error 2)`.
   Exit codes are unchanged. No format change.

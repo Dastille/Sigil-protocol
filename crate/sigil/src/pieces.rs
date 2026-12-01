@@ -56,6 +56,11 @@ fn shard_from_stride(h: &Header, body: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// True when a piece body's shard passes its own checksum.
+pub(crate) fn stride_intact(h: &Header, body: &[u8]) -> bool {
+    shard_from_stride(h, body).is_some()
+}
+
 /// Write piece-000.sgp … into dir. Each piece carries a copy of the map so any k can Gather.
 pub fn scatter(file: &[u8], dir: &Path) -> Result<u8> {
     deluge(file, 0, dir, false, None)

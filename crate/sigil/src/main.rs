@@ -616,7 +616,8 @@ enum Cmd {
     },
     /// Check a .sg1 Sigil Archive without writing anything: shards, Merkle binding, header copies
     /// (and with --read-data, the original bytes). Exit 0 ok, 1 key problem/error, 2 NOT recoverable,
-    /// 5 damaged but repairable with `sigil mend`, 6 damaged and the repair not checked in time
+    /// 5 damaged but repairable with `sigil mend`, 6 damaged and the repair not checked in time.
+    /// Starts with the same plain summary as `scry` (in a terminal, or SIGIL_SUMMARY=1)
     Verify {
         input: PathBuf,
         /// Machine-readable result on stdout (one JSON line)
@@ -652,7 +653,10 @@ enum Cmd {
     /// 5 damaged but repairable with `sigil mend` (cannot open as-is, e.g. scattered bit rot;
     /// checked by running the repair in memory, at most SIGIL_SCRY_PROBE_SECS seconds, default 3);
     /// 6 damaged, that check did not finish (run `sigil mend` to find out);
-    /// 2 NOT recoverable from this copy alone; 1 error or wrong/missing key
+    /// 2 NOT recoverable from this copy alone; 1 error or wrong/missing key.
+    /// In a terminal it starts with a plain summary (what it is, lock, signature, repair data,
+    /// features, status), read without a key; SIGIL_SUMMARY=1 always shows it, 0 never; --json
+    /// has it as `about`. A scatter piece or mana packet is named as one (exit codes unchanged)
     #[command(visible_alias = "gaze")]
     Scry {
         /// The Sigil Archive to check (.sg1, large-file archive, Tome, or constellation)
@@ -3052,6 +3056,7 @@ fn verify_cmd(
     wards: &[(String, String)],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use sigil::recovery::ProbeBudget;
+    about_non_archive(&input);
     if is_constellation_input(&input) {
         // A locked card opens with the same key the deep read uses.
         let key = resolve_pass(pass.clone(), talisman.clone())?;
@@ -3084,6 +3089,9 @@ fn verify_cmd(
         )?;
     } else if let Some(why) = sigil::damaged_tome_head(&input) {
         // Never read a Tome with a damaged head as a single archive (it would look repairable).
+        if let Ok(about) = sigil::identify::about(&input) {
+            show_about(about, Some("NOT recoverable from this copy alone".into()));
+        }
         return Err(hinted_err(
             not_recoverable(&why),
             sigil::recovery::hints(
@@ -3863,6 +3871,127 @@ fn not_recoverable(why: &str) -> String {
 /// fail with its verdict: exit 5 (`sigil mend` repair confirmed), 6 (not confirmed) or 2
 /// (beyond repair), with "What you can try". `star` is a constellation's damaged star
 /// file; `mend_target` the file `needs repair` lines name (`None` for a constellation).
+/// The plain status line of the "What it is" summary, from the checks `scry` ran.
+fn about_status(
+    condition: &sigil::recovery::Condition,
+    st: Option<&sigil::status::ScryStatus>,
+    target: &Path,
+) -> String {
+    let mend = sigil::mend_out::mend_command(target);
+    match condition.exit_code() {
+        0 if st.is_some_and(|s| s.verdict == sigil::status::Verdict::NeedsRepair) => {
+            format!("opens as it is, but needs repair (run: {mend})")
+        }
+        0 => "healthy".into(),
+        2 => "NOT recoverable from this copy alone".into(),
+        6 => format!("damaged; repair not checked in time (run: {mend})"),
+        _ => format!("damaged; it can be repaired (run: {mend})"),
+    }
+}
+
+/// Print the "What it is" summary on stderr (stdout keeps the detailed report scripts read)
+/// and add it to `--json` as `about`. Keyless and bounded (see [`sigil::identify`]).
+fn show_about(about: sigil::identify::About, status: Option<String>) {
+    let j = print_about(about, status);
+    json_extra(&j);
+}
+
+/// [`show_about`] without the JSON step: returns the `,"about":{...}` field to add later
+/// (after `report`, so existing `--json` field order is kept).
+fn print_about(mut about: sigil::identify::About, status: Option<String>) -> String {
+    about.status = status;
+    let j = format!(",\"about\":{}", sigil::identify::to_json(&about));
+    if !summary_on() {
+        return j;
+    }
+    use std::io::Write;
+    let mut err = std::io::stderr().lock();
+    for line in sigil::identify::render(&about).lines() {
+        // A closed stderr (e.g. piped into `head`) must not stop the check itself.
+        let _ = writeln!(err, "{}", sigil::shown::line(line));
+    }
+    let _ = writeln!(err);
+    j
+}
+
+/// Whether to print the "What it is" summary: when stderr is a terminal (a person is
+/// reading), or when `SIGIL_SUMMARY=1`; never with `SIGIL_SUMMARY=0`. Scripts that read
+/// stdout or the first stderr line therefore see exactly what they saw before; `--json`
+/// always carries the same facts as `about`.
+fn summary_on() -> bool {
+    use std::io::IsTerminal;
+    match std::env::var("SIGIL_SUMMARY")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+    {
+        Some("1") => true,
+        Some("0") => false,
+        _ => std::io::stderr().is_terminal(),
+    }
+}
+
+/// `scry` / `verify` of something that is not one archive but can still be named: a scatter
+/// piece, a Channel mana packet, or a vault / log Codex folder. Each gets its summary first;
+/// the check then runs exactly as before (same report, same exit code), so this never
+/// returns an outcome of its own.
+fn about_non_archive(input: &Path) {
+    use sigil::identify::What;
+    let resolved = sigil::container::sky_for_read(input);
+    let probe = resolved.as_path();
+    let kind = if probe.is_dir() {
+        match sigil::identify::codex_kind(probe).as_deref() {
+            Some("vault") | Some("log") => true,
+            _ => return,
+        }
+    } else {
+        let mut m = [0u8; 4];
+        let ok = fs::File::open(probe)
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut m))
+            .is_ok();
+        ok && (&m == b"SGPC" || &m == b"SGFT")
+    };
+    if !kind {
+        return;
+    }
+    let Ok(about) = sigil::identify::about(input) else {
+        return;
+    };
+    match about.what {
+        What::CodexVault => {
+            let st = format!(
+                "not checked by scry (run: sigil doctor {})",
+                input.display()
+            );
+            show_about(about, Some(st));
+        }
+        What::CodexLog => {
+            let st = format!(
+                "not checked by scry (run: sigil log verify {})",
+                input.display()
+            );
+            show_about(about, Some(st));
+        }
+        What::Piece => {
+            let st = match about.piece.as_ref().and_then(|p| p.intact) {
+                Some(true) => "this piece checks out; a piece is not a whole archive, so the check below fails: gather enough pieces with `sigil gather`",
+                Some(false) => "this piece is damaged; use other pieces",
+                None => "this piece could not be checked",
+            };
+            show_about(about, Some(st.into()));
+        }
+        What::Mana => {
+            let st = if about.mana.is_some() {
+                "this packet checks out; a packet is not a whole archive, so the check below fails: gather enough packets with `sigil gather`"
+            } else {
+                "this packet is damaged or unreadable; use other packets"
+            };
+            show_about(about, Some(st.into()));
+        }
+        _ => {}
+    }
+}
+
 fn scry_verdict(
     input: &Path,
     text: String,
@@ -3877,8 +4006,34 @@ fn scry_verdict(
     } else {
         text
     };
+    let about_json = if let Some(mut about) = sigil::identify::about(input)
+        .ok()
+        // A piece or packet already got its summary in `about_non_archive`.
+        .filter(|a| {
+            !matches!(
+                a.what,
+                sigil::identify::What::Piece | sigil::identify::What::Mana
+            )
+        }) {
+        if let Some(c) = st.and_then(|s| s.stars.as_ref()) {
+            about.members = Some(c.members);
+        }
+        if about.members.is_none() {
+            about.members = st.and_then(|s| s.members);
+        }
+        let target = star.or(mend_target).unwrap_or(input);
+        Some(print_about(
+            about,
+            Some(about_status(condition, st, target)),
+        ))
+    } else {
+        None
+    };
     say!("{text}");
     json_extra(&format!(",\"report\":{}", jq(&text)));
+    if let Some(j) = about_json {
+        json_extra(&j);
+    }
     if let (true, Some(st)) = (json_on(), st) {
         json_extra(&status_json(st));
     }

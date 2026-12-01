@@ -89,6 +89,26 @@ pub fn verify_attestation(mark: &Path) -> Result<String> {
     }
 }
 
+/// Check the bytes of a `.sig` file against `mark`: the signer's public key when the
+/// signature matches, otherwise why not. Hashes `mark` a window at a time.
+pub(crate) fn check_sig_bytes(
+    mark: &Path,
+    b: &[u8],
+) -> std::result::Result<[u8; 32], &'static str> {
+    if b.len() != 4 + 32 + 64 || b[0..4] != SIG_MAGIC {
+        return Err("not a Sigil signature file");
+    }
+    let mut pk = [0u8; 32];
+    pk.copy_from_slice(&b[4..36]);
+    let mut sg = [0u8; 64];
+    sg.copy_from_slice(&b[36..100]);
+    let vk = VerifyingKey::from_bytes(&pk).map_err(|_| "bad public key in the .sig file")?;
+    let hash = crate::sha256_path(mark).map_err(|_| "could not read the file to check it")?;
+    vk.verify(&hash, &Signature::from_bytes(&sg))
+        .map(|()| pk)
+        .map_err(|_| "the file or its .sig was changed")
+}
+
 /// Any file as a Talisman: 32-byte secret used as the Ward passphrase (hex of sha256).
 pub fn talisman_pass(path: &Path) -> Result<String> {
     let b = std::fs::read(path).map_err(|e| crate::Error::Msg(e.to_string()))?;
