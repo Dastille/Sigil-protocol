@@ -27,6 +27,13 @@ Workshop names still work: `seal` / `unseal` / `scry` mean the same as inscribe 
 ./sigil de-scribe -o file.bin out.sg1
 ```
 
+`-o` is optional. Without it, inscribe writes the input's name plus `.sg1` next to it
+(`file.bin` → `file.bin.sg1`, a folder `album` → `album.sg1`), and de-scribe writes next
+to the archive under the file name stored in it (`file.bin`), or the archive's name without
+`.sg1` when that name is hidden (a locked Sigil) or is not a plain visible name. A Tome
+restores into a folder named after the archive. The result line shows the name it picked.
+If that name is taken, nothing is written: choose one with `-o`.
+
 No command writes over a file that is already there. If `out.sg1` or `file.bin`
 exists, Sigil stops with exit 1, names the file and writes nothing; pick another name
 with `-o`, or add `--force` (`-f`) to replace it on purpose. The file you are wrapping

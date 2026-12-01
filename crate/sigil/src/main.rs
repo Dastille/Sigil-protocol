@@ -277,10 +277,10 @@ fn json_ctx(cmd: &Cmd) -> Option<(&'static str, Option<PathBuf>)> {
     match cmd {
         Cmd::Seal {
             json: true, output, ..
-        } => Some(("seal", Some(output.clone()))),
+        } => Some(("seal", output.clone())),
         Cmd::Unseal {
             json: true, output, ..
-        } => Some(("unseal", Some(output.clone()))),
+        } => Some(("unseal", output.clone())),
         Cmd::Verify { json: true, .. } => Some(("verify", None)),
         Cmd::Gather {
             json: true, output, ..
@@ -435,8 +435,10 @@ enum Cmd {
     Seal {
         /// File or folder to wrap, or `-` to read the data from stdin (a pipe)
         input: PathBuf,
+        /// Where to write the Sigil. Default: the input's name plus `.sg1`, next to it
+        /// (`photo.jpg` → `photo.jpg.sg1`, `album` → `album.sg1`). Never replaces a file.
         #[arg(short, long)]
-        output: PathBuf,
+        output: Option<PathBuf>,
         /// Replace OUTPUT if it is already there. Without it Sigil refuses and writes
         /// nothing (exit 1). The input itself is never replaced, not even with --force.
         #[arg(short = 'f', long)]
@@ -542,9 +544,12 @@ enum Cmd {
     #[command(visible_aliases = ["de-scribe", "describe"])]
     Unseal {
         input: PathBuf,
-        /// Where to write; `-` streams one file's bytes to stdout
+        /// Where to write; `-` streams one file's bytes to stdout. Default: next to the
+        /// archive, under the file name stored in it (`photo.sg1` → `photo.jpg`), or the
+        /// archive's name without `.sg1` (a Tome → that folder; a locked file whose name is
+        /// hidden). Never replaces a file.
         #[arg(short, long)]
-        output: PathBuf,
+        output: Option<PathBuf>,
         /// Replace OUTPUT (or, for a Tome, files already in the OUTPUT folder) if already
         /// there. Without it Sigil lists them, refuses and writes nothing (exit 1). The
         /// archive being opened is never replaced, not even with --force.
@@ -3236,6 +3241,11 @@ fn verify_cmd(
     Ok(())
 }
 
+/// `sigil unseal` was run without `-o`: the output name was picked by
+/// [`default_unseal_output`] (a taken name is refused as a whole, not merged into).
+static UNSEAL_DEFAULT_OUT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// `sigil mend` was run without `-o`: the output name was picked by
 /// [`sigil::mend_out::default_mend_output`] and must not replace a file that appears meanwhile.
 static MEND_DEFAULT_OUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -3629,9 +3639,26 @@ fn main() {
             }
         }
     }
+    // Inscribe / unseal without -o: pick the default name the same way, before the JSON
+    // context is built (on failure the command arm repeats the call and reports why).
+    match &mut cli.cmd {
+        Cmd::Seal { input, output, .. } if output.is_none() => {
+            *output = default_seal_output(input).ok();
+        }
+        Cmd::Unseal {
+            input,
+            output,
+            salvage: false,
+            ..
+        } if output.is_none() => {
+            *output = default_unseal_output(input).ok();
+            UNSEAL_DEFAULT_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        _ => {}
+    }
     let jctx = json_ctx(&cli.cmd);
     let log_fail = log_json_fail_format(&cli.cmd);
-    let piped_out = matches!(&cli.cmd, Cmd::Unseal { output, .. } if output.as_os_str() == "-");
+    let piped_out = matches!(&cli.cmd, Cmd::Unseal { output: Some(o), .. } if o.as_os_str() == "-");
     JSON_MODE.store(jctx.is_some(), std::sync::atomic::Ordering::Relaxed);
     if jctx.is_some() || piped_out {
         HUMAN_TO_STDERR.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -3930,6 +3957,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             rclone,
             wormhole,
         } => {
+            let output = match output {
+                Some(o) => o,
+                None => default_seal_output(&input)?,
+            };
             // wards first: a refused literal ward password must stop before stdin is staged
             let wards = parse_wards(&ward, &ward_file, true)?;
             // Refuse an existing output (or the input itself) before reading stdin or asking
@@ -4253,6 +4284,26 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             max_secs,
             exact_modes,
         } => {
+            let defaulted =
+                output.is_none() || UNSEAL_DEFAULT_OUT.load(std::sync::atomic::Ordering::Relaxed);
+            let output = match output {
+                Some(o) => o,
+                None if salvage => return Err(
+                    "--salvage needs -o FOLDER (where the files that still check out are saved)"
+                        .into(),
+                ),
+                None => default_unseal_output(&input)?,
+            };
+            // A picked name that is taken (a file, or a folder a Tome would merge into) is
+            // refused as a whole unless --force; the person chooses with -o.
+            if defaulted && !force && fs::symlink_metadata(&output).is_ok() {
+                return Err(format!(
+                    "{} {}. Pick another name with -o (or add --force to restore over it)",
+                    output.display(),
+                    sigil::out_guard::EXISTS
+                )
+                .into());
+            }
             let pass = pass.or(pass_file);
             let companions = companion_bytes(&bind)?;
             let wards = parse_wards(&ward, &ward_file, false)?;
@@ -5898,6 +5949,78 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
 
 /// Write `bytes` to `output` through the output guard: refused when `output` is already
 /// there (unless `force`) or is one of `inputs`; written to a private work path, then placed.
+/// Default `-o` for inscribe: the input's file name plus `.sg1`, in the input's folder
+/// (`photo.jpg` → `photo.jpg.sg1`, `album/` → `album.sg1`). Keeping the whole name avoids
+/// two inputs (`photo.jpg`, `photo.png`) sharing one default. Data on stdin needs `-o`.
+fn default_seal_output(input: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    if input.as_os_str() == "-" {
+        return Err(
+            "seal writes a Sigil file: give -o PATH (stdout output is not supported)".into(),
+        );
+    }
+    let name = input.file_name().ok_or_else(|| {
+        format!(
+            "cannot pick an output name for {}; give one with -o, for example: sigil inscribe -o out.sg1 {}",
+            input.display(),
+            sigil::mend_out::shell_word(&input.display().to_string())
+        )
+    })?;
+    let mut file = name.to_os_string();
+    file.push(".sg1");
+    Ok(input.with_file_name(file))
+}
+
+/// Default `-o` for unseal, next to the archive: the file name stored in it when that is
+/// a plain, visible name (no folders, no control characters, not hidden with a leading
+/// dot), else the archive's name without `.sg1`. A Tome restores into a folder named after
+/// the archive. A constellation needs `-o`. The output guard then refuses a name that is
+/// taken, so the default never replaces anything.
+fn default_unseal_output(input: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let need_o = |why: &str| -> Box<dyn std::error::Error> {
+        format!(
+            "{why}; give a name with -o, for example: sigil unseal -o restored {}",
+            sigil::mend_out::shell_word(&input.display().to_string())
+        )
+        .into()
+    };
+    if is_constellation_input(input) {
+        return Err(need_o("a constellation restores into a folder you choose"));
+    }
+    let stem = input
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_suffix(".sg1"))
+        .filter(|n| plain_visible_name(n))
+        .map(str::to_string);
+    let chosen = if input.is_file() && !is_dir_pack(input) {
+        let stored = sigil::suggested_output_name(input);
+        if plain_visible_name(&stored) && stored != "payload.bin" && stored != "recovered.bin" {
+            Some(stored)
+        } else {
+            stem
+        }
+    } else {
+        stem
+    };
+    let name = chosen.ok_or_else(|| {
+        need_o(&format!(
+            "cannot pick an output name for {} (it does not end in .sg1 and holds no usable name)",
+            input.display()
+        ))
+    })?;
+    Ok(input.with_file_name(name))
+}
+
+/// A name that is safe and unsurprising as a default output: one path component, not
+/// empty, not `.` / `..`, not hidden (leading dot), no control or invisible characters.
+fn plain_visible_name(n: &str) -> bool {
+    !n.is_empty()
+        && !n.starts_with('.')
+        && !n.contains(['/', '\\'])
+        && n.len() <= 255
+        && sigil::shown::name(n) == n
+}
+
 fn write_guarded(
     output: &Path,
     bytes: &[u8],

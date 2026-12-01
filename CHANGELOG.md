@@ -25,6 +25,15 @@
   restored. `--force` discards the edits, as it already did for folder vaults. The restored
   file is now written in full and renamed into place instead of written over in place; a
   live path that is a symbolic link is refused instead of written through.
+- `-o` is optional for `inscribe` and `unseal`. Inscribe writes `<input name>.sg1` next
+  to the input (`photo.jpg` → `photo.jpg.sg1`, `album` → `album.sg1`; the whole name is kept
+  so `photo.jpg` and `photo.png` never share a default). Unseal writes next to the archive
+  under the file name stored in it, or the archive's name without `.sg1` when the stored
+  name is hidden (locked), has folders or control characters, or starts with a dot. A Tome
+  restores into a folder named after the archive. A taken default is refused as a whole
+  (exit 1, "choose one with -o"); a Tome is never merged into an existing folder by
+  default. `--json` reports the picked name. Data on stdin, `--salvage` and constellations
+  still need `-o`.
 - Not covered yet: `sign` (rewrites `file.sg1.sig`), `deluge` and `scatter` (add pieces to a
   folder), `unseal --salvage` and constellation restores keep their earlier behaviour.
 
