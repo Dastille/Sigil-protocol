@@ -524,3 +524,571 @@ fn scripts_without_a_terminal_see_the_old_output() {
         out(&o)
     );
 }
+
+/// `scry` with the card forced on (as at a terminal), in the given locale and color setting.
+fn card_run(dir: &Path, file: &str, env: &[(&str, &str)]) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_sigil"));
+    c.current_dir(dir)
+        .args(["scry", file])
+        .env("SIGIL_SUMMARY", "card")
+        .env("COLUMNS", "90")
+        .env_remove("NO_COLOR")
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("SIGIL_ASCII")
+        .env_remove("LC_CTYPE")
+        .stdin(Stdio::null());
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    c.output().expect("run sigil")
+}
+
+#[test]
+fn the_card_names_the_kind_first_in_sections_and_falls_back_to_ascii() {
+    let d = common::scratch("identify-card");
+    photo(&d, "photo.jpg");
+    ok(
+        &d,
+        &["inscribe", "--mode", "seal", "-o", "s.sg1", "photo.jpg"],
+    );
+    ok(
+        &d,
+        &["inscribe", "--pass", "pw-card", "-o", "w.sg1", "photo.jpg"],
+    );
+    let utf8 = [("LC_ALL", "C.UTF-8"), ("LANG", "C.UTF-8")];
+    let o = card_run(&d, "s.sg1", &utf8);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let e = err(&o);
+    let first: Vec<&str> = e.lines().take(3).collect();
+    assert!(first[0].starts_with('╭'), "{e}");
+    assert!(first[1].contains("SIGIL ARCHIVE · Seal"), "{e}");
+    assert!(
+        first[1].contains("NO LOCK") && first[1].contains("✔ HEALTHY"),
+        "{e}"
+    );
+    assert!(first[2].contains("IDENTITY"), "{e}");
+    // One plain Lock row (no bare yes / no, no second row answering the opposite question).
+    assert!(row_has(&e, "Name", "photo.jpg"), "{e}");
+    assert!(
+        row_has(&e, "Lock", "none (anyone with the file can open it)"),
+        "{e}"
+    );
+    assert!(
+        row_has(&e, "Signed", "not signed (no .sig file beside it)"),
+        "{e}"
+    );
+    assert!(!e.contains("Without key") && !e.contains("UNLOCKED"), "{e}");
+    no_bare_yes_no(&e);
+    let order: Vec<usize> = ["IDENTITY", "PROTECTION", "INTEGRITY", "FEATURES", "Details"]
+        .iter()
+        .map(|s| e.find(s).unwrap_or(usize::MAX))
+        .collect();
+    assert!(order.windows(2).all(|p| p[0] < p[1]), "{order:?} {e}");
+    assert!(
+        e.lines()
+            .any(|l| l.contains("Label ") && l.contains("4 copies + 1 in each piece")),
+        "{e}"
+    );
+    assert!(!e.contains("Keystone") && !e.contains("Ember"), "{e}");
+    assert!(!e.contains('\x1b'), "no color without a terminal: {e:?}");
+    // The card frame is the same width on every line; the report scripts read is unchanged.
+    let frame: Vec<usize> = e
+        .lines()
+        .filter(|l| l.starts_with(['╭', '│', '├', '╰']))
+        .map(|l| l.chars().count())
+        .collect();
+    assert!(frame.iter().all(|&w| w == 90), "{frame:?}\n{e}");
+    assert!(out(&o).starts_with("ok  v2"), "{}", out(&o));
+
+    // A locked archive: badge and words, no name.
+    let o = card_run(&d, "w.sg1", &utf8);
+    let e = err(&o);
+    assert!(
+        e.lines().nth(1).is_some_and(|l| l.contains("LOCKED")),
+        "{e}"
+    );
+    assert!(row_has(&e, "Name, size", "hidden inside the lock"), "{e}");
+    assert!(
+        row_has(&e, "Lock", "Ward passphrase, needed to open"),
+        "{e}"
+    );
+    assert!(!e.contains("photo.jpg"), "{e}");
+    no_bare_yes_no(&e);
+
+    // No UTF-8 locale: pure ASCII; colour only when forced, and NO_COLOR wins over a terminal.
+    let o = card_run(&d, "s.sg1", &[("LC_ALL", "C"), ("LANG", "C")]);
+    let e = err(&o);
+    assert!(e.is_ascii(), "{e}");
+    assert!(e.starts_with("+---") && e.contains("[ok] HEALTHY"), "{e}");
+    assert!(
+        e.contains("SIGIL ARCHIVE - Seal") && e.contains("Label          4 copies"),
+        "{e}"
+    );
+    let o = card_run(
+        &d,
+        "s.sg1",
+        &[("LC_ALL", "C.UTF-8"), ("CLICOLOR_FORCE", "1")],
+    );
+    let e = err(&o);
+    assert!(e.contains("\x1b[1;32m✔ HEALTHY\x1b[0m"), "{e:?}");
+    // Color is for health only: the lock badge and the lock row keep the normal color.
+    assert!(e.contains("\x1b[1mNO LOCK\x1b[0m"), "{e:?}");
+    let lock = e.lines().find(|l| l.contains("Lock ")).unwrap_or_default();
+    assert!(
+        !lock.contains("\x1b[32m") && !lock.contains("\x1b[38;5;214m"),
+        "{lock:?}"
+    );
+    let o = card_run(
+        &d,
+        "s.sg1",
+        &[("LC_ALL", "C.UTF-8"), ("NO_COLOR", "1"), ("TERM", "xterm")],
+    );
+    assert!(!err(&o).contains('\x1b'), "{:?}", err(&o));
+}
+
+#[test]
+fn the_card_marks_damage_with_a_symbol_and_a_word() {
+    let d = common::scratch("identify-card-damage");
+    photo(&d, "photo.jpg");
+    ok(&d, &["inscribe", "-o", "a.sg1", "photo.jpg"]);
+    let a = fs::read(d.join("a.sg1")).expect("read");
+    fs::write(d.join("cut.sg1"), &a[..a.len() / 3]).expect("write");
+    let o = card_run(&d, "cut.sg1", &[("LC_ALL", "C.UTF-8")]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    let e = err(&o);
+    assert!(
+        e.lines()
+            .nth(1)
+            .is_some_and(|l| l.contains("✗ NOT RECOVERABLE")),
+        "{e}"
+    );
+    assert!(e.contains("✗ NOT recoverable from this copy alone"), "{e}");
+    ok(&d, &["scatter", "-o", "pieces", "a.sg1"]);
+    let o = card_run(&d, "pieces/piece-002.sgp", &[("LC_ALL", "C.UTF-8")]);
+    let e = err(&o);
+    assert!(
+        e.lines()
+            .nth(1)
+            .is_some_and(|l| l.contains("PIECE") && l.contains("✔ PIECE OK")),
+        "{e}"
+    );
+    assert!(
+        row_has(&e, "Piece", "file piece-002.sgp, the 3rd of 16 pieces"),
+        "{e}"
+    );
+    assert!(
+        e.contains("✔ this piece is fine: any 12 of the 16 rebuild the archive"),
+        "{e}"
+    );
+    assert!(e.contains("checks it as if it were a whole archive"), "{e}");
+    assert!(!e.contains("checks out"), "{e}");
+}
+
+/// A card row `key` whose value starts with `value` (any spacing between them).
+fn row_has(e: &str, key: &str, value: &str) -> bool {
+    e.lines().any(|l| {
+        let t = l.trim_start_matches(['│', '|', ' ']);
+        t.strip_prefix(key)
+            .is_some_and(|r| r.starts_with("  ") && r.trim_start().starts_with(value))
+    })
+}
+
+/// No card value starts with a bare "yes" or "no".
+fn no_bare_yes_no(e: &str) {
+    for l in e.lines() {
+        let t = l.trim_start_matches(['│', '|', ' ']);
+        let value = t.split_once("  ").map(|x| x.1.trim_start()).unwrap_or("");
+        assert!(
+            !value.starts_with("yes") && !value.starts_with("no,") && !value.starts_with("no "),
+            "bare yes/no in: {l}"
+        );
+    }
+}
+
+/// `scry` with the minimal view forced on (as at a terminal), in a UTF-8 locale.
+fn minimal_run(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_sigil"));
+    c.current_dir(dir)
+        .arg("scry")
+        .args(args)
+        .env("SIGIL_SUMMARY", "minimal")
+        .env("COLUMNS", "80")
+        .env("LC_ALL", "C.UTF-8")
+        .env_remove("NO_COLOR")
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("SIGIL_ASCII")
+        .stdin(Stdio::null());
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    c.output().expect("run sigil")
+}
+
+#[test]
+fn the_minimal_view_shows_kind_health_lock_and_a_true_structure() {
+    let d = common::scratch("identify-minimal");
+    photo(&d, "photo.jpg");
+    ok(
+        &d,
+        &["inscribe", "--mode", "seal", "-o", "s.sg1", "photo.jpg"],
+    );
+    ok(
+        &d,
+        &["inscribe", "--pass", "pw-min", "-o", "w.sg1", "photo.jpg"],
+    );
+    let o = minimal_run(&d, &["s.sg1"], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let e = err(&o);
+    let lines: Vec<&str> = e.lines().collect();
+    assert!(
+        lines[0].starts_with("Archive · Seal") && lines[0].ends_with("✔ healthy"),
+        "{e}"
+    );
+    assert!(row_has(&e, "file", "photo.jpg"), "{e}");
+    assert!(row_has(&e, "lock", "none"), "{e}");
+    // Only what is needed: no tables, no "not signed", no technical report.
+    for gone in [
+        "IDENTITY",
+        "PROTECTION",
+        "Signed",
+        "Details",
+        "live=",
+        "merkle",
+    ] {
+        assert!(!e.contains(gone), "{gone} in {e}");
+    }
+    assert!(
+        out(&o).is_empty(),
+        "report is behind --details: {}",
+        out(&o)
+    );
+    // Structure from the header: Seal is 8 data + 8 spare, a Keystone label, Ember dots.
+    let pieces = lines
+        .iter()
+        .find(|l| l.trim_start().starts_with("pieces"))
+        .copied()
+        .unwrap_or("");
+    assert_eq!(pieces.matches('■').count(), 8, "{e}");
+    assert_eq!(pieces.matches('□').count(), 8, "{e}");
+    assert!(e.contains("8 needed · 8 spare"), "{e}");
+    assert!(!e.contains("rebuild"), "{e}");
+    // Squares are spaced; a healthy label is the default and gets no row.
+    assert!(pieces.contains("■ ■ ■ ■ ■ ■ ■ ■ □ □ □ □ □ □ □ □"), "{e}");
+    assert!(!e.contains('◈') && !e.contains('•'), "{e}");
+    assert!(!lines.iter().any(|l| l.starts_with("label")), "{e}");
+    assert!(e.contains("More: sigil scry --details s.sg1"), "{e}");
+    assert!(lines.iter().all(|l| l.chars().count() <= 80), "{e}");
+
+    // Ward: lock is named; the file name stays hidden.
+    let o = minimal_run(&d, &["w.sg1"], &[]);
+    let e = err(&o);
+    assert!(row_has(&e, "lock", "Ward"), "{e}");
+    assert!(!e.contains("┌─ Ward lock"), "{e}");
+    assert!(e.contains("(hidden)"), "{e}");
+    assert!(!e.contains("photo.jpg"), "{e}");
+
+    // ASCII and no color.
+    let o = minimal_run(&d, &["w.sg1"], &[("LC_ALL", "C"), ("COLUMNS", "56")]);
+    let e = err(&o);
+    assert!(e.is_ascii() && !e.contains('\x1b'), "{e}");
+    assert!(
+        e.contains("Ward")
+            && e.contains("# # # # # # # # # # # # o o o o")
+            && e.contains("12 needed - 4 spare")
+            && !e.contains("LLLL"),
+        "{e}"
+    );
+    assert!(e.lines().all(|l| l.len() <= 56), "{e}");
+
+    // --details: the full card and the report, as before.
+    let o = minimal_run(&d, &["--details", "s.sg1"], &[("SIGIL_SUMMARY", "card")]);
+    assert!(
+        err(&o).contains("IDENTITY") && out(&o).starts_with("ok  v2"),
+        "{}",
+        err(&o)
+    );
+    // --json is unchanged.
+    let o = minimal_run(&d, &["--json", "s.sg1"], &[]);
+    assert!(out(&o).starts_with("{\"ok\":true"), "{}", out(&o));
+}
+
+#[test]
+fn the_minimal_view_marks_damage_and_names_this_piece() {
+    let d = common::scratch("identify-minimal-damage");
+    photo(&d, "photo.jpg");
+    ok(&d, &["inscribe", "-o", "a.sg1", "photo.jpg"]);
+    let a = fs::read(d.join("a.sg1")).expect("read");
+    fs::write(d.join("cut.sg1"), &a[..a.len() / 3]).expect("write");
+    let o = minimal_run(&d, &["cut.sg1"], &[("CLICOLOR_FORCE", "1")]);
+    assert_eq!(o.status.code(), Some(2), "exit code unchanged: {}", err(&o));
+    let e = err(&o);
+    assert!(
+        e.lines()
+            .next()
+            .is_some_and(|l| l.contains("not recoverable")),
+        "{e}"
+    );
+    let intact = e
+        .lines()
+        .find(|l| l.contains("intact") && l.contains('✗'))
+        .unwrap_or("");
+    assert!(
+        intact.contains("\x1b[1;31m✗\x1b[0m"),
+        "damaged cells in red: {intact:?}"
+    );
+    // The drawn crosses match the count scry measured.
+    let damaged: usize = e
+        .split(" damaged or missing")
+        .next()
+        .and_then(|s| s.rsplit(", ").next())
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(0);
+    assert!(damaged > 4, "{e}");
+    assert_eq!(intact.matches('✗').count(), damaged, "{intact:?}");
+    assert_eq!(intact.matches('■').count(), 16 - damaged, "{intact:?}");
+    // The default view states facts; the rescue options are behind --details.
+    assert!(
+        !e.contains("What you can try:") && !e.contains("run:"),
+        "{e}"
+    );
+    assert!(!e.contains("too damaged to restore"), "{e}");
+
+    ok(&d, &["scatter", "-o", "pieces", "a.sg1"]);
+    let o = minimal_run(&d, &["pieces/piece-002.sgp"], &[]);
+    assert_eq!(o.status.code(), Some(2), "exit code unchanged: {}", err(&o));
+    let e = err(&o);
+    assert!(e.contains("▲ this piece (3rd)"), "{e}");
+    assert!(!e.contains("this piece is fine"), "{e}");
+    assert!(
+        !e.contains("NOT recoverable") && !e.contains("What you can try"),
+        "{e}"
+    );
+    // The caret sits under the 3rd cell of the row.
+    let row = e
+        .lines()
+        .find(|l| l.trim_start().starts_with("pieces"))
+        .unwrap_or("");
+    let caret = e.lines().find(|l| l.contains('▲')).unwrap_or("");
+    let third = row
+        .char_indices()
+        .filter(|(_, c)| *c == '■')
+        .nth(2)
+        .map(|(i, _)| row[..i].chars().count());
+    assert_eq!(
+        third,
+        caret.find('▲').map(|i| caret[..i].chars().count()),
+        "{e}"
+    );
+}
+
+#[test]
+fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
+    let d = common::scratch("identify-minimal-kinds");
+    fs::write(d.join("one.bin"), vec![7u8; 30_000]).expect("write");
+    fs::write(d.join("two.bin"), vec![9u8; 50_000]).expect("write");
+
+    // Constellation: one leaf per star, names and sizes from the manifest.
+    ok(&d, &["constellation", "add", "sky.sigil", "one.bin"]);
+    ok(&d, &["constellation", "add", "sky.sigil", "two.bin"]);
+    let o = minimal_run(&d, &["sky.sigil"], &[]);
+    let e = err(&o);
+    assert!(e.starts_with("Constellation"), "{e}");
+    assert!(e.contains("sky.sigil") && e.contains("2 stars"), "{e}");
+    assert!(e.contains("star") && e.contains("one.bin"), "{e}");
+    assert!(e.contains("two.bin"), "{e}");
+    assert!(!e.contains("sky.sigil ›"), "{e}");
+    assert!(e.contains("29.3 KiB"), "{e}");
+    assert!(
+        e.contains("needed") && e.contains("spare") && !e.contains("rebuild"),
+        "{e}"
+    );
+
+    // Atlas bag: the same stars, packed in the one file.
+    ok(&d, &["constellation", "atlas", "sky.sigil"]);
+    let bag = fs::read_dir(d.join("sky.sigil"))
+        .expect("dir")
+        .flatten()
+        .map(|x| x.path())
+        .find(|p| p.extension().is_some_and(|x| x == "sga"))
+        .expect("an .sga bag");
+    let o = minimal_run(&d, &[bag.to_str().unwrap_or("")], &[]);
+    let e = err(&o);
+    assert!(e.starts_with("Atlas"), "{e}");
+    assert!(
+        e.contains("sky") && e.contains("2 stars") && !e.contains("bag of"),
+        "{e}"
+    );
+    assert!(!e.contains("inside this bag"), "{e}");
+    assert!(e.contains("one.bin") && e.contains("two.bin"), "{e}");
+
+    // Segment log: one node per entry, from the log's head.
+    ok(&d, &["log", "init", "book"]);
+    ok(&d, &["log", "append", "book.sigil", "one.bin"]);
+    ok(&d, &["log", "append", "book.sigil", "two.bin"]);
+    let e = err(&minimal_run(&d, &["book.sigil"], &[]));
+    assert!(e.contains("entries") && e.contains("#1 ── #2"), "{e}");
+    assert!(!e.contains("#3"), "{e}");
+
+    // Vault: a version timeline.
+    ok(&d, &["vault", "track", "one.bin"]);
+    let e = err(&minimal_run(&d, &["one.bin.sigil"], &[]));
+    assert!(e.contains("versions") && e.contains("v1"), "{e}");
+
+    // Mana: need about K, have the .mana files beside it (counted, not opened).
+    ok(&d, &["inscribe", "-o", "a.sg1", "one.bin"]);
+    ok(&d, &["deluge", "--channel", "-o", "mana", "a.sg1"]);
+    let mana: Vec<_> = fs::read_dir(d.join("mana"))
+        .expect("dir")
+        .flatten()
+        .map(|x| x.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "mana"))
+        .collect();
+    let first = mana.first().expect("mana files");
+    let o = minimal_run(&d, &[first.to_str().unwrap_or("")], &[]);
+    let e = err(&o);
+    assert!(
+        e.contains("Mana") && e.lines().next().unwrap_or("").contains("ok"),
+        "{e}"
+    );
+    assert!(e.contains("need") && e.contains('◆'), "{e}");
+    assert!(
+        e.contains("have") && e.contains(&format!("{} .mana files", mana.len())),
+        "{e}"
+    );
+    assert!(!e.contains("What you can try"), "{e}");
+
+    // Front label wiped: drawn as a crossed-out first copy, read from a spare.
+    let mut a = fs::read(d.join("a.sg1")).expect("read");
+    a[..160].fill(0);
+    fs::write(d.join("wiped.sg1"), &a).expect("write");
+    let e = err(&minimal_run(&d, &["wiped.sg1"], &[]));
+    assert!(
+        e.lines()
+            .any(|l| l.starts_with("label")
+                && l.contains("front copy damaged; read from a spare copy")),
+        "{e}"
+    );
+
+    // Older Tome layout: each file has its own pieces.
+    fs::create_dir_all(d.join("album")).expect("mkdir");
+    fs::copy(d.join("one.bin"), d.join("album/one.bin")).expect("copy");
+    ok(
+        &d,
+        &["inscribe", "--old-tome-layout", "-o", "old.sg1", "album"],
+    );
+    let e = err(&minimal_run(&d, &["old.sg1"], &[]));
+    assert!(
+        e.contains("└─") && e.contains("file") && e.contains("one.bin"),
+        "{e}"
+    );
+    assert!(
+        e.contains("needed") && e.contains("spare") && !e.contains("rebuild"),
+        "{e}"
+    );
+}
+
+#[test]
+fn the_minimal_view_draws_a_nested_tome_and_a_constellation_of_tomes() {
+    let d = common::scratch("identify-minimal-nested");
+    for (dir, name) in [
+        ("album/one", "a.bin"),
+        ("album/two", "b.bin"),
+        ("album/three/nested", "c.bin"),
+    ] {
+        fs::create_dir_all(d.join(dir)).expect("mkdir");
+        fs::write(d.join(dir).join(name), vec![7u8; 20_000]).expect("write");
+    }
+    fs::create_dir_all(d.join("album/scratch")).expect("mkdir empty");
+    ok(&d, &["inscribe", "-o", "album.sg1", "album"]);
+    let e = err(&minimal_run(&d, &["album.sg1"], &[]));
+    assert!(e.starts_with("Tome"), "{e}");
+    assert!(!e.contains("folder archive"), "{e}");
+    assert!(e.contains("album.sg1") && e.contains("Tome"), "{e}");
+    assert!(!e.contains("restores as"), "{e}");
+    assert!(
+        !e.contains("contents") && !e.contains("the packed folder's name is not stored"),
+        "{e}"
+    );
+    assert!(
+        e.contains("folder")
+            && e.contains("one")
+            && e.contains("two")
+            && e.contains("three")
+            && e.contains("nested")
+            && !e.contains("album.sg1 ›"),
+        "{e}"
+    );
+    assert!(e.contains("(empty)") && e.contains("scratch"), "{e}");
+    assert!(!e.contains("album/"), "{e}");
+
+    // Locked Tome: the real file name is still the root; files stay hidden.
+    ok(
+        &d,
+        &["inscribe", "--pass", "pw-lock", "-o", "locked.sg1", "album"],
+    );
+    let e = err(&minimal_run(&d, &["locked.sg1"], &[]));
+    assert!(e.contains("locked.sg1"), "{e}");
+    assert!(e.contains("(hidden)"), "{e}");
+    assert!(!e.contains("album.sg1 › one"), "{e}");
+
+    for season in ["summer", "winter", "spring"] {
+        let root = d.join(season);
+        fs::create_dir_all(root.join("photos")).expect("mkdir");
+        fs::write(root.join("notes.txt"), format!("{season} notes")).expect("write");
+        fs::write(root.join("cover.jpg"), vec![1u8; 10_000]).expect("write");
+        fs::write(root.join("photos/01.jpg"), vec![2u8; 8_000]).expect("write");
+    }
+    ok(&d, &["inscribe", "-o", "summer.sg1", "summer"]);
+    ok(&d, &["inscribe", "-o", "winter.sg1", "winter"]);
+    ok(&d, &["inscribe", "-o", "spring.sg1", "spring"]);
+    ok(&d, &["constellation", "add", "trips.sigil", "summer.sg1"]);
+    ok(&d, &["constellation", "add", "trips.sigil", "winter.sg1"]);
+    ok(&d, &["constellation", "add", "trips.sigil", "spring.sg1"]);
+    let e = err(&minimal_run(&d, &["trips.sigil"], &[]));
+    assert!(e.starts_with("Constellation"), "{e}");
+    assert!(
+        e.contains("summer.sg1")
+            && e.contains("winter.sg1")
+            && e.contains("spring.sg1")
+            && !e.contains("trips.sigil ›"),
+        "{e}"
+    );
+    assert!(e.contains("Tome") && !e.contains("Tome ·"), "{e}");
+    assert!(
+        e.contains("notes.txt") && e.contains("cover.jpg") && e.contains("photos"),
+        "{e}"
+    );
+
+    ok(
+        &d,
+        &["constellation", "atlas", "trips.sigil", "-o", "trips.sga"],
+    );
+    let e = err(&minimal_run(&d, &["trips.sga"], &[]));
+    assert!(e.starts_with("Atlas"), "{e}");
+    assert!(
+        e.contains("summer.sg1")
+            && e.contains("winter.sg1")
+            && e.contains("notes.txt")
+            && !e.contains("trips.sga ›"),
+        "{e}"
+    );
+}
+
+#[test]
+fn the_logo_is_only_for_help_and_version_at_a_terminal() {
+    let d = common::scratch("identify-logo");
+    // Piped (as here): clap's own text, no logo, no escape codes.
+    let v = sigil(&d, &["--version"]);
+    let t = out(&v);
+    assert_eq!(t.lines().count(), 1, "{t}");
+    assert!(t.starts_with("SIGIL ") && !t.contains('\x1b'), "{t}");
+    let h = sigil(&d, &["--help"]);
+    let t = out(&h);
+    assert!(t.starts_with("Inscribe makes"), "{t}");
+    assert!(!t.contains('╭') && !t.starts_with("SIGIL"), "{t}");
+    // The scry view never carries a logo.
+    photo(&d, "photo.jpg");
+    ok(&d, &["inscribe", "-o", "a.sg1", "photo.jpg"]);
+    let e = err(&sigil(&d, &["scry", "a.sg1"]));
+    assert!(!e.contains('╭') && !e.starts_with("SIGIL"), "{e}");
+}
