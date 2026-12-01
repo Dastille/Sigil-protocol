@@ -34,8 +34,17 @@
   (exit 1, "choose one with -o"); a Tome is never merged into an existing folder by
   default. `--json` reports the picked name. Data on stdin, `--salvage` and constellations
   still need `-o`.
-- Not covered yet: `sign` (rewrites `file.sg1.sig`), `deluge` and `scatter` (add pieces to a
-  folder), `unseal --salvage` and constellation restores keep their earlier behaviour.
+- `sign`, `scatter`, `deluge` and `seal --pieces` no longer replace files that are already
+  there with other contents. `sign` refuses an existing `file.sg1.sig` made by another key
+  or for other contents; signing again with the same key gives the same bytes and is
+  allowed. `scatter` and `deluge` refuse when a numbered piece or `manifest.txt` in the
+  folder holds something else (another Sigil's pieces, or a damaged piece); pieces of the
+  same Sigil are fine, and extra pieces still never replace a file. `seal --pieces` refuses
+  a folder that already holds `star-*.sg1`, `manifest.txt` or `OVERTURE`. Each refusal
+  exits 1, lists the names and writes nothing; `--force` (`-f`) replaces them. A new `.sig`
+  is written to a private work path and moved into place. `unseal --salvage` and Channel
+  mana already never replaced anything (now pinned by tests). Constellation restores keep
+  their earlier behaviour.
 
 ### Messages
 

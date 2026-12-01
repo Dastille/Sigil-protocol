@@ -89,6 +89,56 @@ pub fn refuse_input(output: &Path, inputs: &[&Path]) -> Result<()> {
     Ok(())
 }
 
+/// Most folder entries [`refuse_taken_names`] looks at; a fuller folder is refused
+/// rather than half-checked.
+const DIR_SCAN_MAX: usize = 100_000;
+
+/// Refuse writing a multi-file layout into `dir` when it already holds any file whose
+/// name `ours` claims (unless `force`). A missing folder is fine. Lists up to ten names.
+pub fn refuse_taken_names(dir: &Path, ours: &dyn Fn(&str) -> bool, force: bool) -> Result<()> {
+    if force {
+        return Ok(());
+    }
+    let rd = match fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(Error::Msg(format!("cannot read {}: {e}", shown(dir)))),
+    };
+    let mut taken: Vec<String> = Vec::new();
+    for (seen, entry) in rd.enumerate() {
+        if seen >= DIR_SCAN_MAX {
+            return Err(Error::Msg(format!(
+                "{} holds more than {DIR_SCAN_MAX} entries, so it was not checked and nothing was written. Pick an empty folder, or add --force",
+                shown(dir)
+            )));
+        }
+        let Ok(entry) = entry else { continue };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if ours(&name) {
+            taken.push(name);
+        }
+    }
+    if taken.is_empty() {
+        return Ok(());
+    }
+    taken.sort();
+    let more = if taken.len() > 10 {
+        format!(" and {} more", taken.len() - 10)
+    } else {
+        String::new()
+    };
+    let list: Vec<String> = taken
+        .iter()
+        .take(10)
+        .map(|n| crate::shown::name(n))
+        .collect();
+    Err(Error::Msg(format!(
+        "{}: {}{more} {EXISTS}. Pick an empty folder, or add --force to replace them",
+        shown(dir),
+        list.join(", ")
+    )))
+}
+
 /// A new hidden folder in `parent`, mode 0700 on Unix, made by one `mkdir` that fails if
 /// the name is taken. At most 16 names are tried.
 fn hidden_dir(parent: &Path) -> std::io::Result<PathBuf> {
