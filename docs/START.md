@@ -81,9 +81,9 @@ check whether it heals: if so, they report `damaged — run sigil mend` (exit 5)
 `NOT recoverable`; if the check cannot finish in time they say so (exit 6). Each failure
 prints a short `What you can try:` list of commands that work for that archive.
 
-Exit codes: 0 done, 1 error or key problem (also: the output already exists, nothing written), 2 not recoverable / too damaged (nothing written),
+Exit codes: 0 done, 1 error or key problem (also: the output already exists, nothing written), 2 not recoverable / too damaged (nothing written), and also a mistyped command or option,
 3 nothing checked, 4 repair skipped, 5 damaged but `sigil mend` repairs it, 6 damaged, repair
-not checked (run `sigil mend`), 130 stopped with Ctrl-C. Changes: [CHANGELOG.md](../CHANGELOG.md). Guides: [MEND-SCAN.md](MEND-SCAN.md),
+not checked (run `sigil mend`), 7 `unseal --salvage` saved only part (see its report file), 130 stopped with Ctrl-C. Changes: [CHANGELOG.md](../CHANGELOG.md). Guides: [MEND-SCAN.md](MEND-SCAN.md),
 [SOFT-RS.md](SOFT-RS.md); walk-through: [wiki/Repairing-a-damaged-file.md](wiki/Repairing-a-damaged-file.md).
 
 On a large-file pack, `mend` also rebuilds damaged length prefixes in front of each chunk star

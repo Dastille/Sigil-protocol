@@ -63,8 +63,8 @@ de-scribed 3000000 bytes → photo-back.jpg
 
 The default mode, `reflection`, makes the file about 1.3× larger and survives
 losing about a quarter of it (a 3 MB file became 4.0 MB: 16 pieces, any 12 rebuild it).
-`--mode seal` uses about 2× space for about half. Old command names still work
-(`inscribe` = `seal`, `de-scribe` = `unseal`).
+`--mode seal` uses about 2× space for about half. Inscribe and de-scribe are the same
+commands under their own names (`inscribe` = `seal`, `de-scribe` = `unseal`).
 
 When a name is wrong, Sigil says which one and what to do (exit 1, nothing written):
 
@@ -507,7 +507,7 @@ file  sub/b.txt  2 bytes
 $ sigil unseal -o album-out album.sg1
 de-scribed 2 files → album-out
 $ sigil unseal --only sub/b.txt -o just-b album.sg1
-de-scribed 1 files → just-b
+de-scribed 1 file → just-b
 ```
 
 A Tome keeps regular files, empty folders and file details. **File details** are each
@@ -592,7 +592,7 @@ dir   sub/
 file  a.txt
 file  sub/b.txt
 $ sigil unseal --pass-file pw.txt --only sub/b.txt -o just-b secret-album.sg1
-de-scribed 1 files → just-b
+de-scribed 1 file → just-b
 ```
 
 Per-file Ward passphrases (`--ward-file PATH=PWFILE`) lock single files inside the pack, on
