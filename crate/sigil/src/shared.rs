@@ -1131,32 +1131,49 @@ pub fn restore(path: &Path, version_n: Option<u32>, force: bool) -> Result<Resto
     if live.exists() && !live.is_dir() {
         return Err(err(format!("live path {} is not a folder", shown(&live))));
     }
-    if live.is_dir() && !force {
-        let d = crate::vault::tree_digest(&live)?.0;
-        if !c.versions.iter().any(|x| x.tree == d) {
-            return Err(err(format!(
-                "live folder {} has uncommitted edits (matches no saved version) — \
-                 `vault commit` first, or pass --force to overwrite",
-                shown(&live)
-            )));
-        }
-    }
     let stage = stage_beside(&live, "sigil-restore");
-    let res = (|| -> Result<usize> {
+    let res = (|| -> Result<(usize, Option<u32>)> {
         let m = build_tree(&c.dir, &v, &stage)?;
+        // Only after the version rebuilt and checked: save edits that match no version.
+        let saved_first = if force {
+            None
+        } else {
+            save_unsaved(&live, &c)?
+        };
         crate::vault::sync_tree(&stage, &live)?;
-        Ok(m)
+        Ok((m, saved_first))
     })();
     let _ = fs::remove_dir_all(&stage);
-    let mended = res?;
+    let (mended, saved_first) = res?;
     Ok(RestoreReport {
         version: v.n,
         digest: v.tree,
         size: v.size,
         path: live,
         mended: mended > 0,
-        saved_first: None,
+        saved_first,
     })
+}
+
+/// When the live folder's files match no saved version, commit them as the next version
+/// so a restore cannot lose them (as the default layout does). If that commit fails,
+/// nothing is restored.
+fn save_unsaved(live: &Path, c: &SharedChart) -> Result<Option<u32>> {
+    if !live.is_dir() {
+        return Ok(None);
+    }
+    let (d, _, files) = crate::vault::tree_digest(live)?;
+    if files == 0 || c.versions.iter().any(|x| x.tree == d) {
+        return Ok(None);
+    }
+    let r = commit_into(live, &c.dir, c.clone(), false).map_err(|e| {
+        err(format!(
+            "{} has unsaved edits and they could not be saved as a new version first ({e}); \
+             nothing was restored. Save them with `sigil vault commit`, or add --force to discard them",
+            shown(live)
+        ))
+    })?;
+    Ok(Some(r.version))
 }
 
 /// Write version `version_n` (default: tip) as a standalone Tome `.sg1` at `out`, which any

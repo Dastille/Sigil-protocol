@@ -151,16 +151,27 @@ fn round_trip_and_sharing() {
     assert_eq!(st.tip, 3);
 }
 
-/// Unsaved edits are not overwritten without --force.
+/// Unsaved edits are saved as a new version before a restore replaces them; --force
+/// discards them on purpose.
 #[test]
-fn restore_refuses_over_unsaved_edits() {
+fn restore_saves_unsaved_edits_first() {
     let t = common::scratch("sv-dirty");
     let live = corpus(t.path());
     sigil::vault_track_shared(&live, Mode::Reflection, None, &[], &[]).unwrap();
+    let d1 = digest(&live);
     fs::write(live.join("notes.txt"), b"unsaved\n").unwrap();
-    let e = sigil::vault_restore_ex(&live, Some(1), None, &[], &[], false).unwrap_err();
-    assert!(e.to_string().contains("uncommitted edits"), "{e}");
-    assert_eq!(fs::read(live.join("notes.txt")).unwrap(), b"unsaved\n");
+    let edited = digest(&live);
+    let r = sigil::vault_restore_ex(&live, Some(1), None, &[], &[], false).unwrap();
+    assert_eq!((r.version, r.saved_first), (1, Some(2)));
+    assert_eq!(digest(&live), d1);
+    let r = sigil::vault_restore_ex(&live, Some(2), None, &[], &[], false).unwrap();
+    assert_eq!(r.saved_first, None);
+    assert_eq!(digest(&live), edited);
+    fs::write(live.join("notes.txt"), b"scratch\n").unwrap();
+    let r = sigil::vault_restore_ex(&live, Some(1), None, &[], &[], true).unwrap();
+    assert_eq!(r.saved_first, None);
+    assert_eq!(digest(&live), d1);
+    assert_eq!(sigil::vault_list_versions(&live).unwrap().versions.len(), 2);
 }
 
 /// Every stored item carries one extra repair piece (n = 4m + 1) and still opens with

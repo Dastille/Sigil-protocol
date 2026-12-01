@@ -94,8 +94,9 @@ touched. If any check fails, nothing is written and the command says which file 
   is refused (tests `heavy_damage_fails_closed`, `truncation_fails_closed`,
   `missing_item_fails_closed`, `swapped_list_fails_closed`,
   `wrong_list_digest_fails_closed`, `wrong_tree_digest_fails_closed`).
-* A version with unsaved edits in the live folder is not overwritten without `--force`
-  (test `restore_refuses_over_unsaved_edits`).
+* Unsaved edits in the live folder are saved as a new version before a restore
+  replaces them, as in the default layout; `--force` discards them (test
+  `restore_saves_unsaved_edits_first`).
 
 ## Limits on hostile folders
 
