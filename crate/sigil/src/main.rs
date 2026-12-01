@@ -3119,7 +3119,13 @@ fn verify_cmd(
     } else if let Some(why) = sigil::damaged_tome_head(&input) {
         // Never read a Tome with a damaged head as a single archive (it would look repairable).
         if let Ok(about) = sigil::identify::about(&input) {
-            show_about(about, Some("NOT recoverable from this copy alone".into()));
+            show_about(
+                about,
+                Some((
+                    sigil::identify::Tone::Bad,
+                    "NOT recoverable from this copy alone".into(),
+                )),
+            );
         }
         return Err(hinted_err(
             not_recoverable(&why),
@@ -3981,7 +3987,8 @@ fn about_status(
     condition: &sigil::recovery::Condition,
     st: Option<&sigil::status::ScryStatus>,
     target: &Path,
-) -> String {
+) -> (sigil::identify::Tone, String) {
+    use sigil::identify::Tone;
     let mend = sigil::mend_out::mend_command(target);
     if condition.exit_code() == 0 {
         if let Some((ok, deep)) = DEEP_READ_STATUS.with(|c| c.borrow().clone()) {
@@ -3994,39 +4001,84 @@ fn about_status(
         }
     }
     match condition.exit_code() {
-        0 if st.is_some_and(|s| s.verdict == sigil::status::Verdict::NeedsRepair) => {
-            format!("opens as it is, but needs repair (run: {mend})")
-        }
-        0 => "healthy".into(),
-        2 => "NOT recoverable from this copy alone".into(),
-        6 => format!("damaged; repair not checked in time (run: {mend})"),
-        _ => format!("damaged; it can be repaired (run: {mend})"),
+        0 if st.is_some_and(|s| s.verdict == sigil::status::Verdict::NeedsRepair) => (
+            Tone::Warn,
+            format!("opens as it is, but needs repair (run: {mend})"),
+        ),
+        0 => (Tone::Good, "healthy".into()),
+        2 => (Tone::Bad, "NOT recoverable from this copy alone".into()),
+        6 => (
+            Tone::Warn,
+            format!("damaged; repair not checked in time (run: {mend})"),
+        ),
+        _ => (
+            Tone::Warn,
+            format!("damaged; it can be repaired (run: {mend})"),
+        ),
     }
 }
 
 /// Print the "What it is" summary on stderr (stdout keeps the detailed report scripts read)
 /// and add it to `--json` as `about`. Keyless and bounded (see [`sigil::identify`]).
-fn show_about(about: sigil::identify::About, status: Option<String>) {
+fn show_about(about: sigil::identify::About, status: Option<(sigil::identify::Tone, String)>) {
     let j = print_about(about, status);
     json_extra(&j);
 }
 
 /// [`show_about`] without the JSON step: returns the `,"about":{...}` field to add later
 /// (after `report`, so existing `--json` field order is kept).
-fn print_about(mut about: sigil::identify::About, status: Option<String>) -> String {
-    about.status = status;
+fn print_about(
+    mut about: sigil::identify::About,
+    status: Option<(sigil::identify::Tone, String)>,
+) -> String {
+    if let Some((tone, text)) = status {
+        about.tone = tone;
+        about.status = Some(text);
+    }
     let j = format!(",\"about\":{}", sigil::identify::to_json(&about));
     if !summary_on() {
         return j;
     }
-    use std::io::Write;
+    use std::io::{IsTerminal, Write};
     let mut err = std::io::stderr().lock();
+    let tty = std::io::stderr().is_terminal();
+    let card_env = std::env::var("SIGIL_SUMMARY").ok();
+    if tty || card_env.as_deref().map(str::trim) == Some("card") {
+        // A person at a terminal: the card. Stored names are escaped inside it, and its own
+        // color codes are only there when the style asks for them.
+        let style = sigil::card::CardStyle::from_env(tty, term_cols());
+        let _ = writeln!(err, "{}", sigil::card::render(&about, &style));
+        return j;
+    }
+    // Forced on without a terminal (SIGIL_SUMMARY=1 into a log): the plain aligned rows.
     for line in sigil::identify::render(&about).lines() {
         // A closed stderr (e.g. piped into `head`) must not stop the check itself.
         let _ = writeln!(err, "{}", sigil::shown::line(line));
     }
     let _ = writeln!(err);
     j
+}
+
+/// Width of the terminal on stderr: its window size, else `COLUMNS`.
+fn term_cols() -> Option<usize> {
+    #[cfg(unix)]
+    {
+        let mut ws = libc::winsize {
+            ws_row: 0,
+            ws_col: 0,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: TIOCGWINSZ only fills the winsize struct we pass; fd 2 is not changed.
+        let r = unsafe { libc::ioctl(2, libc::TIOCGWINSZ, &mut ws) };
+        if r == 0 && ws.ws_col > 0 {
+            return Some(usize::from(ws.ws_col));
+        }
+    }
+    std::env::var("COLUMNS")
+        .ok()
+        .and_then(|c| c.trim().parse().ok())
+        .filter(|&c: &usize| c > 0)
 }
 
 /// Whether to print the "What it is" summary: when stderr is a terminal (a person is
@@ -4040,7 +4092,7 @@ fn summary_on() -> bool {
         .as_deref()
         .map(str::trim)
     {
-        Some("1") => true,
+        Some("1") | Some("card") => true,
         Some("0") => false,
         _ => std::io::stderr().is_terminal(),
     }
@@ -4051,7 +4103,7 @@ fn summary_on() -> bool {
 /// the check then runs exactly as before (same report, same exit code), so this never
 /// returns an outcome of its own.
 fn about_non_archive(input: &Path) {
-    use sigil::identify::What;
+    use sigil::identify::{Tone, What};
     let resolved = sigil::container::sky_for_read(input);
     let probe = resolved.as_path();
     let kind = if probe.is_dir() {
@@ -4078,30 +4130,33 @@ fn about_non_archive(input: &Path) {
                 "not checked by scry (run: sigil doctor {})",
                 input.display()
             );
-            show_about(about, Some(st));
+            show_about(about, Some((Tone::Neutral, st)));
         }
         What::CodexLog => {
             let st = format!(
                 "not checked by scry (run: sigil log verify {})",
                 input.display()
             );
-            show_about(about, Some(st));
+            show_about(about, Some((Tone::Neutral, st)));
         }
         What::Piece => {
             let st = match about.piece.as_ref().and_then(|p| p.intact) {
-                Some(true) => "this piece checks out; a piece is not a whole archive, so the check below fails: gather enough pieces with `sigil gather`",
-                Some(false) => "this piece is damaged; use other pieces",
-                None => "this piece could not be checked",
+                Some(true) => (Tone::Good, "this piece checks out; a piece is not a whole archive, so the check below fails: gather enough pieces with `sigil gather`"),
+                Some(false) => (Tone::Bad, "this piece is damaged; use other pieces"),
+                None => (Tone::Neutral, "this piece could not be checked"),
             };
-            show_about(about, Some(st.into()));
+            show_about(about, Some((st.0, st.1.into())));
         }
         What::Mana => {
             let st = if about.mana.is_some() {
-                "this packet checks out; a packet is not a whole archive, so the check below fails: gather enough packets with `sigil gather`"
+                (Tone::Good, "this packet checks out; a packet is not a whole archive, so the check below fails: gather enough packets with `sigil gather`")
             } else {
-                "this packet is damaged or unreadable; use other packets"
+                (
+                    Tone::Bad,
+                    "this packet is damaged or unreadable; use other packets",
+                )
             };
-            show_about(about, Some(st.into()));
+            show_about(about, Some((st.0, st.1.into())));
         }
         _ => {}
     }

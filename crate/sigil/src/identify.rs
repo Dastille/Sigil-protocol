@@ -23,7 +23,7 @@ pub const TEXT_MAX: u64 = 16 << 20;
 /// Largest `.sig` file read (a Sigil signature is 100 bytes).
 pub const SIG_MAX: u64 = 4096;
 /// Name a Tome's inside (its body star) carries in its label.
-const TOME_BODY_NAME: &str = "folder.sgdr";
+pub(crate) const TOME_BODY_NAME: &str = "folder.sgdr";
 /// Largest piece body whose own checksum is checked.
 const PIECE_BODY_MAX: u64 = 64 << 20;
 
@@ -96,7 +96,7 @@ impl Lock {
         }
     }
 
-    fn line(self) -> String {
+    pub(crate) fn line(self) -> String {
         let keys = |n: u32| {
             if n == 1 {
                 "1 key".to_string()
@@ -363,6 +363,23 @@ pub struct About {
     pub signed: Signed,
     /// Plain status line, filled in by the caller from the checks it ran.
     pub status: Option<String>,
+    /// How good or bad [`About::status`] is, for the card's color and symbol.
+    pub tone: Tone,
+}
+
+/// How good or bad a status is. The card shows it as a symbol plus a word, and as a color
+/// only on a terminal that wants color.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    /// Healthy, or a piece / packet that checks out.
+    Good,
+    /// Opens, but needs repair; or damaged and repairable.
+    Warn,
+    /// Not recoverable from this copy, or a damaged piece / packet.
+    Bad,
+    /// Not checked here.
+    #[default]
+    Neutral,
 }
 
 impl About {
@@ -378,6 +395,7 @@ impl About {
             mana: None,
             signed: Signed::NotChecked,
             status: None,
+            tone: Tone::Neutral,
         }
     }
 }
@@ -600,7 +618,7 @@ fn piece_facts(path: &Path) -> Option<PieceFacts> {
     Some(out)
 }
 
-fn style_name(m: Mode) -> &'static str {
+pub(crate) fn style_name(m: Mode) -> &'static str {
     match m {
         Mode::Glyph => "Glyph",
         Mode::Reflection => "Reflection",
@@ -675,7 +693,7 @@ fn files_count(n: u64) -> String {
     }
 }
 
-fn tome_layout(v: Option<u8>) -> (&'static str, Option<&'static str>) {
+pub(crate) fn tome_layout(v: Option<u8>) -> (&'static str, Option<&'static str>) {
     match v {
         Some(1) => (
             "old layout (folder list outside the repair data)",

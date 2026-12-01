@@ -524,3 +524,131 @@ fn scripts_without_a_terminal_see_the_old_output() {
         out(&o)
     );
 }
+
+/// `scry` with the card forced on (as at a terminal), in the given locale and color setting.
+fn card_run(dir: &Path, file: &str, env: &[(&str, &str)]) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_sigil"));
+    c.current_dir(dir)
+        .args(["scry", file])
+        .env("SIGIL_SUMMARY", "card")
+        .env("COLUMNS", "90")
+        .env_remove("NO_COLOR")
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("SIGIL_ASCII")
+        .env_remove("LC_CTYPE")
+        .stdin(Stdio::null());
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    c.output().expect("run sigil")
+}
+
+#[test]
+fn the_card_names_the_kind_first_in_sections_and_falls_back_to_ascii() {
+    let d = common::scratch("identify-card");
+    photo(&d, "photo.jpg");
+    ok(
+        &d,
+        &["inscribe", "--mode", "seal", "-o", "s.sg1", "photo.jpg"],
+    );
+    ok(
+        &d,
+        &["inscribe", "--pass", "pw-card", "-o", "w.sg1", "photo.jpg"],
+    );
+    let utf8 = [("LC_ALL", "C.UTF-8"), ("LANG", "C.UTF-8")];
+    let o = card_run(&d, "s.sg1", &utf8);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let e = err(&o);
+    let first: Vec<&str> = e.lines().take(3).collect();
+    assert!(first[0].starts_with('╭'), "{e}");
+    assert!(first[1].contains("SIGIL ARCHIVE · Seal"), "{e}");
+    assert!(
+        first[1].contains("UNLOCKED") && first[1].contains("✓ HEALTHY"),
+        "{e}"
+    );
+    assert!(first[2].contains("photo.jpg"), "{e}");
+    let order: Vec<usize> = ["IDENTITY", "PROTECTION", "INTEGRITY", "FEATURES", "Details"]
+        .iter()
+        .map(|s| e.find(s).unwrap_or(usize::MAX))
+        .collect();
+    assert!(order.windows(2).all(|p| p[0] < p[1]), "{order:?} {e}");
+    assert!(e.contains("• Keystone: spare copies of the label"), "{e}");
+    assert!(
+        e.contains("• Ember: a copy of the label inside every piece"),
+        "{e}"
+    );
+    assert!(!e.contains('\x1b'), "no color without a terminal: {e:?}");
+    // The card frame is the same width on every line; the report scripts read is unchanged.
+    let frame: Vec<usize> = e
+        .lines()
+        .filter(|l| l.starts_with(['╭', '│', '├', '╰']))
+        .map(|l| l.chars().count())
+        .collect();
+    assert!(frame.iter().all(|&w| w == 90), "{frame:?}\n{e}");
+    assert!(out(&o).starts_with("ok  v2"), "{}", out(&o));
+
+    // A locked archive: badge and words, no name.
+    let o = card_run(&d, "w.sg1", &utf8);
+    let e = err(&o);
+    assert!(
+        e.lines().nth(1).is_some_and(|l| l.contains("LOCKED")),
+        "{e}"
+    );
+    assert!(e.contains("name and size hidden inside the lock"), "{e}");
+    assert!(!e.contains("photo.jpg"), "{e}");
+
+    // No UTF-8 locale: pure ASCII; colour only when forced, and NO_COLOR wins over a terminal.
+    let o = card_run(&d, "s.sg1", &[("LC_ALL", "C"), ("LANG", "C")]);
+    let e = err(&o);
+    assert!(e.is_ascii(), "{e}");
+    assert!(e.starts_with("+---") && e.contains("[ok] HEALTHY"), "{e}");
+    assert!(
+        e.contains("SIGIL ARCHIVE - Seal") && e.contains("* Keystone"),
+        "{e}"
+    );
+    let o = card_run(
+        &d,
+        "s.sg1",
+        &[("LC_ALL", "C.UTF-8"), ("CLICOLOR_FORCE", "1")],
+    );
+    assert!(
+        err(&o).contains("\x1b[1;32m✓ HEALTHY\x1b[0m"),
+        "{:?}",
+        err(&o)
+    );
+    let o = card_run(
+        &d,
+        "s.sg1",
+        &[("LC_ALL", "C.UTF-8"), ("NO_COLOR", "1"), ("TERM", "xterm")],
+    );
+    assert!(!err(&o).contains('\x1b'), "{:?}", err(&o));
+}
+
+#[test]
+fn the_card_marks_damage_with_a_symbol_and_a_word() {
+    let d = common::scratch("identify-card-damage");
+    photo(&d, "photo.jpg");
+    ok(&d, &["inscribe", "-o", "a.sg1", "photo.jpg"]);
+    let a = fs::read(d.join("a.sg1")).expect("read");
+    fs::write(d.join("cut.sg1"), &a[..a.len() / 3]).expect("write");
+    let o = card_run(&d, "cut.sg1", &[("LC_ALL", "C.UTF-8")]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    let e = err(&o);
+    assert!(
+        e.lines()
+            .nth(1)
+            .is_some_and(|l| l.contains("✗ NOT RECOVERABLE")),
+        "{e}"
+    );
+    assert!(e.contains("✗ NOT recoverable from this copy alone"), "{e}");
+    ok(&d, &["scatter", "-o", "pieces", "a.sg1"]);
+    let o = card_run(&d, "pieces/piece-002.sgp", &[("LC_ALL", "C.UTF-8")]);
+    let e = err(&o);
+    assert!(
+        e.lines()
+            .nth(1)
+            .is_some_and(|l| l.contains("PIECE") && l.contains("✓ CHECKS OUT")),
+        "{e}"
+    );
+    assert!(e.contains("not a whole archive"), "{e}");
+}
