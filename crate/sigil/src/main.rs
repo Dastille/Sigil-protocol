@@ -5513,14 +5513,16 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Mend { input, .. }
             if sigil::tome_version(&input).is_none()
-                && sigil::damaged_tome_head(&input).as_deref() == Some(sigil::TOME_HEAD_LOST) =>
+                && sigil::damaged_tome_head(&input).is_some_and(|w| {
+                    w == sigil::TOME_HEAD_LOST || w == sigil::TOME_HEAD_LOST_LIST
+                }) =>
         {
             // A Tome whose head is lost must not be "mended" into a single archive of
-            // its body: that would drop the folder framing for good.
+            // its body (or of its first member): that would drop the folder for good.
+            let why = sigil::damaged_tome_head(&input).unwrap_or_default();
             return Err(format!(
-                "could not repair {}: {}. Nothing was written.",
+                "could not repair {}: {why}. Nothing was written.",
                 input.display(),
-                sigil::TOME_HEAD_LOST
             )
             .into());
         }

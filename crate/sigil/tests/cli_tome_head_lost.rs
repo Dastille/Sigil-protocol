@@ -4,6 +4,8 @@
 //! repair, and `mend` wrote a "repaired" single archive without the folder header.
 //! Scry, unseal (also `-o -`) and Mend now refuse such a copy and write nothing, while
 //! healthy Tomes and ordinary single archives with a damaged front behave as before.
+//! Every Tome layout is covered: the default, `--no-file-details` (v3), `--old-tome-layout`
+//! (v1), a chunked body and a Warded Tome.
 mod common;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -116,6 +118,92 @@ fn plain_tome_with_lost_head_is_refused_everywhere() {
 }
 
 #[test]
+fn tome_without_file_details_with_lost_head_is_refused() {
+    // `--no-file-details` writes the previous protected layout (v3), and
+    // `--old-tome-layout` the oldest (v1, file list outside the repair data). Both carry
+    // the same folder header in front of the body, so losing it must be refused too.
+    let s = common::scratch("tome-head-lost-no-details");
+    let d = s.path();
+    folder(d);
+    for (flag, name) in [
+        ("--no-file-details", "nd.sg1"),
+        ("--old-tome-layout", "old.sg1"),
+    ] {
+        ok(d, &["seal", flag, "-o", name, "f"]);
+        let healthy = std::fs::read(d.join(name)).expect("read");
+        assert_eq!(&healthy[..4], b"SGDR", "{flag}");
+        for n in [4usize, 17, 64, 4096] {
+            std::fs::write(d.join(name), &healthy).expect("write");
+            zero_front(d, name, n);
+            assert_refused(d, name, &[]);
+        }
+        // The healthy copy still opens as the folder, without file details.
+        std::fs::write(d.join(name), &healthy).expect("write");
+        let scry = sigil(d, &["scry", name]);
+        assert_eq!(scry.status.code(), Some(0), "{flag}: {}", text(&scry));
+        let back = format!("back-{}", name.trim_end_matches(".sg1"));
+        ok(d, &["unseal", "-o", &back, name]);
+        assert_eq!(
+            std::fs::read(d.join(&back).join("sub/file5.bin")).expect("restored"),
+            data(20_000, 8),
+            "{flag}"
+        );
+    }
+}
+
+#[test]
+fn one_member_old_layout_tome_with_lost_head_is_refused() {
+    // A v1 Tome of one file is `SGDR | 1 | count | name_len | name | star_len | star`, and
+    // the star runs to the end of the file. While the member's name and `star_len` survive,
+    // the copy is refused. (With them lost too, nothing marks the member as framed: the file
+    // reads as one archive behind some damaged bytes, and opens as that one file with its
+    // own name.)
+    let s = common::scratch("tome-head-lost-one-member");
+    let d = s.path();
+    std::fs::create_dir_all(d.join("one")).expect("mkdir");
+    std::fs::write(d.join("one/only.bin"), data(30_000, 21)).expect("write");
+    ok(d, &["seal", "--old-tome-layout", "-o", "one.sg1", "one"]);
+    let healthy = std::fs::read(d.join("one.sg1")).expect("read");
+    for n in [4usize, 9] {
+        std::fs::write(d.join("one.sg1"), &healthy).expect("write");
+        zero_front(d, "one.sg1", n);
+        assert_refused(d, "one.sg1", &[]);
+    }
+}
+
+#[test]
+fn archive_holding_an_old_layout_tome_still_opens_with_a_damaged_front() {
+    // A Sigil whose contents are a v1 Tome file (a nested archive) keeps its own header
+    // copies: a damaged front is repaired as before and the Tome file comes back intact.
+    let s = common::scratch("tome-head-lost-nested");
+    let d = s.path();
+    folder(d);
+    ok(d, &["seal", "--old-tome-layout", "-o", "t.sg1", "f"]);
+    ok(d, &["seal", "-o", "nest.sg1", "t.sg1"]);
+    let healthy = std::fs::read(d.join("nest.sg1")).expect("read");
+    for n in [17usize, 64, 4096] {
+        std::fs::write(d.join("nest.sg1"), &healthy).expect("write");
+        zero_front(d, "nest.sg1", n);
+        let scry = sigil(d, &["scry", "nest.sg1"]);
+        assert_eq!(scry.status.code(), Some(0), "n={n}: {}", text(&scry));
+        let back = format!("back-{n}.sg1");
+        ok(d, &["unseal", "-o", &back, "nest.sg1"]);
+        assert_eq!(
+            std::fs::read(d.join(&back)).expect("restored"),
+            std::fs::read(d.join("t.sg1")).expect("tome")
+        );
+    }
+    // A single archive behind a byte-order mark still opens too.
+    std::fs::write(d.join("p.bin"), data(200_000, 31)).expect("write");
+    ok(d, &["seal", "-o", "p.sg1", "p.bin"]);
+    let mut bom = vec![0xef, 0xbb, 0xbf];
+    bom.extend(std::fs::read(d.join("p.sg1")).expect("read"));
+    std::fs::write(d.join("bom.sg1"), bom).expect("write");
+    let scry = sigil(d, &["scry", "bom.sg1"]);
+    assert_eq!(scry.status.code(), Some(0), "{}", text(&scry));
+}
+
+#[test]
 fn chunked_tome_body_with_lost_head_is_refused() {
     let s = common::scratch("tome-head-lost-chunked");
     let d = s.path();
@@ -177,5 +265,28 @@ fn single_archive_with_damaged_front_still_opens() {
                 assert_eq!(std::fs::read(d.join("out.bin")).expect("out"), body);
             }
         }
+    }
+}
+
+#[test]
+fn large_file_pack_with_a_damaged_front_still_opens() {
+    // A large-file pack is stars back to back, each behind a u64 length, like v1 Tome
+    // members; it has no member names in front of them, so it is not taken for a Tome.
+    let s = common::scratch("tome-head-lost-pack");
+    let d = s.path();
+    std::fs::write(d.join("big.bin"), data(9_000_000, 41)).expect("write");
+    ok(d, &["seal", "-o", "big.sg1", "big.bin"]);
+    let healthy = std::fs::read(d.join("big.sg1")).expect("read");
+    for n in [4usize, 30] {
+        std::fs::write(d.join("big.sg1"), &healthy).expect("write");
+        zero_front(d, "big.sg1", n);
+        let scry = sigil(d, &["scry", "big.sg1"]);
+        assert_eq!(scry.status.code(), Some(0), "n={n}: {}", text(&scry));
+        let back = format!("back-{n}.bin");
+        ok(d, &["unseal", "-o", &back, "big.sg1"]);
+        assert!(
+            std::fs::read(d.join(&back)).expect("restored") == data(9_000_000, 41),
+            "n={n}"
+        );
     }
 }

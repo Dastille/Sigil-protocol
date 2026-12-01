@@ -352,8 +352,10 @@ pub fn damaged_tome_head(path: &std::path::Path) -> Option<String> {
         if flips == 0 && known {
             return None;
         }
-        return (lost_head_body(&mut src, size) || lost_head_pack(path, &mut src))
-            .then(|| LOST_HEAD.into());
+        if lost_head_body(&mut src, size) || lost_head_pack(path, &mut src) {
+            return Some(LOST_HEAD.into());
+        }
+        return lost_head_list(&mut src, size).then(|| LOST_HEAD_LIST.into());
     }
     let body_len = u64::from_le_bytes(head[9..17].try_into().ok()?);
     let body = &head[17..21];
@@ -410,6 +412,76 @@ fn lost_head_body(src: &mut packhead::FileSrc, size: u64) -> bool {
     // label), so only the exact fit is checked there. The name check keeps a large-file
     // pack's first star (a u64 length in front, which can also put it at offset 17) out.
     (h.private_label() || h.name == BODY_SEAL_NAME) && seal_fills(body, &h, prefix)
+}
+
+/// Why an older-layout Tome (v1, `--old-tome-layout`) whose head is lost is refused (see
+/// [`lost_head_list`]).
+pub const LOST_HEAD_LIST: &str =
+    "Tome head lost: the first bytes of this file (the folder header) \
+     are damaged, and what follows is an older-layout Tome's file list and members. Opening it \
+     as one file would return a single member instead of the folder";
+
+/// True when the file is an older-layout plain Tome (v1: `SGDR | 1 | count u32 | { name_len
+/// u16 | name | star_len u64 | star }*`) whose first bytes are damaged beyond recognition.
+/// Its members are complete archives, so a reader that hunts for a header finds the first
+/// surviving member and would open that one file. An ordinary archive whose own header is
+/// damaged (also one that holds a Tome as its contents) is located from offset 0 and fills
+/// the file, so it does not match. Bounded like [`lost_head_body`] (files up to
+/// [`LOST_HEAD_READ_MAX`]) and [`later_member`] (bytes, hits and seconds).
+fn lost_head_list(src: &mut packhead::FileSrc, size: u64) -> bool {
+    if size <= 9 || size > LOST_HEAD_READ_MAX || starts_intact(src) {
+        return false;
+    }
+    let Ok(len) = usize::try_from(size) else {
+        return false;
+    };
+    let mut data = vec![0u8; len];
+    if src.read_at(0, &mut data).is_err() || crate::header::read_header(&data).is_ok() {
+        return false;
+    }
+    if let Ok((h, prefix, _)) = crate::header::locate_header(&data) {
+        if framed_last_member(src, &data, prefix) {
+            return true;
+        }
+        if seal_fills(&data, &h, prefix) {
+            return false;
+        }
+    }
+    later_member(src, 0).unwrap_or(false)
+}
+
+/// The seal whose body starts at `prefix` is the last member of a v1 Tome: its header sits
+/// at some `p` > 9, the 8 bytes in front of it are a `star_len` that runs exactly to the
+/// end of the file, and in front of that sits the member's `name_len` and name
+/// ([`member_at`]). A seal behind a few junk bytes (such as a byte-order mark) has no such
+/// framing, and neither has the first chunk star of a large-file pack (its pack head ends
+/// in a star count, not a name).
+fn framed_last_member(src: &mut packhead::FileSrc, data: &[u8], prefix: usize) -> bool {
+    let hunt = prefix
+        .min(data.len())
+        .min(8192 + crate::header::HEADER_SIZE * 8);
+    for p in 10..hunt {
+        let framed = data.get(p..p + 4) == Some(STAR_MAGIC)
+            && crate::header::read_header(&data[p..])
+                .is_ok_and(|h| p + crate::header::body_prefix_file(&h, &data[p..]) == prefix)
+            && data
+                .get(p - 8..p)
+                .and_then(|b| b.try_into().ok())
+                .map(u64::from_le_bytes)
+                == Some((data.len() - p) as u64);
+        if !framed {
+            continue;
+        }
+        for v in 1..=SCAN_NAME.min(p.saturating_sub(10)) {
+            let h = p - 10 - v;
+            if usize::from(u16::from_le_bytes([data[h], data[h + 1]])) == v
+                && member_at(src, h as u64)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The name a Tome writer gives a one-seal body (see `inscribe_dir_any` in `folder.rs`).
