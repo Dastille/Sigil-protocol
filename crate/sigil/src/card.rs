@@ -5,19 +5,23 @@
 //!
 //! ```text
 //! ╭──────────────────────────────────────────────────────────────╮
-//! │ SIGIL ARCHIVE · Seal                  UNLOCKED  ✓ HEALTHY    │
-//! │ photo.jpg · 2.4 MiB                                          │
+//! │ SIGIL ARCHIVE · Seal                     NO LOCK  ✓ HEALTHY  │
 //! ├─ IDENTITY ───────────────────────────────────────────────────┤
 //! │   Type         Sigil Archive, one file                       │
+//! │   Name         photo.jpg                                     │
+//! ├─ PROTECTION ─────────────────────────────────────────────────┤
+//! │   Lock         none (anyone with the file can open it)       │
 //! ...
 //! ╰──────────────────────────────────────────────────────────────╯
-//! ── Details ─────────────────────────────────────────────────────
+//! ── Details (technical) ─────────────────────────────────────────
 //! ```
 //!
 //! Sections are always Identity, Protection, Integrity, then Features as a bullet list.
+//! Each row states one fact in words (no bare "yes" or "no", no row repeating another).
 //! Every status carries a symbol and a word, so it reads without color; color is only for
-//! meaning (green good, amber locked or needs repair, red not recoverable) and only when
-//! asked for. Without a UTF-8 locale (or with `SIGIL_ASCII=1`) the frame is plain ASCII.
+//! health (green healthy, amber needs repair, red not recoverable) and only when asked
+//! for. Being locked or not is neither good nor bad, so the lock is never colored.
+//! Without a UTF-8 locale (or with `SIGIL_ASCII=1`) the frame is plain ASCII.
 //! Stored names are shown escaped ([`crate::shown::name`]), so they cannot style the card.
 
 use crate::identify::{About, Label, Lock, Signed, Tone, What};
@@ -27,7 +31,7 @@ pub const MIN_WIDTH: usize = 56;
 /// Widest card: wider than this is harder to read, not easier.
 pub const MAX_WIDTH: usize = 100;
 /// Width of the key column inside a section.
-const KEY_W: usize = 13;
+const KEY_W: usize = 15;
 
 /// How to draw the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,8 +84,6 @@ pub struct Row {
 pub struct Card {
     /// Kind, in capitals: `SIGIL ARCHIVE · Seal`, `TOME · folder archive`, `CODEX · vault`.
     pub title: String,
-    /// Name and size (or why they are not shown).
-    pub subtitle: Option<String>,
     /// Short badges on the title line: lock state, then status. `true` puts the tone's
     /// symbol before the word.
     pub badges: Vec<(String, Tone, bool)>,
@@ -89,6 +91,8 @@ pub struct Card {
     pub protection: Vec<Row>,
     pub integrity: Vec<Row>,
     pub features: Vec<String>,
+    /// A short note on the Details rule (what the technical check below looks at).
+    pub details_note: Option<&'static str>,
 }
 
 fn row(key: &'static str, value: impl Into<String>) -> Row {
@@ -106,14 +110,6 @@ fn toned(key: &'static str, value: impl Into<String>, tone: Tone) -> Row {
         value: value.into(),
         tone: Some(tone),
         mark: true,
-    }
-}
-
-/// Colored by `tone` but without a symbol: the words already say yes or no.
-fn colored(key: &'static str, value: impl Into<String>, tone: Tone) -> Row {
-    Row {
-        mark: false,
-        ..toned(key, value, tone)
     }
 }
 
@@ -150,24 +146,25 @@ fn count(n: u64, one: &str, many: &str) -> String {
     }
 }
 
-/// Repair data in a few words: style, how many pieces rebuild it, how much loss it takes.
+/// Repair data in plain words: how many pieces it can lose, and the style that sets it.
 fn repair_text(l: &Label) -> String {
     let style = crate::identify::style_name(l.mode);
     let spare = l.total.saturating_sub(l.need);
     if spare == 0 {
         return format!(
-            "none ({style}: all {} pieces are needed, so any damage loses data)",
+            "none ({style} style: all {} pieces are needed, so any damage loses data)",
             l.total
         );
     }
     let pct = (u64::from(spare) * 100 + u64::from(l.total) / 2) / u64::from(l.total.max(1));
     format!(
-        "{style}: any {} of {} pieces rebuild it; survives losing about {pct}%",
-        l.need, l.total
+        "survives losing up to {spare} of {} pieces (about {pct}%); {style} style",
+        l.total
     )
 }
 
-/// Plain-word features of a label (Keystone and Ember explained).
+/// Plain-word features of a label (Keystone and Ember explained). Facts already shown in
+/// another row (the lock, hidden name and size) are not repeated here.
 fn label_features(l: &Label, archive: bool, out: &mut Vec<String>) {
     if l.compressed {
         out.push("compressed".into());
@@ -181,86 +178,86 @@ fn label_features(l: &Label, archive: bool, out: &mut Vec<String>) {
     if l.covenant {
         out.push("covenant attached".into());
     }
-    if archive && l.encrypted && !l.private_label {
-        out.push("older lock: name and size are readable without the key".into());
-    }
-    if l.private_label {
-        out.push("private label: name, size and fingerprint stay inside the lock".into());
-        if archive {
-            out.push("padding: inside the lock too, so the exact size does not show".into());
-        }
+    if l.private_label && archive {
+        out.push("whether it is padded is inside the lock too".into());
     }
     if l.from_spare {
         out.push("front label damaged: read from a spare copy (Keystone)".into());
     }
 }
 
-fn lock_rows(l: &Label, piece: bool, c: &mut Card) {
-    let tone = match l.lock {
-        Lock::None => Tone::Good,
-        Lock::Unknown => Tone::Neutral,
-        _ => Tone::Warn,
+fn keys(n: u32) -> String {
+    count(u64::from(n), "key", "keys")
+}
+
+/// One `Lock` row that says what opens it, in the normal text color (being locked or not
+/// is neither good nor bad), and a neutral badge.
+fn lock_row(l: &Label, c: &mut Card) {
+    let older = l.encrypted && !l.private_label;
+    let tail = if older {
+        "; this older lock leaves the name and size readable"
+    } else {
+        ""
     };
-    c.protection.push(colored("Locked", l.lock.line(), tone));
-    if !piece {
-        let open = if l.lock == Lock::None {
-            "yes, opens without a key"
-        } else {
-            "no, the key is needed"
-        };
-        c.protection.push(colored("Without key", open, tone));
-    }
-    let badge = match l.lock {
-        Lock::None => Some("UNLOCKED"),
-        Lock::Unknown => None,
-        _ => Some("LOCKED"),
+    let text = match l.lock {
+        Lock::None => "none (anyone with the file can open it)".to_string(),
+        Lock::Passphrase => {
+            format!("Ward passphrase, needed to open (a Talisman key file works too){tail}")
+        }
+        Lock::Recipients(n) => {
+            format!(
+                "identity key (encrypt-to, {}) needed to open{tail}",
+                keys(n)
+            )
+        }
+        Lock::PassOrRecipients(n) => {
+            format!("passphrase OR identity key ({}) opens it{tail}", keys(n))
+        }
+        Lock::Locked => "locked; which kind of key could not be read".to_string(),
+        Lock::Unknown => "unknown (label unreadable)".to_string(),
     };
-    if let Some(b) = badge {
-        c.badges.push((b.into(), tone, false));
+    c.protection.push(row("Lock", text));
+    match l.lock {
+        Lock::None => c.badges.push(("NO LOCK".into(), Tone::Neutral, false)),
+        Lock::Unknown => {}
+        _ => c.badges.push(("LOCKED".into(), Tone::Neutral, false)),
     }
 }
 
-/// Lay out the facts of `a` as a card (no drawing yet).
-pub fn card(a: &About) -> Card {
+/// Lay out the facts of `a` as a card (no drawing yet). `file` is the file name as given
+/// on the command line, used to name a piece the way its file is named.
+pub fn card(a: &About, file: Option<&str>) -> Card {
     let mut c = Card {
         title: String::new(),
-        subtitle: None,
         badges: Vec::new(),
         identity: Vec::new(),
         protection: Vec::new(),
         integrity: Vec::new(),
         features: Vec::new(),
+        details_note: None,
     };
     let l = a
         .label
         .as_ref()
         .or_else(|| a.piece.as_ref().and_then(|p| p.label.as_ref()));
-    let hidden = l.is_some_and(|l| l.private_label);
-    let name_size = |name: Option<&str>, size: Option<u64>, hidden: bool| -> Option<String> {
-        match (name.filter(|n| !n.is_empty()), size) {
-            (Some(n), Some(s)) => Some(format!(
-                "{} · {}",
-                crate::shown::name(n),
-                crate::pretty::human_bytes(s)
-            )),
-            (Some(n), None) => Some(crate::shown::name(n)),
-            (None, Some(s)) => Some(crate::pretty::human_bytes(s)),
-            (None, None) if hidden => Some("name and size hidden inside the lock".into()),
-            (None, None) => None,
+    let id_name_size = |c: &mut Card, name: Option<&str>, size: Option<u64>, hidden: bool| match (
+        name.filter(|n| !n.is_empty()),
+        size,
+    ) {
+        (None, None) if hidden => c.identity.push(row(
+            "Name, size",
+            "hidden inside the lock (the fingerprint too)",
+        )),
+        (n, s) => {
+            if let Some(n) = n {
+                c.identity.push(row("Name", name_text(n)));
+            }
+            if let Some(s) = s {
+                c.identity.push(row("Size", size_text(s)));
+            }
         }
     };
-    let id_name_size = |c: &mut Card, name: Option<&str>, size: Option<u64>, hidden: bool| {
-        match name.filter(|n| !n.is_empty()) {
-            Some(n) => c.identity.push(row("Name", name_text(n))),
-            None if hidden => c.identity.push(row("Name", "hidden inside the lock")),
-            None => {}
-        }
-        match size {
-            Some(s) => c.identity.push(row("Size", size_text(s))),
-            None if hidden => c.identity.push(row("Size", "hidden inside the lock")),
-            None => {}
-        }
-    };
+    let mut part_status: Option<String> = None;
     match a.what {
         What::Archive => {
             let style = l.map(|l| crate::identify::style_name(l.mode));
@@ -270,9 +267,8 @@ pub fn card(a: &About) -> Card {
             };
             match l {
                 Some(l) => {
-                    c.subtitle = name_size(l.name.as_deref(), l.size, hidden);
                     c.identity.push(row("Type", "Sigil Archive, one file"));
-                    id_name_size(&mut c, l.name.as_deref(), l.size, hidden);
+                    id_name_size(&mut c, l.name.as_deref(), l.size, l.private_label);
                     if l.name.as_deref() == Some(crate::identify::TOME_BODY_NAME) {
                         c.identity.push(row(
                             "Note",
@@ -298,9 +294,7 @@ pub fn card(a: &About) -> Card {
                 },
             ));
             if let Some(f) = lf {
-                let hid = f.name.is_none();
-                c.subtitle = name_size(f.name.as_deref(), f.size, hid);
-                id_name_size(&mut c, f.name.as_deref(), f.size, hid);
+                id_name_size(&mut c, f.name.as_deref(), f.size, f.name.is_none());
             }
         }
         What::Tome => {
@@ -308,11 +302,14 @@ pub fn card(a: &About) -> Card {
             c.identity
                 .push(row("Type", "Tome, a whole folder in one file"));
             if let Some(n) = a.members {
-                let files = count(n, "file", "files");
-                c.subtitle = Some(files.clone());
-                c.identity.push(row("Files", files));
+                c.identity.push(row("Files", count(n, "file", "files")));
             }
             let (layout, details) = crate::identify::tome_layout(a.tome_version);
+            let layout = if layout == "folder list inside the repair data" {
+                "folder list kept inside the repair data, so it can be rebuilt too"
+            } else {
+                layout
+            };
             c.identity.push(row("Layout", layout));
             if let Some(d) = details {
                 c.features.push(d.into());
@@ -329,7 +326,6 @@ pub fn card(a: &About) -> Card {
                 .push(row("Type", "constellation, a named list of archived files"));
             if let Some(n) = codex.and_then(|c| c.name.as_deref()) {
                 c.identity.push(row("Name", crate::shown::name(n)));
-                c.subtitle = Some(crate::shown::name(n));
             }
             if let Some(n) = a.members {
                 c.identity.push(row("Files", count(n, "file", "files")));
@@ -342,9 +338,7 @@ pub fn card(a: &About) -> Card {
                 "atlas bag, a constellation packed into one file",
             ));
             if let Some(n) = a.members {
-                let files = count(n, "file", "files");
-                c.subtitle = Some(files.clone());
-                c.identity.push(row("Files", files));
+                c.identity.push(row("Files", count(n, "file", "files")));
             }
         }
         What::CodexVault => {
@@ -357,21 +351,21 @@ pub fn card(a: &About) -> Card {
             ));
             if let Some(n) = &x.name {
                 c.identity.push(row("Name", crate::shown::name(n)));
-                c.subtitle = Some(crate::shown::name(n));
             }
             if let Some(n) = x.count {
                 c.identity.push(row("Versions", n.to_string()));
             }
             match x.recipients {
-                Some(0) => c.protection.push(toned(
-                    "Locked",
-                    "new versions are not sealed to keys by default; each version keeps its own lock",
-                    Tone::Neutral,
+                Some(0) => c.protection.push(row(
+                    "Lock",
+                    "set per version (new versions get no identity-key lock unless asked)",
                 )),
-                Some(n) => c.protection.push(toned(
-                    "Locked",
-                    format!("new versions are sealed to {} remembered identity key(s)", n),
-                    Tone::Warn,
+                Some(n) => c.protection.push(row(
+                    "Lock",
+                    format!(
+                        "new versions are locked to {}",
+                        count(n, "remembered identity key", "remembered identity keys")
+                    ),
                 )),
                 None => {}
             }
@@ -384,95 +378,85 @@ pub fn card(a: &About) -> Card {
                 .push(row("Type", "Codex segment log, entries added over time"));
             if let Some(n) = &x.name {
                 c.identity.push(row("Name", crate::shown::name(n)));
-                c.subtitle = Some(crate::shown::name(n));
             }
             if let Some(n) = x.count {
                 c.identity.push(row("Entries", n.to_string()));
             }
             c.integrity.push(match x.signer {
-                Some(pk) => toned(
+                Some(pk) => row(
                     "Signed",
                     format!(
-                        "writes must be signed by key {} (not checked here: run `sigil log verify`)",
+                        "every write must be signed by key {} (checked by `sigil log verify`, not here)",
                         crate::identify::short_key(&pk)
                     ),
-                    Tone::Neutral,
                 ),
-                None => toned("Signed", "no (unsigned log)", Tone::Neutral),
+                None => row("Signed", "unsigned log (writes carry no signature)"),
             });
             c.features.extend(x.features.iter().map(|s| s.to_string()));
         }
         What::Piece => {
             c.title = "PIECE · part of a Sigil Archive".into();
+            c.details_note = Some("checks it as if it were a whole archive");
             match &a.piece {
                 Some(p) => {
+                    let nth = ordinal(p.number);
                     let which = if p.number <= p.total {
-                        format!("piece {} of {}", p.number, p.total)
+                        format!("the {nth} of {} pieces", p.total)
                     } else {
-                        format!("extra piece {} (Deluge)", p.number)
+                        format!("an extra piece (Deluge), number {}", p.number)
                     };
+                    let shown_file = file.map(crate::shown::name);
                     c.identity.push(row(
-                        "Type",
-                        format!("{which}, made by `sigil scatter`; not a whole archive"),
+                        "Piece",
+                        match &shown_file {
+                            Some(f) => format!("file {f}, {which}"),
+                            None => which.clone(),
+                        },
                     ));
                     if let Some(pl) = &p.label {
-                        let h = pl.private_label;
-                        c.subtitle = Some(match name_size(pl.name.as_deref(), pl.size, h) {
-                            Some(ns) => format!("{which} · {ns}"),
-                            None => which.clone(),
-                        });
                         match pl.name.as_deref().filter(|n| !n.is_empty()) {
                             Some(n) => c.identity.push(row("Archive of", name_text(n))),
-                            None if h => {
-                                c.identity.push(row("Archive of", "hidden inside the lock"))
-                            }
+                            None if pl.private_label => c
+                                .identity
+                                .push(row("Archive of", "name and size hidden inside the lock")),
                             None => {}
                         }
                         if let Some(s) = pl.size {
-                            c.identity.push(row("Size", size_text(s)));
+                            c.identity.push(row("Original size", size_text(s)));
                         }
-                    } else {
-                        c.subtitle = Some(which);
                     }
-                    c.identity.push(row(
-                        "Rebuild",
-                        format!(
-                            "any {} of the {} pieces, with `sigil gather`",
-                            p.need, p.total
-                        ),
-                    ));
-                    c.integrity.push(match p.intact {
-                        Some(true) => toned("This piece", "its own checksum is good", Tone::Good),
-                        Some(false) => toned("This piece", "damaged", Tone::Bad),
-                        None => toned("This piece", "checksum not checked", Tone::Neutral),
+                    let gather = format!(
+                        "any {} of the {} rebuild the archive (`sigil gather`)",
+                        p.need, p.total
+                    );
+                    part_status = Some(match p.intact {
+                        Some(true) => format!("this piece is fine: {gather}"),
+                        Some(false) => {
+                            format!("this piece is damaged: use other pieces; {gather}")
+                        }
+                        None => format!("this piece could not be checked: {gather}"),
                     });
                 }
                 None => c.identity.push(row(
-                    "Type",
+                    "Piece",
                     "one piece of a Sigil Archive (its header could not be read)",
                 )),
             }
         }
         What::Mana => {
             c.title = "CHANNEL · mana packet".into();
+            c.details_note = Some("checks it as if it were a whole archive");
             match &a.mana {
                 Some(m) => {
                     c.identity.push(row(
                         "Type",
-                        "one Channel mana packet, made by `sigil deluge --channel`; not a whole archive",
+                        "one Channel mana packet, made by `sigil deluge --channel`",
                     ));
                     c.identity
                         .push(row("Archive size", size_text(m.info.archive_len)));
-                    c.subtitle = Some(format!(
-                        "one packet of a {} archive",
-                        crate::pretty::human_bytes(m.info.archive_len)
-                    ));
-                    c.identity.push(row(
-                        "Rebuild",
-                        format!(
-                            "about {} (any ones; a few extra make it near-certain), with `sigil gather`",
-                            count(m.info.source_symbols, "packet", "packets")
-                        ),
+                    let about_n = count(m.info.source_symbols, "packet", "packets");
+                    part_status = Some(format!(
+                        "this packet is fine: about {about_n} (any ones; a few extra make it near-certain) rebuild the archive (`sigil gather`)"
                     ));
                 }
                 None => c.identity.push(row(
@@ -484,54 +468,58 @@ pub fn card(a: &About) -> Card {
     }
     if let Some(l) = l {
         if !matches!(a.what, What::CodexVault | What::CodexLog) {
-            lock_rows(l, a.what == What::Piece, &mut c);
+            lock_row(l, &mut c);
         }
         if !matches!(a.what, What::Constellation | What::Piece) {
             let line = repair_text(l);
             let line = match a.what {
-                What::LargeFile => format!("each part: {line}"),
-                What::Tome if a.large.is_some() => format!("each part: {line}"),
-                What::Tome if a.tome_version == Some(1) => format!("each file: {line}"),
+                What::LargeFile => format!("each part {line}"),
+                What::Tome if a.large.is_some() => format!("each part {line}"),
+                What::Tome if a.tome_version == Some(1) => format!("each file {line}"),
                 _ => line,
             };
             c.integrity.insert(0, row("Repair data", line));
         }
         label_features(l, a.what == What::Archive, &mut c.features);
     } else if matches!(a.what, What::Archive | What::LargeFile | What::Tome) {
-        c.protection
-            .push(toned("Locked", "unknown (label unreadable)", Tone::Neutral));
+        c.protection.push(row("Lock", "unknown (label unreadable)"));
     }
     match &a.signed {
-        Signed::None => c.integrity.push(toned(
-            "Signed",
-            "no (no .sig file beside it)",
-            Tone::Neutral,
-        )),
-        Signed::Valid(pk) => c.integrity.push(toned(
+        Signed::None => c
+            .integrity
+            .push(row("Signed", "not signed (no .sig file beside it)")),
+        Signed::Valid(pk) => c.integrity.push(row(
             "Signed",
             format!(
-                "yes, the signature matches; key {} (check that it is a key you trust)",
+                "signature matches this file (key {}; check that you trust this key)",
                 crate::identify::short_key(pk)
             ),
-            Tone::Good,
         )),
         Signed::Invalid(why) => c.integrity.push(toned(
             "Signed",
-            format!("signature does NOT match: {why}"),
+            format!("signature does NOT match this file: {why}"),
             Tone::Bad,
         )),
         Signed::NotChecked => {}
     }
     if let Some(s) = &a.status {
-        c.integrity.push(toned("Status", s.clone(), a.tone));
+        // A piece or packet that checks out is described as itself; the whole-archive
+        // check stays under Details.
         let part = matches!(a.what, What::Piece | What::Mana);
-        let word = match (a.tone, part) {
-            (Tone::Good, false) => "HEALTHY",
-            (Tone::Good, true) => "CHECKS OUT",
-            (Tone::Warn, _) => "NEEDS REPAIR",
-            (Tone::Bad, false) => "NOT RECOVERABLE",
-            (Tone::Bad, true) => "DAMAGED",
-            (Tone::Neutral, _) => "NOT CHECKED",
+        let text = match (&part_status, a.tone) {
+            (Some(p), Tone::Good) => p.clone(),
+            (Some(p), _) if a.what == What::Piece => p.clone(),
+            _ => s.clone(),
+        };
+        c.integrity.push(toned("Status", text, a.tone));
+        let word = match (a.tone, part, a.what) {
+            (Tone::Good, false, _) => "HEALTHY",
+            (Tone::Good, true, What::Mana) => "PACKET OK",
+            (Tone::Good, true, _) => "PIECE OK",
+            (Tone::Warn, _, _) => "NEEDS REPAIR",
+            (Tone::Bad, false, _) => "NOT RECOVERABLE",
+            (Tone::Bad, true, _) => "DAMAGED",
+            (Tone::Neutral, _, _) => "NOT CHECKED",
         };
         c.badges
             .push((word.into(), a.tone, a.tone != Tone::Neutral));
@@ -540,6 +528,18 @@ pub fn card(a: &About) -> Card {
         c.features.push("none beyond the basics".into());
     }
     c
+}
+
+/// `1st`, `2nd`, `3rd`, `4th`, ... `11th`, `12th`, `13th`, `21st`.
+fn ordinal(n: u32) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
 }
 
 struct Glyphs {
@@ -720,12 +720,12 @@ pub fn draw(c: &Card, st: &CardStyle) -> String {
         };
         folded = Card {
             title: f(&c.title),
-            subtitle: c.subtitle.as_ref().map(f),
             badges: c.badges.clone(),
             identity: fr(&c.identity),
             protection: fr(&c.protection),
             integrity: fr(&c.integrity),
             features: c.features.iter().map(f).collect(),
+            details_note: c.details_note,
         };
         &folded
     };
@@ -773,8 +773,13 @@ pub fn draw(c: &Card, st: &CardStyle) -> String {
                 } else {
                     sgr(*tone)
                 };
-                let code = if *tone == Tone::Neutral { DIM } else { code };
-                o.push(&format!("1;{code}"), b);
+                // A neutral badge (LOCKED, NO LOCK, NOT CHECKED) is plain bold text:
+                // color is kept for health only.
+                if *tone == Tone::Neutral {
+                    o.push("1", b);
+                } else {
+                    o.push(&format!("1;{code}"), b);
+                }
             }
             used += pad + bw;
         }
@@ -782,17 +787,6 @@ pub fn draw(c: &Card, st: &CardStyle) -> String {
         o.s.push(' ');
         o.push(FRAME, g.v);
         o.s.push('\n');
-    }
-    if let Some(sub) = &c.subtitle {
-        for line in wrap(sub, inner) {
-            o.push(FRAME, g.v);
-            o.s.push(' ');
-            o.s.push_str(&line);
-            o.s.push_str(&" ".repeat(inner.saturating_sub(cols(&line))));
-            o.s.push(' ');
-            o.push(FRAME, g.v);
-            o.s.push('\n');
-        }
     }
     let section = |o: &mut Out<'_>, name: &str| {
         o.push(FRAME, &format!("{}{} ", g.lt, g.h));
@@ -861,21 +855,963 @@ pub fn draw(c: &Card, st: &CardStyle) -> String {
     o.push(FRAME, &format!("{}{}{}", g.bl, rule(w - 2), g.br));
     o.s.push('\n');
     // The technical report scripts read follows on stdout, under a dimmed rule.
-    let label = " Details (technical) ";
+    let label = match c.details_note {
+        Some(n) => format!(" Details (technical; {n}) "),
+        None => " Details (technical) ".to_string(),
+    };
     o.push(
         DIM,
         &format!(
             "{}{label}{}",
             rule(2),
-            rule(w.saturating_sub(2 + cols(label)))
+            rule(w.saturating_sub(2 + cols(&label)))
         ),
     );
     o.s
 }
 
-/// The card for `a`, drawn with `st`.
-pub fn render(a: &About, st: &CardStyle) -> String {
-    draw(&card(a), st)
+/// The card for `a`, drawn with `st`; `file` is the file name as given (see [`card`]).
+pub fn render(a: &About, st: &CardStyle, file: Option<&str>) -> String {
+    draw(&card(a, file), st)
+}
+
+// ---------------------------------------------------------------------------------------
+// The minimal view: what `sigil scry` shows by default at a terminal.
+// ---------------------------------------------------------------------------------------
+
+/// Symbols of the structure diagram; each has an ASCII stand-in.
+struct Sym {
+    data: &'static str,
+    spare: &'static str,
+    bad: &'static str,
+    label: &'static str,
+    ember: &'static str,
+    caret: &'static str,
+    pkt: &'static str,
+    pkt_this: &'static str,
+    h: &'static str,
+    v: &'static str,
+    tl: &'static str,
+    tr: &'static str,
+    bl: &'static str,
+    br: &'static str,
+    tee: &'static str,
+    last: &'static str,
+    arrow: &'static str,
+    dot: &'static str,
+    ell: &'static str,
+}
+
+const SYM_UNI: Sym = Sym {
+    data: "■",
+    spare: "□",
+    bad: "✗",
+    label: "⌂",
+    ember: "•",
+    caret: "▲",
+    pkt: "◇",
+    pkt_this: "◆",
+    h: "─",
+    v: "│",
+    tl: "┌",
+    tr: "┐",
+    bl: "└",
+    br: "┘",
+    tee: "├─",
+    last: "└─",
+    arrow: "→",
+    dot: "·",
+    ell: "…",
+};
+
+const SYM_ASCII: Sym = Sym {
+    data: "#",
+    spare: "o",
+    bad: "x",
+    label: "L",
+    ember: ".",
+    caret: "^",
+    pkt: "o",
+    pkt_this: "*",
+    h: "-",
+    v: "|",
+    tl: "+",
+    tr: "+",
+    bl: "+",
+    br: "+",
+    tee: "|-",
+    last: "`-",
+    arrow: "->",
+    dot: "-",
+    ell: "...",
+};
+
+/// Width of the left column of the diagram (`pieces  `).
+const LEFT: usize = 12;
+
+/// A drawn line: the plain text (for widths) and the styled text.
+struct Ln {
+    plain: String,
+    styled: String,
+}
+
+impl Ln {
+    fn new() -> Ln {
+        Ln {
+            plain: String::new(),
+            styled: String::new(),
+        }
+    }
+    fn add(&mut self, st: &CardStyle, code: &str, text: &str) -> &mut Ln {
+        self.plain.push_str(text);
+        if st.color && !code.is_empty() && code != "0" && !text.is_empty() {
+            self.styled.push_str(&format!("\x1b[{code}m{text}\x1b[0m"));
+        } else {
+            self.styled.push_str(text);
+        }
+        self
+    }
+    fn pad_to(&mut self, col: usize) -> &mut Ln {
+        let n = col.saturating_sub(cols(&self.plain));
+        let sp = " ".repeat(n);
+        self.plain.push_str(&sp);
+        self.styled.push_str(&sp);
+        self
+    }
+}
+
+/// End `ln` with a dim `text`: on the same line when it fits in `w`, else on the lines
+/// below it, under the diagram.
+fn caption(out: &mut Vec<Ln>, mut ln: Ln, st: &CardStyle, text: &str, w: usize) {
+    if !ln.plain.is_empty() && cols(&ln.plain) + 2 + cols(text) <= w {
+        ln.add(st, DIM, &format!("  {text}"));
+        out.push(ln);
+        return;
+    }
+    if !ln.plain.is_empty() {
+        out.push(ln);
+    }
+    for part in wrap(text, w.saturating_sub(LEFT)) {
+        let mut l = Ln::new();
+        l.pad_to(LEFT);
+        l.add(st, DIM, &part);
+        out.push(l);
+    }
+}
+
+/// How a row of pieces is drawn: one cell per piece, spaced when it fits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cells {
+    Spaced,
+    Tight,
+    /// Too many pieces for the line: counts only (`■×200 □×55`).
+    Counts,
+}
+
+fn cells_mode(total: u32, room: usize) -> Cells {
+    let t = total as usize;
+    if t * 2 <= room + 1 {
+        Cells::Spaced
+    } else if t <= room {
+        Cells::Tight
+    } else {
+        Cells::Counts
+    }
+}
+
+/// Column of cell `i` (0-based) in a row drawn with `mode`.
+fn cell_col(i: usize, mode: Cells) -> usize {
+    match mode {
+        Cells::Spaced => i * 2,
+        _ => i,
+    }
+}
+
+/// The cells of one row: `kinds[i]` is the code of piece `i` (`d` data, `s` spare,
+/// `x` damaged). Returns the row's width.
+fn draw_cells(ln: &mut Ln, st: &CardStyle, y: &Sym, kinds: &[(char, &str)], mode: Cells) -> usize {
+    let start = cols(&ln.plain);
+    if mode == Cells::Counts {
+        let mut runs: Vec<(char, &str, usize)> = Vec::new();
+        for (k, code) in kinds {
+            match runs.last_mut() {
+                Some((rk, _, n)) if rk == k => *n += 1,
+                _ => runs.push((*k, code, 1)),
+            }
+        }
+        for (i, (k, code, n)) in runs.iter().enumerate() {
+            if i > 0 {
+                ln.add(st, "", " ");
+            }
+            let g = match k {
+                'd' => y.data,
+                's' => y.spare,
+                _ => y.bad,
+            };
+            ln.add(st, code, &format!("{g}×{n}"));
+        }
+        return cols(&ln.plain) - start;
+    }
+    for (i, (k, code)) in kinds.iter().enumerate() {
+        if i > 0 && mode == Cells::Spaced {
+            ln.add(st, "", " ");
+        }
+        let g = match k {
+            'd' => y.data,
+            's' => y.spare,
+            _ => y.bad,
+        };
+        ln.add(st, code, g);
+    }
+    cols(&ln.plain) - start
+}
+
+fn health_code(t: Tone) -> &'static str {
+    match t {
+        Tone::Good => "32",
+        Tone::Warn => "38;5;214",
+        Tone::Bad => "1;31",
+        Tone::Neutral => "0",
+    }
+}
+
+/// The pieces of one archive body, as diagram lines: an optional label line (Keystone),
+/// the piece row (in a Ward frame when locked), an Ember line, a health line when
+/// pieces are damaged, and a caret under `this` (a piece's own number, 1-based).
+#[allow(clippy::too_many_arguments)]
+fn pieces_block(
+    out: &mut Vec<Ln>,
+    st: &CardStyle,
+    y: &Sym,
+    l: &Label,
+    left: &str,
+    caption_text: &str,
+    live: Option<u32>,
+    tone: Tone,
+    this: Option<(u32, String)>,
+    width: usize,
+    used: &mut Vec<&'static str>,
+) {
+    let total = l.total.max(1);
+    let need = l.need.min(total);
+    let locked = l.lock != Lock::None && l.lock != Lock::Unknown;
+    // Keystone: the front label plus its spare copies.
+    if l.keystone {
+        let mut ln = Ln::new();
+        ln.add(st, KEY, &format!("  {:<w$}", "label", w = LEFT - 2));
+        let copies = 1 + crate::header::KEYSTONE_COPIES;
+        if l.from_spare {
+            // The front label did not read: it was taken from a spare copy.
+            ln.add(st, health_code(Tone::Bad), y.bad);
+            ln.add(st, "", &format!(" {}", vec![y.label; copies - 1].join(" ")));
+            used.push("bad");
+        } else {
+            ln.add(st, "", &vec![y.label; copies].join(" "));
+        }
+        let each = if left == "each part" {
+            " in each part"
+        } else {
+            ""
+        };
+        let text = if l.from_spare {
+            format!("front label damaged; read from a spare copy{each} (Keystone)")
+        } else {
+            format!("front label + {} spare copies{each} (Keystone)", copies - 1)
+        };
+        caption(out, ln, st, &text, width);
+        used.push("label");
+    }
+    let frame_pad = if locked { 4 } else { 0 };
+    let room = width.saturating_sub(LEFT + frame_pad + 2);
+    let mode = cells_mode(total, room);
+    let kinds: Vec<(char, &str)> = (0..total)
+        .map(|i| if i < need { ('d', "") } else { ('s', DIM) })
+        .collect();
+    used.push("data");
+    if need < total {
+        used.push("spare");
+    }
+    let mut row = Ln::new();
+    row.add(st, KEY, &format!("  {:<w$}", left, w = LEFT - 2));
+    if locked {
+        row.add(st, FRAME, y.v).add(st, "", " ");
+    }
+    let rw = draw_cells(&mut row, st, y, &kinds, mode);
+    if locked {
+        row.add(st, "", " ").add(st, FRAME, y.v);
+    }
+    if locked {
+        let label = " Ward lock ";
+        let inner = rw + 2;
+        let mut top = Ln::new();
+        top.pad_to(LEFT);
+        let fill = inner.saturating_sub(cols(label) + 1);
+        top.add(
+            st,
+            FRAME,
+            &format!("{}{}{label}{}{}", y.tl, y.h, y.h.repeat(fill), y.tr),
+        );
+        out.push(top);
+    }
+    caption(out, row, st, caption_text, width);
+    if locked {
+        let mut bot = Ln::new();
+        bot.pad_to(LEFT);
+        bot.add(
+            st,
+            FRAME,
+            &format!("{}{}{}", y.bl, y.h.repeat(rw + 2), y.br),
+        );
+        out.push(bot);
+    }
+    let off = LEFT + frame_pad / 2;
+    if l.ember && mode != Cells::Counts {
+        let mut ln = Ln::new();
+        ln.pad_to(off);
+        let dots: Vec<(char, &str)> = (0..total).map(|_| ('e', GOLD)).collect();
+        for (i, (_, code)) in dots.iter().enumerate() {
+            if i > 0 && mode == Cells::Spaced {
+                ln.add(st, "", " ");
+            }
+            ln.add(st, code, y.ember);
+        }
+        caption(out, ln, st, "Ember: a label copy inside every piece", width);
+        used.push("ember");
+    } else if l.ember {
+        let mut ln = Ln::new();
+        ln.pad_to(off);
+        ln.add(st, DIM, "Ember: a label copy inside every piece");
+        out.push(ln);
+    }
+    if let Some((n, what)) = this {
+        if n >= 1 && n <= total && mode != Cells::Counts {
+            let mut ln = Ln::new();
+            let col = off + cell_col(n as usize - 1, mode);
+            ln.pad_to(col);
+            ln.add(st, "1", y.caret);
+            if col + 2 + cols(&what) <= width {
+                ln.add(st, "1", &format!(" {what}"));
+                out.push(ln);
+            } else {
+                out.push(ln);
+                for part in wrap(&what, width.saturating_sub(LEFT)) {
+                    let mut l = Ln::new();
+                    l.pad_to(LEFT);
+                    l.add(st, "1", &part);
+                    out.push(l);
+                }
+            }
+        } else {
+            let mut ln = Ln::new();
+            ln.pad_to(off);
+            ln.add(st, "1", &what);
+            out.push(ln);
+        }
+    }
+    if let Some(live) = live.filter(|&v| v < total) {
+        let bad = total - live;
+        let code = health_code(tone);
+        let kinds: Vec<(char, &str)> = (0..total)
+            .map(|i| if i < live { ('d', "") } else { ('x', code) })
+            .collect();
+        let mut ln = Ln::new();
+        ln.add(st, KEY, &format!("  {:<w$}", "intact", w = LEFT - 2));
+        if locked {
+            ln.add(st, "", "  ");
+        }
+        draw_cells(&mut ln, st, y, &kinds, mode);
+        let text = format!("{live} intact, {bad} damaged or missing; {need} needed");
+        caption(out, ln, st, &text, width);
+        used.push("bad");
+    }
+}
+
+/// The minimal default view of `a` for a person at a terminal: kind and health, name and
+/// size, the lock, a structure diagram drawn from header facts only, and a hint to
+/// `--details`. `file` is the path as given on the command line.
+pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
+    let full = card(
+        a,
+        file.and_then(|f| std::path::Path::new(f).file_name()?.to_str()),
+    );
+    let y = if st.unicode { &SYM_UNI } else { &SYM_ASCII };
+    let w = st.width.clamp(MIN_WIDTH, MAX_WIDTH);
+    let mut out: Vec<Ln> = Vec::new();
+    let mut used: Vec<&'static str> = Vec::new();
+    let title = fold(&full.title, st.unicode);
+
+    // Header: kind (bold) and the one health badge.
+    let badge = full
+        .badges
+        .iter()
+        .rev()
+        .find(|(b, _, _)| b != "LOCKED" && b != "NO LOCK");
+    let mut head = Ln::new();
+    head.add(st, "1", &title);
+    if let Some((b, t, marked)) = badge {
+        let text = if *marked {
+            format!("{} {b}", mark(*t, st.unicode))
+        } else {
+            b.clone()
+        };
+        head.pad_to(w.saturating_sub(cols(&text)));
+        let code = if *t == Tone::Neutral {
+            "1".to_string()
+        } else {
+            format!("1;{}", health_code(*t))
+        };
+        head.add(st, &code, &text);
+    }
+    out.push(head);
+    let mut rule = Ln::new();
+    rule.add(st, FRAME, &y.h.repeat(w));
+    out.push(rule);
+
+    let l = a
+        .label
+        .as_ref()
+        .or_else(|| a.piece.as_ref().and_then(|p| p.label.as_ref()));
+    // One line: what it holds.
+    let what_line: Option<String> = match a.what {
+        What::Archive => l.map(|l| match (&l.name, l.size) {
+            (Some(n), Some(s)) if !n.is_empty() => {
+                format!(
+                    "{} {} {}",
+                    name_text(n),
+                    y.dot,
+                    crate::pretty::human_bytes(s)
+                )
+            }
+            _ if l.private_label => "name, size and any padding hidden inside the lock".into(),
+            _ => "name and size not in the label".into(),
+        }),
+        What::LargeFile => a.large.as_ref().map(|f| match (&f.name, f.size) {
+            (Some(n), Some(s)) => format!(
+                "{} {} {} {} {} parts",
+                name_text(n),
+                y.dot,
+                crate::pretty::human_bytes(s),
+                y.arrow,
+                f.parts
+            ),
+            _ => format!(
+                "name and size hidden inside the lock {} {} parts",
+                y.dot, f.parts
+            ),
+        }),
+        What::Piece => a.piece.as_ref().and_then(|p| {
+            let pl = p.label.as_ref()?;
+            Some(match (&pl.name, pl.size) {
+                (Some(n), Some(s)) if !n.is_empty() => format!(
+                    "{} {} {}",
+                    name_text(n),
+                    y.dot,
+                    crate::pretty::human_bytes(s)
+                ),
+                _ => "an archive whose name and size are hidden inside the lock".into(),
+            })
+        }),
+        What::Mana => a.mana.as_ref().map(|m| {
+            format!(
+                "a {} archive",
+                crate::pretty::human_bytes(m.info.archive_len)
+            )
+        }),
+        What::CodexVault | What::CodexLog | What::Constellation => a
+            .codex
+            .as_ref()
+            .and_then(|c| c.name.as_deref())
+            .map(crate::shown::name),
+        What::Tome | What::Atlas => None,
+    };
+    let row = |key: &str, val: &str, code: &str, out: &mut Vec<Ln>| {
+        for (i, part) in wrap(val, w.saturating_sub(LEFT)).iter().enumerate() {
+            let mut ln = Ln::new();
+            let k = if i == 0 { key } else { "" };
+            ln.add(st, KEY, &format!("  {:<kw$}", k, kw = LEFT - 2));
+            ln.add(st, code, part);
+            out.push(ln);
+        }
+    };
+    if let Some(wl) = what_line {
+        let key = match a.what {
+            What::Piece | What::Mana => "Of",
+            What::CodexVault | What::CodexLog | What::Constellation => "Name",
+            _ => "File",
+        };
+        row(key, &fold(&wl, st.unicode), "", &mut out);
+    }
+    if a.what == What::Atlas {
+        row(
+            "Lock",
+            "not recorded in the bag's header; each star inside keeps its own label",
+            "",
+            &mut out,
+        );
+    }
+    for r in &full.protection {
+        row(r.key, &fold(&r.value, st.unicode), "", &mut out);
+    }
+    if let Signed::Valid(_) | Signed::Invalid(_) = a.signed {
+        if let Some(r) = full.integrity.iter().find(|r| r.key == "Signed") {
+            let code = if matches!(a.signed, Signed::Invalid(_)) {
+                health_code(Tone::Bad)
+            } else {
+                ""
+            };
+            row("Signed", &fold(&r.value, st.unicode), code, &mut out);
+        }
+    }
+    if out.len() > 2 {
+        out.push(Ln::new());
+    }
+
+    // Structure.
+    let tone = a.tone;
+    match a.what {
+        What::Archive => {
+            if let Some(l) = l {
+                let cap = repair_caption(l, "rebuild it");
+                pieces_block(
+                    &mut out, st, y, l, "pieces", &cap, a.live, tone, None, w, &mut used,
+                );
+            }
+        }
+        What::Tome => {
+            let n = a.members.unwrap_or(a.tome_files.len() as u64);
+            let mut ln = Ln::new();
+            ln.add(st, KEY, &format!("  {:<kw$}", "folder", kw = LEFT - 2));
+            let hidden = matches!(a.tome_version, Some(2) | Some(5)) && a.tome_files.is_empty();
+            ln.add(st, "", &count(n, "file", "files"));
+            if hidden {
+                ln.add(st, DIM, " (names hidden inside the lock)");
+            }
+            out.push(ln);
+            const SHOW: usize = 6;
+            let files = &a.tome_files;
+            let shown: Vec<&(String, u64)> = files.iter().take(SHOW).collect();
+            let name_w = shown
+                .iter()
+                .map(|(p, _)| cols(&crate::shown::name(p)))
+                .max()
+                .unwrap_or(0)
+                .min(w.saturating_sub(LEFT + 16));
+            for (i, (p, b)) in shown.iter().enumerate() {
+                let last = i + 1 == shown.len() && files.len() <= SHOW;
+                let mut ln = Ln::new();
+                ln.pad_to(LEFT);
+                ln.add(st, FRAME, if last { y.last } else { y.tee });
+                let name = crate::shown::name(p);
+                let name = if cols(&name) > name_w {
+                    let mut s: String = name.chars().take(name_w.saturating_sub(1)).collect();
+                    s.push_str(y.ell);
+                    s
+                } else {
+                    name
+                };
+                ln.add(st, "", &format!(" {name}"));
+                ln.pad_to(LEFT + 3 + name_w + 2);
+                ln.add(st, DIM, &format!("{:>10}", crate::pretty::human_bytes(*b)));
+                out.push(ln);
+            }
+            if files.len() > SHOW {
+                let mut ln = Ln::new();
+                ln.pad_to(LEFT);
+                ln.add(st, FRAME, y.last);
+                ln.add(
+                    st,
+                    DIM,
+                    &format!(" {} and {} more", y.ell, files.len() - SHOW),
+                );
+                out.push(ln);
+            }
+            if let Some(l) = l {
+                let what = if a.large.is_some() {
+                    "rebuild each part"
+                } else if a.tome_version == Some(1) {
+                    "rebuild each file (old layout: one archive per file)"
+                } else {
+                    "rebuild the whole folder"
+                };
+                let cap = repair_caption(l, what);
+                pieces_block(
+                    &mut out, st, y, l, "pieces", &cap, a.live, tone, None, w, &mut used,
+                );
+            }
+        }
+        What::LargeFile => {
+            if let Some(f) = &a.large {
+                let mut ln = Ln::new();
+                ln.add(st, KEY, &format!("  {:<kw$}", "parts", kw = LEFT - 2));
+                let room = w.saturating_sub(LEFT);
+                let boxes: Vec<String> = (1..=f.parts).map(|i| format!("[{i}]")).collect();
+                let all = boxes.join(" ");
+                let text = if cols(&all) <= room {
+                    all
+                } else {
+                    let tail = format!(" {} [{}]", y.ell, f.parts);
+                    let mut s = String::new();
+                    for b in &boxes {
+                        if cols(&s) + cols(b) + 1 + cols(&tail) > room {
+                            break;
+                        }
+                        if !s.is_empty() {
+                            s.push(' ');
+                        }
+                        s.push_str(b);
+                    }
+                    format!("{s}{tail}")
+                };
+                ln.add(st, "1", &text);
+                out.push(ln);
+            }
+            if let Some(l) = l {
+                let cap = repair_caption(l, "rebuild a part");
+                pieces_block(
+                    &mut out,
+                    st,
+                    y,
+                    l,
+                    "each part",
+                    &cap,
+                    None,
+                    tone,
+                    None,
+                    w,
+                    &mut used,
+                );
+            }
+        }
+        What::Piece => {
+            if let (Some(p), Some(l)) = (&a.piece, l) {
+                let file_name = file
+                    .and_then(|f| std::path::Path::new(f).file_name()?.to_str())
+                    .map(crate::shown::name);
+                let what = match &file_name {
+                    Some(f) => format!("this piece ({}, file {f})", ordinal(p.number)),
+                    None => format!("this piece ({})", ordinal(p.number)),
+                };
+                let cap = repair_caption(l, "rebuild the archive");
+                pieces_block(
+                    &mut out,
+                    st,
+                    y,
+                    l,
+                    "pieces",
+                    &cap,
+                    None,
+                    tone,
+                    Some((p.number, what)),
+                    w,
+                    &mut used,
+                );
+            }
+        }
+        What::Mana => {
+            if let Some(m) = &a.mana {
+                let k = m.info.source_symbols.max(1);
+                let mut ln = Ln::new();
+                ln.add(st, KEY, &format!("  {:<kw$}", "need", kw = LEFT - 2));
+                let room = w.saturating_sub(LEFT + 2);
+                if (k as usize) * 2 <= room + 1 {
+                    ln.add(st, "1", y.pkt_this);
+                    for _ in 1..k {
+                        ln.add(st, "", " ").add(st, DIM, y.pkt);
+                    }
+                } else {
+                    ln.add(st, "1", y.pkt_this);
+                    ln.add(st, DIM, &format!(" + {}×{}", y.pkt, k - 1));
+                }
+                let text = format!(
+                    "about {} (any ones; a few extra make it near-certain)",
+                    count(k, "packet", "packets")
+                );
+                caption(&mut out, ln, st, &text, w);
+                if let Some(n) = a.mana_beside {
+                    let enough = if n >= k {
+                        "at least the number needed"
+                    } else {
+                        "fewer than needed"
+                    };
+                    let text = format!(
+                        "{} in this folder, this one included ({enough}; `sigil gather` checks which belong)",
+                        count(n, ".mana file", ".mana files")
+                    );
+                    for (i, part) in wrap(&text, w.saturating_sub(LEFT)).iter().enumerate() {
+                        let mut l2 = Ln::new();
+                        let key = if i == 0 { "have" } else { "" };
+                        l2.add(st, KEY, &format!("  {key:<kw$}", kw = LEFT - 2));
+                        l2.add(st, "", part);
+                        out.push(l2);
+                    }
+                }
+                used.push("pkt");
+            }
+        }
+        What::CodexVault | What::CodexLog => {
+            let x = a.codex.clone().unwrap_or_default();
+            let (key, pre) = if a.what == What::CodexVault {
+                ("versions", "v")
+            } else {
+                ("entries", "#")
+            };
+            let n = x.count.unwrap_or(0);
+            let mut ln = Ln::new();
+            ln.add(st, KEY, &format!("  {:<kw$}", key, kw = LEFT - 2));
+            if n == 0 {
+                ln.add(st, DIM, "none yet");
+                out.push(ln);
+            } else {
+                let link = format!(" {} ", y.h.repeat(2));
+                let nodes: Vec<String> = if n <= 8 {
+                    (1..=n).map(|i| format!("{pre}{i}")).collect()
+                } else {
+                    vec![
+                        format!("{pre}1"),
+                        format!("{pre}2"),
+                        y.ell.to_string(),
+                        format!("{pre}{}", n - 1),
+                        format!("{pre}{n}"),
+                    ]
+                };
+                let last = nodes.len() - 1;
+                for (i, node) in nodes.iter().enumerate() {
+                    if i > 0 {
+                        ln.add(st, FRAME, &link);
+                    }
+                    ln.add(st, if i == last { "1" } else { "" }, node);
+                }
+                let note = if a.what == What::CodexVault {
+                    "(latest)"
+                } else {
+                    "(newest; names and sizes: sigil log ls)"
+                };
+                caption(&mut out, ln, st, note, w);
+            }
+        }
+        What::Constellation | What::Atlas => {
+            match &a.sky {
+                Some(sky) => {
+                    if a.what == What::Atlas && !sky.title.is_empty() {
+                        let mut ln = Ln::new();
+                        ln.add(st, KEY, &format!("  {:<kw$}", "bag of", kw = LEFT - 2));
+                        ln.add(
+                            st,
+                            "",
+                            &format!("constellation \"{}\"", crate::shown::name(&sky.title)),
+                        );
+                        caption(
+                            &mut out,
+                            ln,
+                            st,
+                            "(all its stars packed in this one file)",
+                            w,
+                        );
+                    }
+                    let mut head = Ln::new();
+                    head.add(st, KEY, &format!("  {:<kw$}", "stars", kw = LEFT - 2));
+                    head.add(st, "", &count(sky.total, "star", "stars"));
+                    if sky.unique < sky.total {
+                        head.add(st, DIM, &format!("  ({} distinct contents: stars with the same content are stored once)", sky.unique));
+                    }
+                    out.push(head);
+                    const SHOW: usize = 6;
+                    let shown = sky.stars.iter().take(SHOW).collect::<Vec<_>>();
+                    let name_w = shown
+                        .iter()
+                        .map(|(_, n, _)| cols(&crate::shown::name(n)))
+                        .max()
+                        .unwrap_or(0)
+                        .min(w.saturating_sub(LEFT + 36));
+                    for (i, (kind, name, size)) in shown.iter().enumerate() {
+                        let last = i + 1 == shown.len() && sky.stars.len() <= SHOW;
+                        let mut ln = Ln::new();
+                        ln.pad_to(LEFT);
+                        ln.add(st, FRAME, if last { y.last } else { y.tee });
+                        let missing = kind == "MISSING";
+                        let (sym, code) = if missing {
+                            (y.bad, health_code(Tone::Bad))
+                        } else {
+                            (if st.unicode { "★" } else { "*" }, GOLD)
+                        };
+                        ln.add(st, "", " ").add(st, code, sym);
+                        let mut n = crate::shown::name(name);
+                        if cols(&n) > name_w {
+                            n = n.chars().take(name_w.saturating_sub(1)).collect::<String>()
+                                + y.ell;
+                        }
+                        ln.add(st, "", &format!(" {n}"));
+                        ln.pad_to(LEFT + 5 + name_w + 2);
+                        let size = size
+                            .strip_suffix(" bytes")
+                            .and_then(|b| b.parse::<u64>().ok())
+                            .map(crate::pretty::human_bytes)
+                            .unwrap_or_else(|| crate::shown::name(size));
+                        ln.add(st, DIM, &format!("{size:>10}"));
+                        let wh = match kind.as_str() {
+                            "star" => "its own archive, found",
+                            "packed" => "packed inside the card",
+                            "atlas" => "inside this bag",
+                            _ => "MISSING: its archive was not found",
+                        };
+                        ln.add(
+                            st,
+                            if missing { health_code(Tone::Bad) } else { DIM },
+                            &format!("  {wh}"),
+                        );
+                        if cols(&ln.plain) > w {
+                            // Too long for the line: keep the name and the size.
+                            let mut short = Ln::new();
+                            short.pad_to(LEFT);
+                            short.add(st, FRAME, if last { y.last } else { y.tee });
+                            short.add(st, "", " ").add(st, code, sym);
+                            short.add(st, "", &format!(" {n}  {size}"));
+                            out.push(short);
+                        } else {
+                            out.push(ln);
+                        }
+                        if missing {
+                            used.push("bad");
+                        }
+                    }
+                    if sky.stars.len() > SHOW {
+                        let mut ln = Ln::new();
+                        ln.pad_to(LEFT);
+                        ln.add(st, FRAME, y.last);
+                        ln.add(
+                            st,
+                            DIM,
+                            &format!(" {} and {} more", y.ell, sky.stars.len() - SHOW),
+                        );
+                        out.push(ln);
+                    }
+                }
+                None => {
+                    let mut ln = Ln::new();
+                    ln.add(st, KEY, &format!("  {:<kw$}", "stars", kw = LEFT - 2));
+                    match a.members {
+                        Some(n) => ln.add(
+                            st,
+                            "",
+                            &format!(
+                                "{} (the list could not be read here)",
+                                count(n, "star", "stars")
+                            ),
+                        ),
+                        None => ln.add(st, DIM, "the list could not be read without the key"),
+                    };
+                    out.push(ln);
+                }
+            }
+            if let (What::Constellation, Some(l)) = (a.what, l) {
+                pieces_block(
+                    &mut out,
+                    st,
+                    y,
+                    l,
+                    "card",
+                    &repair_caption(
+                        l,
+                        "rebuild the card (the list; each star has its own pieces)",
+                    ),
+                    a.live,
+                    tone,
+                    None,
+                    w,
+                    &mut used,
+                );
+            }
+        }
+    }
+
+    // What to do, when there is something to do (or a part to explain).
+    if let Some(s) = full.integrity.iter().find(|r| r.key == "Status") {
+        let part = matches!(a.what, What::Piece | What::Mana);
+        if tone != Tone::Good || part {
+            out.push(Ln::new());
+            let text = match (a.what, tone) {
+                (What::Piece, Tone::Good) => {
+                    "this piece is fine; `sigil gather` rebuilds the archive from enough pieces"
+                        .to_string()
+                }
+                (What::Mana, Tone::Good) => {
+                    "this packet is fine; `sigil gather` rebuilds the archive from enough packets"
+                        .to_string()
+                }
+                _ => fold(&s.value, st.unicode),
+            };
+            let prefix = if tone == Tone::Neutral {
+                String::new()
+            } else {
+                format!("{} ", mark(tone, st.unicode))
+            };
+            for (i, part) in wrap(&format!("{prefix}{text}"), w).iter().enumerate() {
+                let mut ln = Ln::new();
+                let code = if i == 0 || tone != Tone::Neutral {
+                    health_code(tone)
+                } else {
+                    ""
+                };
+                ln.add(st, code, part);
+                out.push(ln);
+            }
+        }
+    }
+
+    // Legend: only the symbols drawn above, in plain words.
+    let mut legend: Vec<String> = Vec::new();
+    let has = |k: &str| used.contains(&k);
+    if has("data") {
+        legend.push(format!("{} data piece", y.data));
+    }
+    if has("spare") {
+        legend.push(format!("{} spare piece", y.spare));
+    }
+    if has("bad") {
+        legend.push(format!("{} damaged or missing", y.bad));
+    }
+    if has("label") {
+        legend.push(format!("{} label copy", y.label));
+    }
+    if has("ember") {
+        legend.push(format!("{} label inside a piece", y.ember));
+    }
+    if has("pkt") {
+        legend.push(format!(
+            "{} this packet  {} other packets",
+            y.pkt_this, y.pkt
+        ));
+    }
+    out.push(Ln::new());
+    if !legend.is_empty() {
+        for part in wrap(&legend.join("   "), w) {
+            let mut ln = Ln::new();
+            ln.add(st, DIM, &part);
+            out.push(ln);
+        }
+    }
+    let hint = match file {
+        Some(f) => format!("More: sigil scry --details {}", crate::shown::name(f)),
+        None => "More: sigil scry --details <file>".to_string(),
+    };
+    for part in wrap(&hint, w) {
+        let mut ln = Ln::new();
+        ln.add(st, DIM, &part);
+        out.push(ln);
+    }
+    out.into_iter()
+        .map(|l| l.styled.trim_end().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// "any 12 of 16 rebuild it", or why there is no spare.
+fn repair_caption(l: &Label, what: &str) -> String {
+    if l.need >= l.total {
+        format!("all {} pieces are needed (no spare)", l.total)
+    } else {
+        format!("any {} of {} {what}", l.need, l.total)
+    }
 }
 
 #[cfg(test)]
@@ -902,17 +1838,12 @@ mod tests {
     fn sample() -> Card {
         Card {
             title: "SIGIL ARCHIVE · Seal".into(),
-            subtitle: Some("photo.jpg · 2.4 MiB".into()),
             badges: vec![
-                ("UNLOCKED".into(), Tone::Good, false),
+                ("NO LOCK".into(), Tone::Neutral, false),
                 ("HEALTHY".into(), Tone::Good, true),
             ],
             identity: vec![row("Type", "Sigil Archive, one file"), row("Name", "photo.jpg")],
-            protection: vec![colored(
-                "Locked",
-                "no, anyone with the file can open it",
-                Tone::Good,
-            )],
+            protection: vec![row("Lock", "none (anyone with the file can open it)")],
             integrity: vec![
                 row("Repair data", "Seal: any 8 of its 16 pieces rebuild it (8 spare, so it survives losing about 50%)"),
                 toned("Status", "healthy", Tone::Good),
@@ -921,6 +1852,7 @@ mod tests {
                 "compressed".into(),
                 "Keystone: spare copies of the label, so a damaged front still reads".into(),
             ],
+            details_note: None,
         }
     }
 
@@ -993,5 +1925,220 @@ mod tests {
             },
         );
         assert!(!s.contains('\x1b'), "{s:?}");
+    }
+
+    fn label(need: u32, total: u32, lock: Lock) -> Label {
+        Label {
+            version: 2,
+            mode: crate::Mode::Reflection,
+            need,
+            total,
+            encrypted: lock != Lock::None,
+            private_label: lock != Lock::None,
+            compressed: true,
+            keystone: true,
+            ember: true,
+            covenant: false,
+            name: (lock == Lock::None).then(|| "photo.jpg".to_string()),
+            size: (lock == Lock::None).then_some(3_000_000),
+            lock,
+            from_spare: false,
+        }
+    }
+
+    fn about(what: What, l: Option<Label>) -> About {
+        About {
+            what,
+            label: l,
+            large: None,
+            tome_version: None,
+            members: None,
+            codex: None,
+            piece: None,
+            mana: None,
+            signed: Signed::None,
+            status: Some("healthy".into()),
+            tone: Tone::Good,
+            live: None,
+            tome_files: Vec::new(),
+            sky: None,
+            mana_beside: None,
+        }
+    }
+
+    fn plain(width: usize, unicode: bool) -> CardStyle {
+        CardStyle {
+            color: false,
+            unicode,
+            width,
+        }
+    }
+
+    fn line_of<'a>(s: &'a str, key: &str) -> &'a str {
+        s.lines()
+            .find(|l| l.trim_start().starts_with(key))
+            .unwrap_or("")
+    }
+
+    #[test]
+    fn minimal_piece_counts_come_from_the_header() {
+        for (need, total) in [(12, 16), (8, 16), (16, 16), (3, 5), (1, 2)] {
+            let a = about(What::Archive, Some(label(need, total, Lock::None)));
+            let s = minimal(&a, &plain(100, true), Some("a.sg1"));
+            let row = line_of(&s, "pieces");
+            assert_eq!(row.matches('■').count() as u32, need, "{s}");
+            assert_eq!(row.matches('□').count() as u32, total - need, "{s}");
+            let dots = s.lines().find(|l| l.contains("Ember:")).unwrap_or("");
+            assert_eq!(dots.matches('•').count() as u32, total, "{s}");
+            assert!(!s.contains("Signed") && !s.contains("IDENTITY"), "{s}");
+        }
+        // Too many pieces for a line: counts, still true.
+        let a = about(What::Archive, Some(label(200, 255, Lock::None)));
+        let s = minimal(&a, &plain(56, true), None);
+        assert!(line_of(&s, "pieces").contains("■×200 □×55"), "{s}");
+    }
+
+    #[test]
+    fn minimal_fits_every_width_in_ascii_and_unicode_without_color() {
+        let mut tome = about(What::Tome, Some(label(12, 16, Lock::None)));
+        tome.members = Some(9);
+        tome.tome_version = Some(4);
+        tome.tome_files = (0..9)
+            .map(|i| {
+                (
+                    format!("a-very-long-folder-name/photo-{i:03}-with-a-long-name.jpg"),
+                    1234,
+                )
+            })
+            .collect();
+        let mut large = about(What::LargeFile, Some(label(12, 16, Lock::None)));
+        large.large = Some(crate::identify::LargeFacts {
+            parts: 300,
+            name: Some("video.mp4".into()),
+            size: Some(1 << 33),
+        });
+        let mut vault = about(What::CodexVault, None);
+        vault.codex = Some(crate::identify::CodexFacts {
+            name: Some("notes.txt".into()),
+            count: Some(12),
+            vault_of: Some("file"),
+            recipients: Some(0),
+            ..Default::default()
+        });
+        let mut piece = about(What::Piece, None);
+        piece.piece = Some(crate::identify::PieceFacts {
+            number: 16,
+            total: 16,
+            need: 12,
+            label: Some(label(12, 16, Lock::Passphrase)),
+            intact: Some(true),
+        });
+        let mut hurt = about(
+            What::Archive,
+            Some(label(12, 16, Lock::PassOrRecipients(2))),
+        );
+        hurt.live = Some(13);
+        hurt.tone = Tone::Warn;
+        for a in [tome, large, vault, piece, hurt] {
+            for unicode in [true, false] {
+                for width in [40, 56, 72, 100, 180] {
+                    let s = minimal(&a, &plain(width, unicode), Some("some/dir/file-name.sg1"));
+                    let max = width.clamp(MIN_WIDTH, MAX_WIDTH);
+                    for l in s.lines() {
+                        assert!(cols(l) <= max, "{width} {unicode}: {l:?}\n{s}");
+                    }
+                    assert!(!s.contains('\x1b'), "{s}");
+                    if !unicode {
+                        assert!(s.is_ascii(), "{s}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn minimal_tome_large_file_vault_and_damage_are_drawn_true() {
+        let mut t = about(What::Tome, Some(label(12, 16, Lock::None)));
+        t.members = Some(3);
+        t.tome_version = Some(4);
+        t.tome_files = vec![
+            ("a.jpg".into(), 10),
+            ("b.jpg".into(), 20),
+            ("c.jpg".into(), 30),
+        ];
+        let s = minimal(&t, &plain(80, true), None);
+        assert!(
+            s.contains("folder    3 files") && s.contains("├─ a.jpg") && s.contains("└─ c.jpg"),
+            "{s}"
+        );
+        // Warded Tome: names hidden, count only.
+        let mut h = about(What::Tome, Some(label(12, 16, Lock::Passphrase)));
+        h.members = Some(7);
+        h.tome_version = Some(5);
+        let s = minimal(&h, &plain(80, true), None);
+        assert!(
+            s.contains("7 files (names hidden inside the lock)") && !s.contains("├─"),
+            "{s}"
+        );
+        assert!(s.contains("┌─ Ward lock"), "{s}");
+
+        let mut lf = about(What::LargeFile, Some(label(12, 16, Lock::None)));
+        lf.large = Some(crate::identify::LargeFacts {
+            parts: 5,
+            name: Some("v.mp4".into()),
+            size: Some(10),
+        });
+        let s = minimal(&lf, &plain(80, true), None);
+        assert!(
+            s.contains("[1] [2] [3] [4] [5]") && !s.contains("[6]"),
+            "{s}"
+        );
+        assert!(s.contains("any 12 of 16 rebuild a part"), "{s}");
+
+        let mut v = about(What::CodexVault, None);
+        v.codex = Some(crate::identify::CodexFacts {
+            count: Some(3),
+            ..Default::default()
+        });
+        v.tone = Tone::Neutral;
+        let s = minimal(&v, &plain(80, true), None);
+        assert!(s.contains("v1 ── v2 ── v3  (latest)"), "{s}");
+        v.codex = Some(crate::identify::CodexFacts {
+            count: Some(40),
+            ..Default::default()
+        });
+        let s = minimal(&v, &plain(80, true), None);
+        assert!(s.contains("v1 ── v2 ── … ── v39 ── v40"), "{s}");
+
+        let mut d = about(What::Archive, Some(label(12, 16, Lock::None)));
+        d.live = Some(14);
+        d.tone = Tone::Warn;
+        d.status = Some("opens as it is, but needs repair (run: sigil mend a.sg1)".into());
+        let s = minimal(
+            &d,
+            &CardStyle {
+                color: true,
+                unicode: true,
+                width: 100,
+            },
+            None,
+        );
+        let row = line_of(&strip(&s), "intact").to_string();
+        assert_eq!(row.matches('✗').count(), 2, "{s}");
+        assert_eq!(row.matches('■').count(), 14, "{s}");
+        assert!(
+            s.contains("\x1b[38;5;214m✗\x1b[0m"),
+            "amber when repairable: {s:?}"
+        );
+        assert!(
+            strip(&s).contains("⚠ opens as it is, but needs repair"),
+            "{s}"
+        );
+        // The lock line is never colored.
+        let lock = s.lines().find(|l| l.contains("Lock")).unwrap_or("");
+        assert!(
+            !lock.contains("\x1b[32m") && !lock.contains("\x1b[38;5;214m"),
+            "{lock:?}"
+        );
     }
 }

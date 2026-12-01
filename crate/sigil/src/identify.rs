@@ -365,6 +365,65 @@ pub struct About {
     pub status: Option<String>,
     /// How good or bad [`About::status`] is, for the card's color and symbol.
     pub tone: Tone,
+    /// Intact pieces `scry` found (of the label's total), when it checked them.
+    pub live: Option<u32>,
+    /// A Tome's files as `scry` already listed them: `(path, bytes)`.
+    pub tome_files: Vec<(String, u64)>,
+    /// A constellation's list as `scry` already read it (card or atlas bag).
+    pub sky: Option<SkyFacts>,
+    /// Channel packet: `.mana` files in the same folder (counted, not opened).
+    pub mana_beside: Option<u64>,
+}
+
+/// A constellation's list, as `scry` reports it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkyFacts {
+    pub title: String,
+    /// `(where, name, size)`: where is `star` (own file found), `packed` (inside the
+    /// card), `atlas` (inside the bag) or `MISSING`.
+    pub stars: Vec<(String, String, String)>,
+    /// Stars in the list.
+    pub total: u64,
+    /// Distinct contents among them (stars with the same content are stored once).
+    pub unique: u64,
+}
+
+impl SkyFacts {
+    /// Parse the `constellation  title=..` / `star  <where>  <name>  <size>  <digest>` lines
+    /// of a constellation report (at most `max` stars).
+    pub fn from_report(text: &str, max: usize) -> Option<SkyFacts> {
+        let mut f = SkyFacts::default();
+        let head = text
+            .lines()
+            .find_map(|l| l.strip_prefix("constellation  "))?;
+        for part in head.split("  ") {
+            if let Some(v) = part.strip_prefix("title=") {
+                f.title = v.to_string();
+            } else if let Some(v) = part.strip_prefix("stars=") {
+                f.total = v.parse().ok()?;
+            } else if let Some(v) = part.strip_prefix("unique=") {
+                f.unique = v.parse().ok()?;
+            }
+        }
+        for l in text
+            .lines()
+            .filter_map(|l| l.strip_prefix("star  "))
+            .take(max)
+        {
+            let Some((kind, rest)) = l.split_once("  ") else {
+                continue;
+            };
+            let Some((rest, _digest)) = rest.rsplit_once("  ") else {
+                continue;
+            };
+            let (name, size) = match rest.rsplit_once("  ") {
+                Some((n, s)) => (n.to_string(), s.to_string()),
+                None => (rest.to_string(), String::new()),
+            };
+            f.stars.push((kind.to_string(), name, size));
+        }
+        Some(f)
+    }
 }
 
 /// How good or bad a status is. The card shows it as a symbol plus a word, and as a color
@@ -396,6 +455,10 @@ impl About {
             signed: Signed::NotChecked,
             status: None,
             tone: Tone::Neutral,
+            live: None,
+            tome_files: Vec::new(),
+            sky: None,
+            mana_beside: None,
         }
     }
 }

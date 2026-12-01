@@ -26,7 +26,9 @@ static JSON_EXTRA: std::sync::Mutex<String> = std::sync::Mutex::new(String::new(
 macro_rules! say_raw {
     ($($t:tt)*) => {
         // Stored names can carry terminal controls: print them escaped.
-        if HUMAN_TO_STDERR.load(std::sync::atomic::Ordering::Relaxed) {
+        if MINIMAL_SHOWN.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            // `sigil scry` showed its minimal view: the report is behind --details.
+        } else if HUMAN_TO_STDERR.load(std::sync::atomic::Ordering::Relaxed) {
             eprint!("{}", sigil::shown::line(&format!($($t)*)));
         } else {
             print!("{}", sigil::shown::line(&format!($($t)*)));
@@ -38,7 +40,9 @@ macro_rules! say_raw {
 macro_rules! say {
     ($($t:tt)*) => {
         // Stored names can carry terminal controls: print them escaped.
-        if HUMAN_TO_STDERR.load(std::sync::atomic::Ordering::Relaxed) {
+        if MINIMAL_SHOWN.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            // `sigil scry` showed its minimal view: the report is behind --details.
+        } else if HUMAN_TO_STDERR.load(std::sync::atomic::Ordering::Relaxed) {
             eprintln!("{}", sigil::shown::line(&format!($($t)*)));
         } else {
             println!("{}", sigil::shown::line(&format!($($t)*)));
@@ -47,6 +51,15 @@ macro_rules! say {
 }
 
 static JSON_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `sigil scry` without `--details` (and without `--json`): show the minimal view.
+static SCRY_MINIMAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The minimal view was shown to a person at a terminal, so the technical report (and the
+/// error headline it repeats) stays behind `--details`: 1 for an archive ("What you can
+/// try" is still printed), 2 for a piece, packet or Codex folder (its card already says
+/// what to do). Exit codes are unchanged.
+static MINIMAL_SHOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// True while a core command runs with `--json`.
 fn json_on() -> bool {
@@ -664,6 +677,10 @@ enum Cmd {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
+        /// Show the full card and the technical report (at a terminal the default is a
+        /// short view: kind, health, lock and a picture of how the file is built)
+        #[arg(long, short = 'v')]
+        details: bool,
         /// Key for a Warded Tome: list its (hidden) member names
         #[arg(value_parser = PassParser(false), long)]
         pass: Option<String>,
@@ -3121,6 +3138,7 @@ fn verify_cmd(
         if let Ok(about) = sigil::identify::about(&input) {
             show_about(
                 about,
+                &input,
                 Some((
                     sigil::identify::Tone::Bad,
                     "NOT recoverable from this copy alone".into(),
@@ -3896,8 +3914,14 @@ fn main() {
                 .map(|h| h.exit_code)
                 .unwrap_or_else(|| classify_exit(&e.to_string()));
             // Error text can quote stored names: print control characters escaped.
-            if let Some(h) = hinted {
-                eprintln!("{}", sigil::shown::line(&h.msg));
+            let minimal = MINIMAL_SHOWN.load(std::sync::atomic::Ordering::Relaxed);
+            if minimal == 2 {
+                // The minimal view already said what this piece, packet or folder is and
+                // what to do with it; the whole-archive verdict is behind --details.
+            } else if let Some(h) = hinted {
+                if minimal == 0 {
+                    eprintln!("{}", sigil::shown::line(&h.msg));
+                }
                 if j.is_none() && !h.hints.is_empty() {
                     eprintln!("\nWhat you can try:");
                     for opt in &h.hints {
@@ -4020,8 +4044,12 @@ fn about_status(
 
 /// Print the "What it is" summary on stderr (stdout keeps the detailed report scripts read)
 /// and add it to `--json` as `about`. Keyless and bounded (see [`sigil::identify`]).
-fn show_about(about: sigil::identify::About, status: Option<(sigil::identify::Tone, String)>) {
-    let j = print_about(about, status);
+fn show_about(
+    about: sigil::identify::About,
+    input: &Path,
+    status: Option<(sigil::identify::Tone, String)>,
+) {
+    let j = print_about(about, input, status);
     json_extra(&j);
 }
 
@@ -4029,6 +4057,7 @@ fn show_about(about: sigil::identify::About, status: Option<(sigil::identify::To
 /// (after `report`, so existing `--json` field order is kept).
 fn print_about(
     mut about: sigil::identify::About,
+    input: &Path,
     status: Option<(sigil::identify::Tone, String)>,
 ) -> String {
     if let Some((tone, text)) = status {
@@ -4043,11 +4072,37 @@ fn print_about(
     let mut err = std::io::stderr().lock();
     let tty = std::io::stderr().is_terminal();
     let card_env = std::env::var("SIGIL_SUMMARY").ok();
-    if tty || card_env.as_deref().map(str::trim) == Some("card") {
+    let forced = card_env.as_deref().map(str::trim);
+    if SCRY_MINIMAL.load(std::sync::atomic::Ordering::Relaxed)
+        && forced != Some("card")
+        && (tty || forced == Some("minimal"))
+    {
+        // `sigil scry` at a terminal: the minimal view. The report scripts read stays on
+        // stdout unless stdout is a terminal too (then it is behind --details).
+        let style = sigil::card::CardStyle::from_env(tty, term_cols());
+        let shown = input.to_str();
+        let _ = writeln!(err, "{}", sigil::card::minimal(&about, &style, shown));
+        if std::io::stdout().is_terminal() || forced == Some("minimal") {
+            let level = match about.what {
+                sigil::identify::What::Piece
+                | sigil::identify::What::Mana
+                | sigil::identify::What::CodexVault
+                | sigil::identify::What::CodexLog => 2,
+                _ => 1,
+            };
+            MINIMAL_SHOWN.store(level, std::sync::atomic::Ordering::Relaxed);
+        }
+        return j;
+    }
+    if tty || forced == Some("card") {
         // A person at a terminal: the card. Stored names are escaped inside it, and its own
         // color codes are only there when the style asks for them.
         let style = sigil::card::CardStyle::from_env(tty, term_cols());
-        let _ = writeln!(err, "{}", sigil::card::render(&about, &style));
+        let _ = writeln!(
+            err,
+            "{}",
+            sigil::card::render(&about, &style, input.file_name().and_then(|n| n.to_str()),)
+        );
         return j;
     }
     // Forced on without a terminal (SIGIL_SUMMARY=1 into a log): the plain aligned rows.
@@ -4092,7 +4147,7 @@ fn summary_on() -> bool {
         .as_deref()
         .map(str::trim)
     {
-        Some("1") | Some("card") => true,
+        Some("1") | Some("card") | Some("minimal") => true,
         Some("0") => false,
         _ => std::io::stderr().is_terminal(),
     }
@@ -4121,7 +4176,7 @@ fn about_non_archive(input: &Path) {
     if !kind {
         return;
     }
-    let Ok(about) = sigil::identify::about(input) else {
+    let Ok(mut about) = sigil::identify::about(input) else {
         return;
     };
     match about.what {
@@ -4130,14 +4185,14 @@ fn about_non_archive(input: &Path) {
                 "not checked by scry (run: sigil doctor {})",
                 input.display()
             );
-            show_about(about, Some((Tone::Neutral, st)));
+            show_about(about, input, Some((Tone::Neutral, st)));
         }
         What::CodexLog => {
             let st = format!(
                 "not checked by scry (run: sigil log verify {})",
                 input.display()
             );
-            show_about(about, Some((Tone::Neutral, st)));
+            show_about(about, input, Some((Tone::Neutral, st)));
         }
         What::Piece => {
             let st = match about.piece.as_ref().and_then(|p| p.intact) {
@@ -4145,9 +4200,24 @@ fn about_non_archive(input: &Path) {
                 Some(false) => (Tone::Bad, "this piece is damaged; use other pieces"),
                 None => (Tone::Neutral, "this piece could not be checked"),
             };
-            show_about(about, Some((st.0, st.1.into())));
+            show_about(about, input, Some((st.0, st.1.into())));
         }
         What::Mana => {
+            // Packets beside this one: counted by name only (a bounded listing; none opened).
+            about.mana_beside = probe.parent().and_then(|d| {
+                let d = if d.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    d
+                };
+                let n = fs::read_dir(d)
+                    .ok()?
+                    .take(100_000)
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "mana"))
+                    .count();
+                Some(n as u64)
+            });
             let st = if about.mana.is_some() {
                 (Tone::Good, "this packet checks out; a packet is not a whole archive, so the check below fails: gather enough packets with `sigil gather`")
             } else {
@@ -4156,7 +4226,7 @@ fn about_non_archive(input: &Path) {
                     "this packet is damaged or unreadable; use other packets",
                 )
             };
-            show_about(about, Some((st.0, st.1.into())));
+            show_about(about, input, Some((st.0, st.1.into())));
         }
         _ => {}
     }
@@ -4191,9 +4261,30 @@ fn scry_verdict(
         if about.members.is_none() {
             about.members = st.and_then(|s| s.members);
         }
+        about.live = st.and_then(|s| s.mark.as_ref()).map(|m| m.live);
+        if matches!(
+            about.what,
+            sigil::identify::What::Constellation | sigil::identify::What::Atlas
+        ) {
+            about.sky = sigil::identify::SkyFacts::from_report(&text, 1000);
+        }
+        if about.what == sigil::identify::What::Tome {
+            // The files the report above already lists (`file  <path>  <n> bytes`).
+            about.tome_files = text
+                .lines()
+                .filter_map(|l| l.strip_prefix("file  "))
+                .filter_map(|r| {
+                    let (path, n) = r.rsplit_once("  ")?;
+                    let n = n.strip_suffix(" bytes")?.parse().ok()?;
+                    Some((path.to_string(), n))
+                })
+                .take(1000)
+                .collect();
+        }
         let target = star.or(mend_target).unwrap_or(input);
         Some(print_about(
             about,
+            input,
             Some(about_status(condition, st, target)),
         ))
     } else {
@@ -4959,7 +5050,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Scry {
             input,
-            json: _,
+            json,
+            details,
             pass,
             pass_file,
             talisman,
@@ -4968,6 +5060,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(w) = sigil::weak_random_warning(&input) {
                 eprintln!("warning: {w}");
             }
+            SCRY_MINIMAL.store(!details && !json, std::sync::atomic::Ordering::Relaxed);
             verify_cmd(
                 input,
                 pass.or(pass_file),
