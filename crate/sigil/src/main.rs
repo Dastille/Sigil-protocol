@@ -656,7 +656,7 @@ enum Cmd {
     /// 2 NOT recoverable from this copy alone; 1 error or wrong/missing key.
     /// In a terminal it starts with a plain summary (what it is, lock, signature, repair data,
     /// features, status), read without a key; SIGIL_SUMMARY=1 always shows it, 0 never; --json
-    /// has it as `about`. A scatter piece or mana packet is named (exit 0 if intact, 1 if damaged)
+    /// has it as `about`. A scatter piece or mana packet is named as one (exit codes unchanged)
     #[command(visible_alias = "gaze")]
     Scry {
         /// The Sigil Archive to check (.sg1, large-file archive, Tome, or constellation)
@@ -3056,9 +3056,7 @@ fn verify_cmd(
     wards: &[(String, String)],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use sigil::recovery::ProbeBudget;
-    if let Some(done) = about_non_archive(&input) {
-        return done;
-    }
+    about_non_archive(&input);
     if is_constellation_input(&input) {
         // A locked card opens with the same key the deep read uses.
         let key = resolve_pass(pass.clone(), talisman.clone())?;
@@ -3934,17 +3932,17 @@ fn summary_on() -> bool {
 }
 
 /// `scry` / `verify` of something that is not one archive but can still be named: a scatter
-/// piece, a Channel mana packet, or a vault / log Codex folder. Pieces and packets are fully
-/// answered here (exit 0 when the piece checks out, 1 when it is damaged); a Codex gets its
-/// summary and then the usual "check it with sigil doctor" refusal (unchanged).
-fn about_non_archive(input: &Path) -> Option<Result<(), Box<dyn std::error::Error>>> {
+/// piece, a Channel mana packet, or a vault / log Codex folder. Each gets its summary first;
+/// the check then runs exactly as before (same report, same exit code), so this never
+/// returns an outcome of its own.
+fn about_non_archive(input: &Path) {
     use sigil::identify::What;
     let resolved = sigil::container::sky_for_read(input);
     let probe = resolved.as_path();
     let kind = if probe.is_dir() {
         match sigil::identify::codex_kind(probe).as_deref() {
             Some("vault") | Some("log") => true,
-            _ => return None,
+            _ => return,
         }
     } else {
         let mut m = [0u8; 4];
@@ -3954,11 +3952,10 @@ fn about_non_archive(input: &Path) -> Option<Result<(), Box<dyn std::error::Erro
         ok && (&m == b"SGPC" || &m == b"SGFT")
     };
     if !kind {
-        return None;
+        return;
     }
-    let about = match sigil::identify::about(input) {
-        Ok(a) => a,
-        Err(_) => return None,
+    let Ok(about) = sigil::identify::about(input) else {
+        return;
     };
     match about.what {
         What::CodexVault => {
@@ -3967,7 +3964,6 @@ fn about_non_archive(input: &Path) -> Option<Result<(), Box<dyn std::error::Erro
                 input.display()
             );
             show_about(about, Some(st));
-            None
         }
         What::CodexLog => {
             let st = format!(
@@ -3975,54 +3971,24 @@ fn about_non_archive(input: &Path) -> Option<Result<(), Box<dyn std::error::Erro
                 input.display()
             );
             show_about(about, Some(st));
-            None
         }
         What::Piece => {
-            let intact = about.piece.as_ref().and_then(|p| p.intact);
-            let st = match intact {
-                Some(true) => "this piece checks out (a piece alone does not open; gather enough pieces first)",
+            let st = match about.piece.as_ref().and_then(|p| p.intact) {
+                Some(true) => "this piece checks out; a piece is not a whole archive, so the check below fails: gather enough pieces with `sigil gather`",
                 Some(false) => "this piece is damaged; use other pieces",
                 None => "this piece could not be checked",
             };
-            let j = print_about(about, Some(st.into()));
-            say!("piece  not a whole archive: rebuild one with `sigil gather <folder of pieces> -o rebuilt.sg1`");
-            json_extra(",\"report\":\"piece\"");
-            json_extra(&j);
-            Some(if intact == Some(true) {
-                Ok(())
-            } else {
-                Err(hinted_err(
-                    format!("{} is a damaged or unreadable piece", input.display()),
-                    Vec::new(),
-                    1,
-                ))
-            })
+            show_about(about, Some(st.into()));
         }
         What::Mana => {
-            let ok = about.mana.is_some();
-            let st = if ok {
-                "this packet checks out (a packet alone does not open; gather enough packets first)"
+            let st = if about.mana.is_some() {
+                "this packet checks out; a packet is not a whole archive, so the check below fails: gather enough packets with `sigil gather`"
             } else {
                 "this packet is damaged or unreadable; use other packets"
             };
-            let j = print_about(about, Some(st.into()));
-            say!("mana  not a whole archive: rebuild one with `sigil gather <folder of mana> -o rebuilt.sg1`");
-            json_extra(",\"report\":\"mana\"");
-            json_extra(&j);
-            Some(if ok {
-                Ok(())
-            } else {
-                Err(hinted_err(
-                    format!(
-                        "{} is a damaged or unreadable Channel mana packet",
-                        input.display()
-                    ),
-                    Vec::new(),
-                    1,
-                ))
-            })
+            show_about(about, Some(st.into()));
         }
-        _ => None,
+        _ => {}
     }
 }
 
@@ -4040,7 +4006,15 @@ fn scry_verdict(
     } else {
         text
     };
-    let about_json = if let Ok(mut about) = sigil::identify::about(input) {
+    let about_json = if let Some(mut about) = sigil::identify::about(input)
+        .ok()
+        // A piece or packet already got its summary in `about_non_archive`.
+        .filter(|a| {
+            !matches!(
+                a.what,
+                sigil::identify::What::Piece | sigil::identify::What::Mana
+            )
+        }) {
         if let Some(c) = st.and_then(|s| s.stars.as_ref()) {
             about.members = Some(c.members);
         }

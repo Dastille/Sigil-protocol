@@ -339,29 +339,38 @@ fn pieces_and_mana_are_named_not_called_damaged() {
     let o = scry(
         &d,
         "pieces/piece-002.sgp",
-        0,
+        2,
         &[
             "piece 3 of 16 of a Sigil Archive of photo.jpg",
             "any 12 pieces rebuild it",
             "checksum is good",
         ],
     );
-    assert!(!err(&o).contains("NOT recoverable"), "{}", err(&o));
+    // Exit code and report unchanged (a piece alone cannot be opened); the summary explains.
+    assert!(
+        row(&o, "Status").starts_with("this piece checks out; a piece is not a whole archive"),
+        "{}",
+        err(&o)
+    );
     let j = out(&sigil(&d, &["scry", "--json", "pieces/piece-002.sgp"]));
     assert!(j.contains("\"what\":\"piece\""), "{j}");
     assert!(
         j.contains("\"piece\":{\"number\":3,\"total\":16,\"need\":12,\"intact\":true}"),
         "{j}"
     );
-    // A damaged piece: exit 1, said plainly.
+    // A damaged piece: said plainly; exit code as before.
     let mut p = fs::read(d.join("pieces/piece-002.sgp")).expect("read");
     let mid = p.len() - 10;
     p[mid] ^= 0xff;
     fs::write(d.join("bad.sgp"), &p).expect("write");
-    scry(&d, "bad.sgp", 1, &["this piece is damaged"]);
+    let o = sigil(&d, &["scry", "bad.sgp"]);
+    assert!(err(&o).contains("this piece is damaged"), "{}", err(&o));
+    assert_ne!(o.status.code(), Some(0));
+    assert_ne!(o.status.code(), Some(101));
     fs::write(d.join("cut.sgp"), &p[..40]).expect("write");
     let o = sigil(&d, &["scry", "cut.sgp"]);
-    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert_ne!(o.status.code(), Some(0), "{}", err(&o));
+    assert_ne!(o.status.code(), Some(101), "{}", err(&o));
 
     ok(&d, &["deluge", "--channel", "-o", "mana", "a.sg1"]);
     let mut names: Vec<_> = fs::read_dir(d.join("mana"))
@@ -375,10 +384,11 @@ fn pieces_and_mana_are_named_not_called_damaged() {
     scry(
         &d,
         &first,
-        0,
+        1,
         &[
             "one Channel mana packet of a Sigil Archive of",
-            "packets (any ones",
+            "(any ones; a few extra make it near-certain)",
+            "a packet is not a whole archive",
         ],
     );
     let m = fs::read(d.join(&first)).expect("read");

@@ -59,13 +59,14 @@
     stdout or the first stderr line see the same output as before. `SIGIL_SUMMARY=1` always
     prints it, `SIGIL_SUMMARY=0` never. `--json` always adds the same facts as an `about`
     object (after `report`; existing fields are unchanged).
-  - A scatter piece (`.sgp`) or a Channel mana packet given to `scry` / `verify` is now
-    named as a piece ("piece 3 of 16 of a Sigil Archive of photo.jpg; any 12 pieces rebuild
-    it") with exit 0 when its own checksum is good and 1 when it is damaged. Before, a piece
-    was reported as a `NOT recoverable` archive (exit 2) and a mana packet as a damaged
-    header (exit 1).
+  - A scatter piece (`.sgp`) or a Channel mana packet given to `scry` / `verify` is named
+    as one ("piece 3 of 16 of a Sigil Archive of photo.jpg; any 12 pieces rebuild it with
+    `sigil gather`"), with its own checksum result, and the summary says that a piece is not
+    a whole archive. The check below it and its exit code are unchanged (a lone piece still
+    reports `NOT recoverable`, exit 2; a mana packet still exits 1).
   - Every read for the summary is bounded: at most 1 MiB from one place in a file, 64 KiB
-    from its end for the spare label, 16 MiB for a Codex text file and 4 KiB for a `.sig`.
+    from its end for the spare label, 64 MiB for a piece's own checksum, 16 MiB for a Codex
+    text file and 4 KiB for a `.sig`.
     Damaged, truncated or hostile input gives "unknown" rows, never a hang or a crash. A
     corpus of 506 damaged-archive runs gave the same exit codes and, apart from the added
     summary, the same output as before.

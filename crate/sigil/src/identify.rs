@@ -816,9 +816,10 @@ pub fn rows(a: &About) -> Vec<(&'static str, String)> {
             Some(m) => r.push((
                 "What it is",
                 format!(
-                    "one Channel mana packet of a Sigil Archive of {}; about {} packets (any ones; a few extra make it near-certain) rebuild it with `sigil gather`",
+                    "one Channel mana packet of a Sigil Archive of {}; about {} {} (any ones; a few extra make it near-certain) rebuild it with `sigil gather`",
                     crate::pretty::human_bytes(m.info.archive_len),
-                    m.info.source_symbols
+                    m.info.source_symbols,
+                    if m.info.source_symbols == 1 { "packet" } else { "packets" }
                 ),
             )),
             None => r.push(("What it is", "one Channel mana packet (its header could not be read)".into())),
