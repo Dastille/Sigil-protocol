@@ -34,6 +34,17 @@ pub const MAX_WIDTH: usize = 100;
 /// Width of the key column inside a section.
 const KEY_W: usize = 15;
 
+/// How many colours the terminal can take, when colour is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorDepth {
+    /// 24-bit truecolor (`38;2;r;g;b`), when `COLORTERM` is `truecolor` or `24bit`.
+    True,
+    /// The 256-colour palette (`38;5;n`).
+    Ansi256,
+    /// Basic 8/16-colour ANSI (e.g. `32`).
+    Basic,
+}
+
 /// How to draw the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CardStyle {
@@ -43,6 +54,8 @@ pub struct CardStyle {
     pub unicode: bool,
     /// Total width in columns (clamped to [`MIN_WIDTH`]..=[`MAX_WIDTH`]).
     pub width: usize,
+    /// Colour depth used for the brand accent (kind title and hairline).
+    pub depth: ColorDepth,
 }
 
 impl CardStyle {
@@ -50,6 +63,9 @@ impl CardStyle {
     /// `TERM` is not `dumb` (or whenever `CLICOLOR_FORCE` is a non-`0` value); Unicode when
     /// the locale (`LC_ALL`, else `LC_CTYPE`, else `LANG`) is UTF-8 and `SIGIL_ASCII` is
     /// not set; `cols` is the terminal width when known.
+    ///
+    /// Brand accent depth: 24-bit when `COLORTERM` is `truecolor` or `24bit`, else
+    /// 256-colour when `TERM` contains `256`, else basic green.
     pub fn from_env(stderr_tty: bool, cols: Option<usize>) -> CardStyle {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         let on = |k: &str| var(k).is_some_and(|v| v != "0");
@@ -65,7 +81,47 @@ impl CardStyle {
             color: on("CLICOLOR_FORCE") || (stderr_tty && !no_color && !dumb),
             unicode: utf8 && !on("SIGIL_ASCII"),
             width: cols.unwrap_or(MAX_WIDTH),
+            depth: color_depth(var("COLORTERM").as_deref(), var("TERM").as_deref()),
         }
+    }
+
+    /// Bold brand emerald for the default-view kind title, or empty when colour is off.
+    fn accent_code(&self) -> &'static str {
+        if !self.color {
+            return "";
+        }
+        match self.depth {
+            ColorDepth::True => ACCENT_TRUE,
+            ColorDepth::Ansi256 => ACCENT_256,
+            ColorDepth::Basic => ACCENT_BASIC,
+        }
+    }
+
+    /// Brand emerald for the default-view hairline (not bold, not faint).
+    fn hair_code(&self) -> &'static str {
+        if !self.color {
+            return "";
+        }
+        match self.depth {
+            ColorDepth::True => HAIR_TRUE,
+            ColorDepth::Ansi256 => HAIR_256,
+            ColorDepth::Basic => HAIR_BASIC,
+        }
+    }
+}
+
+/// Pick a colour depth from `COLORTERM` and `TERM`. Pure, so tests do not touch the process
+/// environment.
+fn color_depth(colorterm: Option<&str>, term: Option<&str>) -> ColorDepth {
+    let ct = colorterm.unwrap_or("").trim().to_ascii_lowercase();
+    if ct == "truecolor" || ct == "24bit" {
+        return ColorDepth::True;
+    }
+    let term = term.unwrap_or("").to_ascii_lowercase();
+    if term.contains("256") || ct.contains("256") {
+        ColorDepth::Ansi256
+    } else {
+        ColorDepth::Basic
     }
 }
 
@@ -710,10 +766,18 @@ const GOLD: &str = "38;5;179";
 const DIM: &str = "2";
 /// Row keys: a quiet gray, so the gold section names and colored statuses stand out.
 const KEY: &str = "38;5;248";
-/// Kind title in the default view (256-color stand-in for #C6A36A).
-const ACCENT: &str = "1;38;5;179";
-/// Hairline under the default-view title: a step brighter than FRAME so it stays visible.
-const HAIR: &str = "38;5;244";
+/// Brand accent #33A26E: same hue as the Sigil background #07160F, lifted so it
+/// stays visible on black. Used only for the bold kind title and the hairline —
+/// never for body text (contrast on white is 3.21:1, short of WCAG AA for
+/// normal text). 6.53:1 on #000, 5.32:1 on #1A1B26.
+const ACCENT_TRUE: &str = "1;38;2;51;162;110";
+const HAIR_TRUE: &str = "38;2;51;162;110";
+/// Nearest xterm-256 cube cell to #33A26E: index 71, #5FAF5F.
+const ACCENT_256: &str = "1;38;5;71";
+const HAIR_256: &str = "38;5;71";
+/// Basic green, last resort when the terminal has neither truecolor nor 256 colours.
+const ACCENT_BASIC: &str = "1;32";
+const HAIR_BASIC: &str = "32";
 
 /// The card's own separators in ASCII when the frame is ASCII (stored names are kept).
 fn fold(s: &str, unicode: bool) -> String {
@@ -1208,8 +1272,22 @@ fn tree_line(
     if !extra.is_empty() {
         ln.add(st, DIM, extra);
     }
-    if !note.is_empty() && cols(&ln.plain) + 1 + cols(note) + reserve <= w {
-        ln.add(st, DIM, &format!(" {note}"));
+    if !note.is_empty() {
+        // A note with no name (e.g. "(hidden)") starts at the value column;
+        // a note after a name is separated by one space.
+        let gap = if cols(&ln.plain) <= LEFT {
+            ln.pad_to(LEFT);
+            0
+        } else {
+            1
+        };
+        if cols(&ln.plain) + gap + cols(note) + reserve <= w {
+            if gap == 1 {
+                ln.add(st, DIM, &format!(" {note}"));
+            } else {
+                ln.add(st, DIM, note);
+            }
+        }
     }
     if let Some(b) = size {
         ln.pad_to(w.saturating_sub(SIZE_W));
@@ -1420,6 +1498,7 @@ impl Sym {
 /// How a row of pieces is drawn: one cell per piece, spaced when it fits.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cells {
+    #[allow(dead_code)]
     Spaced,
     Tight,
     /// Too many pieces for the line: counts only (`■×200 □×55`).
@@ -1428,9 +1507,8 @@ enum Cells {
 
 fn cells_mode(total: u32, room: usize) -> Cells {
     let t = total as usize;
-    if t * 2 <= room + 1 {
-        Cells::Spaced
-    } else if t <= room {
+    // Tight cells leave room for "N needed · M spare" on the same line.
+    if t <= room {
         Cells::Tight
     } else {
         Cells::Counts
@@ -1510,28 +1588,47 @@ fn pieces_block(
     width: usize,
     used: &mut Vec<&'static str>,
 ) {
+    let caption_text = fold(caption_text, st.unicode);
     let total = l.total.max(1);
     let need = l.need.min(total);
-    // Keystone: the front label plus its spare copies.
-    if l.keystone {
+    // Keystone: the front label plus its spare copies. Ember is a compact
+    // fact on this row when present, never a second row of dots.
+    if l.keystone || l.ember {
         let mut ln = Ln::new();
         ln.add(st, DIM, &format!("{:<w$} ", "label", w = TYPE_W));
-        let copies = 1 + crate::header::KEYSTONE_COPIES;
+        if l.keystone {
+            let copies = 1 + crate::header::KEYSTONE_COPIES;
+            if l.from_spare {
+                // The front label did not read: it was taken from a spare copy.
+                ln.add(st, health_code(Tone::Bad), y.bad);
+                ln.add(st, "", &vec![y.label; copies - 1].join(""));
+                used.push("bad");
+            } else {
+                ln.add(st, "", &vec![y.label; copies].join(""));
+            }
+        }
+        if l.ember {
+            let mark = " + in every piece";
+            if cols(&ln.plain) + cols(mark) <= width {
+                ln.add(st, DIM, mark);
+            } else {
+                out.push(ln);
+                ln = Ln::new();
+                ln.pad_to(LEFT);
+                ln.add(st, DIM, "+ in every piece");
+            }
+            used.push("ember");
+        }
+        out.push(ln);
         if l.from_spare {
-            // The front label did not read: it was taken from a spare copy.
-            ln.add(st, health_code(Tone::Bad), y.bad);
-            ln.add(st, "", &format!(" {}", vec![y.label; copies - 1].join(" ")));
-            used.push("bad");
-            out.push(ln);
             let mut fact = Ln::new();
             fact.pad_to(LEFT);
             fact.add(st, DIM, "front label damaged; read from a spare copy");
             out.push(fact);
-        } else {
-            ln.add(st, "", &vec![y.label; copies].join(" "));
-            out.push(ln);
         }
-        used.push("label");
+        if l.keystone {
+            used.push("label");
+        }
     }
     let room = width.saturating_sub(LEFT + 2);
     let mode = cells_mode(total, room);
@@ -1545,26 +1642,22 @@ fn pieces_block(
     let mut row = Ln::new();
     row.add(st, DIM, &format!("{:<w$} ", left, w = TYPE_W));
     draw_cells(&mut row, st, y, &kinds, mode);
-    out.push(row);
     if !caption_text.is_empty() {
-        let mut cap = Ln::new();
-        cap.pad_to(LEFT);
-        cap.add(st, DIM, caption_text);
-        out.push(cap);
+        let fact = format!("  {caption_text}");
+        if cols(&row.plain) + cols(&fact) <= width {
+            row.add(st, DIM, &fact);
+            out.push(row);
+        } else {
+            out.push(row);
+            let mut cap = Ln::new();
+            cap.pad_to(LEFT);
+            cap.add(st, DIM, &caption_text);
+            out.push(cap);
+        }
+    } else {
+        out.push(row);
     }
     let off = LEFT;
-    if l.ember && mode != Cells::Counts {
-        let mut ln = Ln::new();
-        ln.pad_to(off);
-        for i in 0..total {
-            if i > 0 && mode == Cells::Spaced {
-                ln.add(st, "", " ");
-            }
-            ln.add(st, DIM, y.ember);
-        }
-        out.push(ln);
-        used.push("ember");
-    }
     if let Some((n, what)) = this {
         if n >= 1 && n <= total && mode != Cells::Counts {
             let mut ln = Ln::new();
@@ -1622,29 +1715,56 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
     let w = st.width.clamp(MIN_WIDTH, MAX_WIDTH).saturating_sub(EDGE);
     let mut out: Vec<Ln> = Vec::new();
     let mut used: Vec<&'static str> = Vec::new();
-    let title = kind_title(&fold(&full.title, st.unicode));
+    let (kind, style) = kind_and_style(&fold(&full.title, st.unicode));
+    let ident = sky_ident(a, file).map(|s| fold(&s, st.unicode));
 
-    // Header: kind (accent, bold) and the one health badge, then a hairline.
+    // Header: kind in brand emerald, optional dim style, optional identity
+    // (constellation / atlas name, once), then the health badge. Colour the
+    // badge only when there is a problem; healthy is ✓ in the default foreground
+    // so the brand green cannot be read as a health colour.
     let badge = full
         .badges
         .iter()
         .rev()
         .find(|(b, _, _)| b != "LOCKED" && b != "NO LOCK");
+    let badge_text = badge.map(|(b, t, _)| {
+        let word = badge_word(b);
+        if *t == Tone::Good && st.unicode {
+            format!("✓ {word}")
+        } else {
+            word
+        }
+    });
+    let badge_w = badge_text.as_ref().map(|t| cols(t)).unwrap_or(0);
     let mut head = Ln::new();
-    head.add(st, ACCENT, &title);
-    if let Some((b, t, _)) = badge {
-        let text = badge_word(b);
-        head.pad_to(w.saturating_sub(cols(&text)));
-        let code = if *t == Tone::Neutral {
-            "1".to_string()
+    head.add(st, st.accent_code(), &kind);
+    if let Some(style) = style {
+        let sep = if st.unicode { " · " } else { " - " };
+        head.add(st, DIM, sep);
+        head.add(st, DIM, &style);
+    }
+    if let Some(ident) = ident {
+        head.add(st, "", "  ");
+        let room = w.saturating_sub(cols(&head.plain) + 1 + badge_w);
+        let shown = if ident.contains('/') {
+            fit_path(&ident, room, y.ell, "/")
+        } else {
+            fit_name(&ident, room, y.ell)
+        };
+        head.add(st, "", &shown);
+    }
+    if let Some(((_, t, _), text)) = badge.zip(badge_text.as_ref()) {
+        head.pad_to(w.saturating_sub(cols(text)));
+        let code = if *t == Tone::Good || *t == Tone::Neutral {
+            String::new()
         } else {
             format!("1;{}", health_code(*t))
         };
-        head.add(st, &code, &text);
+        head.add(st, &code, text);
     }
     out.push(head);
     let mut rule = Ln::new();
-    rule.add(st, HAIR, &y.h.repeat(w));
+    rule.add(st, st.hair_code(), &y.h.repeat(w));
     out.push(rule);
 
     let l = a
@@ -1761,13 +1881,13 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
                 );
             }
         }
-        What::CodexVault | What::CodexLog | What::Constellation => {
+        What::CodexVault | What::CodexLog => {
             if let Some(n) = a.codex.as_ref().and_then(|c| c.name.as_deref()) {
                 out.push(Ln::new());
                 add_key(&mut out, st, "name", &crate::shown::name(n));
             }
         }
-        What::Tome | What::Atlas => {
+        What::Tome | What::Atlas | What::Constellation => {
             out.push(Ln::new());
         }
     }
@@ -1923,27 +2043,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
         What::Constellation | What::Atlas => {
             match &a.sky {
                 Some(sky) => {
-                    if a.what == What::Atlas && !sky.title.is_empty() {
-                        add_key(
-                            &mut out,
-                            st,
-                            "bag of",
-                            &format!("\"{}\"", crate::shown::name(&sky.title)),
-                        );
-                    }
-                    let root = archive_path(file);
-                    let extra = if sky.unique < sky.total {
-                        format!(
-                            " {} {} {} {} unique",
-                            y.dot,
-                            count(sky.total, "star", "stars"),
-                            y.dot,
-                            sky.unique
-                        )
-                    } else {
-                        format!(" {} {}", y.dot, count(sky.total, "star", "stars"))
-                    };
-                    tree_line(&mut out, st, y, w, "", "star", &root, &extra, None, "");
+                    // Name and star count live on the title line, once.
                     const SHOW: usize = 6;
                     let shown = sky.stars.iter().take(SHOW).collect::<Vec<_>>();
                     for (i, (kind, name, size)) in shown.iter().enumerate() {
@@ -2024,25 +2124,42 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
         }
     }
 
-    // A status line only when this file is not healthy (the badge already says ok).
-    if let Some(s) = full.integrity.iter().find(|r| r.key == "Status") {
-        if tone != Tone::Good {
-            out.push(Ln::new());
-            let text = fold(&s.value, st.unicode);
-            let prefix = if tone == Tone::Neutral {
-                String::new()
-            } else {
-                format!("{} ", mark(tone, st.unicode))
-            };
-            for (i, part) in wrap(&format!("{prefix}{text}"), w).iter().enumerate() {
-                let mut ln = Ln::new();
-                let code = if i == 0 || tone != Tone::Neutral {
-                    health_code(tone)
+    // Vault / segment log: a `run: sigil doctor …` status becomes a dim check
+    // row inside the view, never an extra line after the card.
+    let check = a
+        .status
+        .as_deref()
+        .and_then(|s| check_command(s, file))
+        .map(|c| fold(&c, st.unicode));
+    if let Some(cmd) = check.as_ref() {
+        let mut ln = Ln::new();
+        ln.add(st, DIM, &format!("{:<kw$} ", "check", kw = TYPE_W));
+        ln.add(st, DIM, cmd);
+        out.push(ln);
+    }
+
+    // A status line only when this file is not healthy (the badge already says ok),
+    // and only when it was not already drawn as a check row.
+    if check.is_none() {
+        if let Some(s) = full.integrity.iter().find(|r| r.key == "Status") {
+            if tone != Tone::Good {
+                out.push(Ln::new());
+                let text = fold(&s.value, st.unicode);
+                let prefix = if tone == Tone::Neutral {
+                    String::new()
                 } else {
-                    ""
+                    format!("{} ", mark(tone, st.unicode))
                 };
-                ln.add(st, code, part);
-                out.push(ln);
+                for (i, part) in wrap(&format!("{prefix}{text}"), w).iter().enumerate() {
+                    let mut ln = Ln::new();
+                    let code = if i == 0 || tone != Tone::Neutral {
+                        health_code(tone)
+                    } else {
+                        ""
+                    };
+                    ln.add(st, code, part);
+                    out.push(ln);
+                }
             }
         }
     }
@@ -2065,20 +2182,27 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
 }
 
 fn repair_caption(l: &Label, _what: &str) -> String {
-    if l.need >= l.total {
-        format!("{} of {}", l.need, l.total)
+    let spare = l.total.saturating_sub(l.need);
+    if spare == 0 {
+        format!("{} needed", l.need)
     } else {
-        format!("any {} of {}", l.need, l.total)
+        format!("{} needed · {} spare", l.need, spare)
     }
 }
 
 /// Title-case the kind word for the default view (`TOME` → `Tome`).
 fn kind_title(title: &str) -> String {
-    let t = title.split(" · ").last().unwrap_or(title).trim();
+    let t = title
+        .split(" · ")
+        .next()
+        .unwrap_or(title)
+        .trim()
+        .trim_start_matches("SIGIL ")
+        .trim();
     match t {
-        "MANA PACKET" => "Mana".into(),
-        "SEGMENT LOG" => "Segment log".into(),
-        "SIGIL ARCHIVE" => "Archive".into(),
+        "MANA PACKET" | "Mana Packet" => "Mana Packet".into(),
+        "SEGMENT LOG" | "Segment log" => "Segment log".into(),
+        "ARCHIVE" | "Archive" => "Archive".into(),
         other => {
             let mut cs = other.chars();
             match cs.next() {
@@ -2087,6 +2211,81 @@ fn kind_title(title: &str) -> String {
             }
         }
     }
+}
+
+/// Kind word, plus a dim style qualifier when the file is a Sigil Archive (`Seal`,
+/// `Reflection`, `Glyph`). Other kinds have no qualifier.
+fn kind_and_style(title: &str) -> (String, Option<String>) {
+    let t = title.trim();
+    let parts = t.split_once(" · ").or_else(|| t.split_once(" - "));
+    if let Some((head, style)) = parts {
+        let head = head.trim();
+        let style = style.trim();
+        if head == "SIGIL ARCHIVE" || head == "ARCHIVE" || kind_title(head) == "Archive" {
+            return ("Archive".into(), Some(style.to_string()));
+        }
+    }
+    (kind_title(t), None)
+}
+
+/// A `run: sigil …` status becomes a dim `check` row; the path is the name as given.
+fn check_command(run: &str, file: Option<&str>) -> Option<String> {
+    let cmd = run.strip_prefix("run: ")?;
+    match file {
+        Some(f) if !f.is_empty() => {
+            let name = crate::shown::name(f);
+            match cmd.rsplit_once(' ') {
+                Some((head, _)) => Some(format!("{head} {name}")),
+                None => Some(cmd.to_string()),
+            }
+        }
+        _ => Some(cmd.to_string()),
+    }
+}
+
+/// Constellation / Atlas identity for the title line (`mixed.sigil · 3 stars`).
+fn sky_ident(a: &About, file: Option<&str>) -> Option<String> {
+    let sky = a.sky.as_ref()?;
+    if !matches!(a.what, What::Constellation | What::Atlas) {
+        return None;
+    }
+    let root = archive_path(file);
+    let stars = if sky.unique < sky.total {
+        format!(
+            "{} · {} unique",
+            count(sky.total, "star", "stars"),
+            sky.unique
+        )
+    } else {
+        count(sky.total, "star", "stars")
+    };
+    let mut ident = if root.is_empty() {
+        stars.clone()
+    } else {
+        format!("{root} · {stars}")
+    };
+    if a.what == What::Atlas && !sky.title.is_empty() {
+        let bag = crate::shown::name(&sky.title);
+        let already =
+            root == bag || root.starts_with(&format!("{bag}.")) || file_names_bag(&root, &bag);
+        if !already && !bag.is_empty() {
+            ident = if root.is_empty() {
+                format!("{bag} · {stars}")
+            } else {
+                format!("{root} · {bag} · {stars}")
+            };
+        }
+    }
+    Some(ident)
+}
+
+/// True when `root` already names `bag` (file stem match, ignoring a known suffix).
+fn file_names_bag(root: &str, bag: &str) -> bool {
+    let stem = std::path::Path::new(root)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(root);
+    stem == bag
 }
 
 fn badge_word(b: &str) -> String {
@@ -2170,6 +2369,7 @@ mod tests {
                         color,
                         unicode,
                         width,
+                        depth: ColorDepth::True,
                     };
                     let s = strip(&draw(&sample(), &st));
                     let want = width.clamp(MIN_WIDTH, MAX_WIDTH);
@@ -2189,6 +2389,7 @@ mod tests {
                 color: false,
                 unicode: false,
                 width: 80,
+                depth: ColorDepth::True,
             },
         );
         assert!(s.is_ascii(), "{s}");
@@ -2201,6 +2402,7 @@ mod tests {
                 color: true,
                 unicode: true,
                 width: 80,
+                depth: ColorDepth::True,
             },
         );
         assert!(u.contains("\x1b[1;32m✓ HEALTHY\x1b[0m"), "{u}");
@@ -2227,6 +2429,7 @@ mod tests {
                 color: false,
                 unicode: true,
                 width: 80,
+                depth: ColorDepth::True,
             },
         );
         assert!(!s.contains('\x1b'), "{s:?}");
@@ -2277,6 +2480,7 @@ mod tests {
             color: false,
             unicode,
             width,
+            depth: ColorDepth::True,
         }
     }
 
@@ -2294,11 +2498,27 @@ mod tests {
             let row = line_of(&s, "pieces");
             assert_eq!(row.matches('■').count() as u32, need, "{s}");
             assert_eq!(row.matches('□').count() as u32, total - need, "{s}");
-            let dots = s
-                .lines()
-                .find(|l| l.contains('•') && !l.contains('■') && !l.contains('◈'))
-                .unwrap_or("");
-            assert_eq!(dots.matches('•').count() as u32, total, "{s}");
+            let spare = total - need;
+            if spare == 0 {
+                assert!(row.contains(&format!("{need} needed")), "{s}");
+                assert!(!row.contains("spare"), "{s}");
+            } else {
+                assert!(
+                    row.contains(&format!("{need} needed · {spare} spare"))
+                        || s.contains(&format!("{need} needed · {spare} spare")),
+                    "{s}"
+                );
+            }
+            let label = line_of(&s, "label");
+            assert!(
+                label.contains("◈◈◈◈") && label.contains("+ in every piece"),
+                "{s}"
+            );
+            assert!(
+                !s.lines()
+                    .any(|l| l.contains('•') && !l.contains('■') && !l.contains('◈')),
+                "ember dots should not be a row of their own: {s}"
+            );
             assert!(!s.contains("Signed") && !s.contains("IDENTITY"), "{s}");
         }
         // Too many pieces for a line: counts, still true.
@@ -2413,7 +2633,7 @@ mod tests {
             s.contains("[1] [2] [3] [4] [5]") && !s.contains("[6]"),
             "{s}"
         );
-        assert!(s.contains("any 12 of 16"), "{s}");
+        assert!(s.contains("12 needed · 4 spare"), "{s}");
         assert!(!s.contains("rebuild"), "{s}");
 
         let mut v = about(What::CodexVault, None);
@@ -2442,6 +2662,7 @@ mod tests {
                 color: true,
                 unicode: true,
                 width: 100,
+                depth: ColorDepth::True,
             },
             None,
         );
@@ -2580,5 +2801,248 @@ mod tests {
             .filter(|n| s.contains(*n))
             .count();
         assert!(under <= PEEK_PER, "under {under}: {s}");
+    }
+
+    fn colored(width: usize, depth: ColorDepth) -> CardStyle {
+        CardStyle {
+            color: true,
+            unicode: true,
+            width,
+            depth,
+        }
+    }
+
+    fn first_nonspace(line: &str) -> Option<usize> {
+        line.chars().position(|c| !c.is_whitespace())
+    }
+
+    fn looks_like_size(line: &str) -> bool {
+        let t = line.trim_end();
+        t.ends_with(" B")
+            || t.ends_with(" KiB")
+            || t.ends_with(" MiB")
+            || t.ends_with(" GiB")
+            || t.ends_with(" TiB")
+    }
+
+    /// Value columns share a start; size columns share a right edge.
+    fn assert_columns(s: &str, width: usize) {
+        let w = width.clamp(MIN_WIDTH, MAX_WIDTH).saturating_sub(EDGE);
+        let tree_pfx = ["├", "└", "│", "|-", "`-", "| "];
+        let mut size_edges = Vec::new();
+        for (i, line) in s.lines().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            if line.chars().all(|c| c == '─' || c == '-') {
+                continue;
+            }
+            if i == 0 || line.starts_with("More:") {
+                continue;
+            }
+            let chars: Vec<char> = line.chars().collect();
+            // Status / caret lines have an empty gutter.
+            let gutter_key =
+                chars.len() >= TYPE_W && chars[..TYPE_W].iter().any(|c| !c.is_whitespace());
+            if !gutter_key {
+                continue;
+            }
+            assert_eq!(
+                chars.get(TYPE_W).copied(),
+                Some(' '),
+                "no space after type gutter: {line:?}\n{s}"
+            );
+            let body: String = chars.get(LEFT..).unwrap_or(&[]).iter().collect();
+            let is_tree = tree_pfx.iter().any(|p| body.trim_start().starts_with(p));
+            if !is_tree {
+                assert_eq!(
+                    first_nonspace(&body),
+                    Some(0),
+                    "value does not start at column {LEFT}: {line:?}\n{s}"
+                );
+            }
+            if looks_like_size(line) {
+                size_edges.push((cols(line), line));
+            }
+        }
+        for (edge, line) in &size_edges {
+            assert_eq!(*edge, w, "size right edge {edge} != {w}: {line:?}\n{s}");
+        }
+    }
+
+    #[test]
+    fn minimal_value_and_size_columns_align() {
+        let ward = about(What::Archive, Some(label(12, 16, Lock::Passphrase)));
+        let open = about(What::Archive, Some(label(12, 16, Lock::None)));
+        let mut tome = about(What::Tome, Some(label(12, 16, Lock::None)));
+        tome.members = Some(3);
+        tome.tome_version = Some(4);
+        tome.tome_files = vec![("a.jpg".into(), 10), ("dir/b.jpg".into(), 20)];
+        let mut sky = about(What::Constellation, Some(label(8, 16, Lock::None)));
+        sky.sky = Some(crate::identify::SkyFacts {
+            title: "trips".into(),
+            stars: vec![
+                ("star".into(), "summer.sg1".into(), "1000 bytes".into()),
+                ("star".into(), "readme.txt".into(), "20 bytes".into()),
+            ],
+            peeks: vec![None, None],
+            total: 2,
+            unique: 2,
+        });
+        let mut vault = about(What::CodexVault, None);
+        vault.codex = Some(crate::identify::CodexFacts {
+            count: Some(3),
+            name: Some("live.jpg".into()),
+            ..Default::default()
+        });
+        vault.tone = Tone::Neutral;
+        vault.status = Some("run: sigil doctor /tmp/live.jpg.sigil".into());
+        for (a, file) in [
+            (ward, Some("ward.sg1")),
+            (open, Some("photo.sg1")),
+            (tome, Some("album.sg1")),
+            (sky, Some("trips.sigil")),
+            (vault, Some("live.jpg.sigil")),
+        ] {
+            for width in [56, 80, 100] {
+                for unicode in [true, false] {
+                    let s = minimal(&a, &plain(width, unicode), file);
+                    assert_columns(&s, width);
+                }
+            }
+        }
+        // The hidden name of a Ward lock starts in the same column as other values.
+        let s = minimal(
+            &about(What::Archive, Some(label(12, 16, Lock::Passphrase))),
+            &plain(80, true),
+            Some("w.sg1"),
+        );
+        let hidden = s.lines().find(|l| l.contains("(hidden)")).expect(&s);
+        let lock = s
+            .lines()
+            .find(|l| l.trim_start().starts_with("lock"))
+            .expect(&s);
+        assert_eq!(
+            first_nonspace(&hidden[LEFT.min(hidden.len())..]),
+            Some(0),
+            "{hidden:?}"
+        );
+        assert_eq!(
+            first_nonspace(&lock[LEFT.min(lock.len())..]),
+            first_nonspace(&hidden[LEFT.min(hidden.len())..]),
+            "lock={lock:?} hidden={hidden:?}"
+        );
+    }
+
+    #[test]
+    fn minimal_title_is_kind_with_a_dim_style_and_healthy_is_uncolored() {
+        let a = about(What::Archive, Some(label(8, 16, Lock::None)));
+        let s = strip(&minimal(&a, &colored(80, ColorDepth::True), Some("s.sg1")));
+        let head = s.lines().next().unwrap_or("");
+        assert!(
+            head.starts_with("Archive · Seal") || head.starts_with("Archive · Reflection"),
+            "{s}"
+        );
+        assert!(head.contains("✓ healthy"), "{s}");
+        let raw = minimal(&a, &colored(80, ColorDepth::True), Some("s.sg1"));
+        assert!(
+            raw.contains("\x1b[1;38;2;51;162;110mArchive\x1b[0m"),
+            "truecolor brand title: {raw:?}"
+        );
+        assert!(
+            raw.contains("\x1b[38;2;51;162;110m"),
+            "truecolor hairline: {raw:?}"
+        );
+        // Healthy is the default foreground — no colour code wraps the badge.
+        let head_raw = raw.lines().next().unwrap_or("");
+        assert!(
+            !head_raw.contains("32m") && !head_raw.contains("healthy\x1b"),
+            "healthy must not be coloured: {head_raw:?}"
+        );
+        let c256 = minimal(&a, &colored(80, ColorDepth::Ansi256), Some("s.sg1"));
+        assert!(c256.contains("\x1b[1;38;5;71mArchive\x1b[0m"), "{c256:?}");
+        let basic = minimal(&a, &colored(80, ColorDepth::Basic), Some("s.sg1"));
+        assert!(basic.contains("\x1b[1;32mArchive\x1b[0m"), "{basic:?}");
+        let plain_s = minimal(&a, &plain(80, true), Some("s.sg1"));
+        assert!(
+            !plain_s.contains('\x1b') && plain_s.contains("✓ healthy"),
+            "{plain_s}"
+        );
+    }
+
+    #[test]
+    fn color_depth_follows_colorterm_and_term() {
+        assert_eq!(
+            color_depth(Some("truecolor"), Some("xterm")),
+            ColorDepth::True
+        );
+        assert_eq!(color_depth(Some("24bit"), Some("xterm")), ColorDepth::True);
+        assert_eq!(
+            color_depth(Some("TrueColor"), Some("xterm-256color")),
+            ColorDepth::True
+        );
+        assert_eq!(
+            color_depth(None, Some("xterm-256color")),
+            ColorDepth::Ansi256
+        );
+        assert_eq!(color_depth(None, Some("xterm")), ColorDepth::Basic);
+        assert_eq!(color_depth(Some(""), Some("screen")), ColorDepth::Basic);
+    }
+
+    #[test]
+    fn minimal_constellation_names_the_file_once_and_vault_has_a_check_row() {
+        let mut sky = about(What::Constellation, Some(label(8, 16, Lock::None)));
+        sky.sky = Some(crate::identify::SkyFacts {
+            title: "trips".into(),
+            stars: vec![
+                ("star".into(), "summer.sg1".into(), "1000 bytes".into()),
+                ("star".into(), "winter.sg1".into(), "2000 bytes".into()),
+            ],
+            peeks: vec![None, None],
+            total: 2,
+            unique: 2,
+        });
+        let s = minimal(&sky, &plain(80, true), Some("trips.sigil"));
+        let head = s.lines().next().unwrap_or("");
+        assert!(
+            head.starts_with("Constellation  trips.sigil · 2 stars"),
+            "{s}"
+        );
+        assert!(!s.contains("bag of"), "{s}");
+        assert_eq!(
+            s.matches("trips.sigil").count(),
+            2, // title + More: hint
+            "{s}"
+        );
+        let mut v = about(What::CodexVault, None);
+        v.codex = Some(crate::identify::CodexFacts {
+            count: Some(3),
+            name: Some("live.jpg".into()),
+            ..Default::default()
+        });
+        v.tone = Tone::Neutral;
+        v.status = Some("run: sigil doctor /abs/live.jpg.sigil".into());
+        let s = minimal(&v, &plain(80, true), Some("live.jpg.sigil"));
+        assert!(
+            line_of(&s, "check").contains("sigil doctor live.jpg.sigil"),
+            "{s}"
+        );
+        assert!(!s.contains("run:"), "{s}");
+        assert!(s.contains("v1 ── v2 ── v3"), "{s}");
+    }
+
+    #[test]
+    fn minimal_problems_keep_health_colour() {
+        let mut d = about(What::Archive, Some(label(12, 16, Lock::None)));
+        d.live = Some(14);
+        d.tone = Tone::Warn;
+        d.status = Some("opens as it is, but needs repair (run: sigil mend a.sg1)".into());
+        let s = minimal(&d, &colored(100, ColorDepth::True), Some("a.sg1"));
+        let head = s.lines().next().unwrap_or("");
+        assert!(
+            head.contains("\x1b[1;38;5;214mneeds repair\x1b[0m"),
+            "{head:?}"
+        );
+        assert!(s.contains("\x1b[1;38;2;51;162;110mArchive\x1b[0m"), "{s:?}");
     }
 }

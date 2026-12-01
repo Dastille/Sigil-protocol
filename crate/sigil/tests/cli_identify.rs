@@ -740,7 +740,7 @@ fn the_minimal_view_shows_kind_health_lock_and_a_true_structure() {
     let e = err(&o);
     let lines: Vec<&str> = e.lines().collect();
     assert!(
-        lines[0].starts_with("Seal") && lines[0].ends_with("healthy"),
+        lines[0].starts_with("Archive · Seal") && lines[0].ends_with("✓ healthy"),
         "{e}"
     );
     assert!(row_has(&e, "file", "photo.jpg"), "{e}");
@@ -769,9 +769,14 @@ fn the_minimal_view_shows_kind_health_lock_and_a_true_structure() {
         .unwrap_or("");
     assert_eq!(pieces.matches('■').count(), 8, "{e}");
     assert_eq!(pieces.matches('□').count(), 8, "{e}");
-    assert!(e.contains("any 8 of 16"), "{e}");
+    assert!(e.contains("8 needed · 8 spare"), "{e}");
     assert!(!e.contains("rebuild"), "{e}");
-    assert!(e.contains("◈ ◈ ◈ ◈") && e.contains('•'), "{e}");
+    assert!(e.contains("◈◈◈◈") && e.contains("+ in every piece"), "{e}");
+    assert!(
+        !e.lines()
+            .any(|l| l.contains('•') && !l.contains('■') && !l.contains('◈')),
+        "ember should not be its own row: {e}"
+    );
     assert!(e.contains("More: sigil scry --details s.sg1"), "{e}");
     assert!(lines.iter().all(|l| l.chars().count() <= 80), "{e}");
 
@@ -788,7 +793,10 @@ fn the_minimal_view_shows_kind_health_lock_and_a_true_structure() {
     let e = err(&o);
     assert!(e.is_ascii() && !e.contains('\x1b'), "{e}");
     assert!(
-        e.contains("Ward") && e.contains("# # #") && e.contains("o o o"),
+        e.contains("Ward")
+            && e.contains("############oooo")
+            && e.contains("12 needed - 4 spare")
+            && e.contains("LLLL + in every piece"),
         "{e}"
     );
     assert!(e.lines().all(|l| l.len() <= 56), "{e}");
@@ -888,7 +896,10 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
     assert!(e.contains("two.bin"), "{e}");
     assert!(!e.contains("sky.sigil ›"), "{e}");
     assert!(e.contains("29.3 KiB"), "{e}");
-    assert!(e.contains("any ") && !e.contains("rebuild"), "{e}");
+    assert!(
+        e.contains("needed") && e.contains("spare") && !e.contains("rebuild"),
+        "{e}"
+    );
 
     // Atlas bag: the same stars, packed in the one file.
     ok(&d, &["constellation", "atlas", "sky.sigil"]);
@@ -901,7 +912,10 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
     let o = minimal_run(&d, &[bag.to_str().unwrap_or("")], &[]);
     let e = err(&o);
     assert!(e.starts_with("Atlas"), "{e}");
-    assert!(e.contains("bag of") && e.contains("sky"), "{e}");
+    assert!(
+        e.contains("sky") && e.contains("2 stars") && !e.contains("bag of"),
+        "{e}"
+    );
     assert!(!e.contains("inside this bag"), "{e}");
     assert!(e.contains("one.bin") && e.contains("two.bin"), "{e}");
 
@@ -965,7 +979,10 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
         e.contains("└─") && e.contains("file") && e.contains("one.bin"),
         "{e}"
     );
-    assert!(e.contains("any ") && !e.contains("rebuild"), "{e}");
+    assert!(
+        e.contains("needed") && e.contains("spare") && !e.contains("rebuild"),
+        "{e}"
+    );
 }
 
 #[test]
