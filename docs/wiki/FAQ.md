@@ -109,3 +109,10 @@ When in doubt, open a file with a build at least as new as the one that made it.
 It is built and tested on Linux. It is written in Rust and is expected to build elsewhere,
 but those systems are not part of the regular checks. On Windows, Ctrl-C ends a repair at
 once instead of stopping at a safe point (still nothing is written before the final check).
+
+**My folder vault grows by a whole copy every version. Can it store only what changed?**
+Start a new vault with `sigil vault track --shared FOLDER`. Each distinct file is stored
+once and shared by every version that holds it, with one extra repair piece. A changed
+file is stored again in full. It does not yet work with a passphrase, `--to` or `--ward`.
+An existing vault keeps its layout; `sigil vault export` writes any version as a
+standalone `.sg1` from either layout. See `docs/SHARED-VAULT.md`.
