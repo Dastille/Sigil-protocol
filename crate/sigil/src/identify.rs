@@ -385,12 +385,23 @@ pub struct SkyFacts {
     /// card), `atlas` (inside the bag) or `MISSING`.
     pub stars: Vec<(String, String, String)>,
     /// Inner Tome lists peeked from found, unlocked stars (same order as `stars`).
-    /// `None` means the star was not opened, or its payload is not a readable Tome.
-    pub peeks: Vec<Option<TomePeek>>,
+    pub peeks: Vec<StarPeek>,
     /// Stars in the list.
     pub total: u64,
     /// Distinct contents among them (stars with the same content are stored once).
     pub unique: u64,
+}
+
+/// What a constellation-star peek produced for the default view.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum StarPeek {
+    /// Not a readable Tome: a plain file, a locked or oversized star, or a failed peek.
+    #[default]
+    None,
+    /// The star is a Tome and its list was read.
+    Tome(TomePeek),
+    /// The peek budget (star count or total bytes) was already spent, so this star was not opened.
+    Capped,
 }
 
 /// A member's size in [`TomePeek::files`] when it has a Ward of its own: the size is inside

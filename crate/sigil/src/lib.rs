@@ -134,13 +134,13 @@ pub use classic::{
     MendPlan as ClassicMendPlan,
 };
 pub use constellation::{
-    add_to_constellation, fill_star_peeks, is_atlas_file, is_constellation_dir,
-    is_constellation_input, is_constellation_mark, member_star_path as constellation_member_star,
-    mend_atlas, pack_atlas, pack_atlas_chart, pack_atlas_keys,
-    remove_members as constellation_remove, scry_chart, scry_constellation,
+    add_to_constellation, fill_star_peeks, fill_star_peeks_limited, is_atlas_file,
+    is_constellation_dir, is_constellation_input, is_constellation_mark,
+    member_star_path as constellation_member_star, mend_atlas, pack_atlas, pack_atlas_chart,
+    pack_atlas_keys, remove_members as constellation_remove, scry_chart, scry_constellation,
     scry_constellation_checked, scry_constellation_keys, unseal_constellation,
     unseal_constellation_keys, AddOpts, AddReport, Chart, RemoveOpts as ConstellationRemoveOpts,
-    RemoveReport as ConstellationRemoveReport,
+    RemoveReport as ConstellationRemoveReport, PEEK_ATLAS_MAX, PEEK_BYTES_MAX, PEEK_COUNT_MAX,
 };
 pub use folder::old_layout_requested as folder_old_layout_requested;
 pub use folder::{

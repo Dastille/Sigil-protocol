@@ -1607,27 +1607,42 @@ pub(crate) fn with_extracted_atlas<T>(
     result
 }
 
+/// At most this many constellation stars are opened for an inner Tome list.
+pub const PEEK_COUNT_MAX: usize = 64;
+/// At most this many bytes of star files, in all, are opened for inner Tome lists.
+pub const PEEK_BYTES_MAX: u64 = 256 << 20;
+/// An atlas bag larger than this is not unpacked just to peek inner Tome lists.
+pub const PEEK_ATLAS_MAX: u64 = 64 * 1024 * 1024;
+
 /// Bounded, keyless peek of each unlocked Tome star listed in `sky`.
 /// A constellation folder or card is walked in place; an atlas bag is unpacked
 /// into a scratch folder (stars copied as-is) and then removed.
 pub fn fill_star_peeks(input: &Path, sky: &mut crate::identify::SkyFacts) {
-    const ATLAS_PEEK_MAX: u64 = 64 * 1024 * 1024;
-    // However many stars the list has, at most this many are opened, and at most this many
-    // bytes of them in all (each star is also capped by `peek_star_tome`).
-    const PEEKS_MAX: usize = 64;
-    const PEEK_BYTES_MAX: u64 = 256 << 20;
+    fill_star_peeks_limited(input, sky, PEEK_COUNT_MAX, PEEK_BYTES_MAX, PEEK_ATLAS_MAX);
+}
+
+/// [`fill_star_peeks`] with explicit caps (the production values, or a lowered
+/// limit in a test that measures the exact path).
+pub fn fill_star_peeks_limited(
+    input: &Path,
+    sky: &mut crate::identify::SkyFacts,
+    count_max: usize,
+    bytes_max: u64,
+    atlas_max: u64,
+) {
+    use crate::identify::StarPeek;
     let mut opened = 0usize;
     let mut spent = 0u64;
     let mut within_budget = |path: &Path| -> bool {
         let len = fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX);
-        if opened >= PEEKS_MAX || spent.saturating_add(len) > PEEK_BYTES_MAX {
+        if opened >= count_max || spent.saturating_add(len) > bytes_max {
             return false;
         }
         opened += 1;
         spent += len;
         true
     };
-    sky.peeks = vec![None; sky.stars.len()];
+    sky.peeks = vec![StarPeek::None; sky.stars.len()];
     let names: Vec<(usize, String)> = sky
         .stars
         .iter()
@@ -1643,16 +1658,26 @@ pub fn fill_star_peeks(input: &Path, sky: &mut crate::identify::SkyFacts) {
     if names.is_empty() {
         return;
     }
+    let mut peek_one = |i: usize, path: &Path| {
+        if within_budget(path) {
+            sky.peeks[i] = crate::folder::peek_star_tome(path)
+                .map(StarPeek::Tome)
+                .unwrap_or(StarPeek::None);
+        } else {
+            sky.peeks[i] = StarPeek::Capped;
+        }
+    };
     if is_atlas_file(input) {
-        if fs::metadata(input).map(|m| m.len()).unwrap_or(u64::MAX) > ATLAS_PEEK_MAX {
+        if fs::metadata(input).map(|m| m.len()).unwrap_or(u64::MAX) > atlas_max {
+            for (i, _) in &names {
+                sky.peeks[*i] = StarPeek::Capped;
+            }
             return;
         }
         let _ = with_extracted_atlas(input, |dir| {
             for (i, name) in &names {
                 if let Ok(path) = member_star_path(dir, name, None, &[]) {
-                    if within_budget(&path) {
-                        sky.peeks[*i] = crate::folder::peek_star_tome(&path);
-                    }
+                    peek_one(*i, &path);
                 }
             }
             Ok(())
@@ -1661,9 +1686,7 @@ pub fn fill_star_peeks(input: &Path, sky: &mut crate::identify::SkyFacts) {
     }
     for (i, name) in names {
         if let Ok(path) = member_star_path(input, &name, None, &[]) {
-            if within_budget(&path) {
-                sky.peeks[i] = crate::folder::peek_star_tome(&path);
-            }
+            peek_one(i, &path);
         }
     }
 }
@@ -2302,6 +2325,152 @@ mod tests {
         unseal_constellation_keys(&sky2, &o2, None, &[], &[], std::slice::from_ref(&alice))
             .unwrap();
         assert_eq!(fs::read(o2.join("a.txt")).unwrap(), b"warded alpha");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn tiny_tome(root: &Path, name: &str, body: &[u8]) -> PathBuf {
+        let src = root.join(format!("{name}-src"));
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("n.txt"), body).unwrap();
+        let out = root.join(format!("{name}.sg1"));
+        crate::folder::inscribe_dir(&src, &out, Mode::Glyph, None, "", &[], 64 * 1024, &[])
+            .unwrap();
+        out
+    }
+
+    fn facts(sky: &Path) -> crate::identify::SkyFacts {
+        let text = scry_constellation(sky, None).unwrap();
+        crate::identify::SkyFacts::from_report(&text, 1000).expect("constellation report")
+    }
+
+    fn group(root: &Path, tomes: &[PathBuf], names: &[&str]) -> PathBuf {
+        let sky = legacy_sky(root, "group");
+        for (t, n) in tomes.iter().zip(names) {
+            add_to_constellation(
+                &sky,
+                t,
+                AddOpts {
+                    title: Some("group"),
+                    mode: Mode::Glyph,
+                    as_name: Some(n),
+                    ..AddOpts::default()
+                },
+            )
+            .unwrap();
+        }
+        sky
+    }
+
+    #[test]
+    fn peek_budget_constants_are_the_documented_caps() {
+        assert_eq!(PEEK_COUNT_MAX, 64);
+        assert_eq!(PEEK_BYTES_MAX, 256 << 20);
+        assert_eq!(PEEK_ATLAS_MAX, 64 * 1024 * 1024);
+    }
+
+    #[test]
+    fn peek_budget_stops_at_a_lowered_star_count_and_marks_the_rest() {
+        use crate::identify::StarPeek;
+        let root = scratch("peek-count");
+        let tomes: Vec<PathBuf> = (0..5)
+            .map(|i| tiny_tome(&root, &format!("t{i}"), format!("body-{i}").as_bytes()))
+            .collect();
+        let names = ["a.sg1", "b.sg1", "c.sg1", "d.sg1", "e.sg1"];
+        let sky = group(&root, &tomes, &names);
+        let mut f = facts(&sky);
+        assert_eq!(f.stars.len(), 5, "{f:?}");
+
+        let start = std::time::Instant::now();
+        fill_star_peeks_limited(&sky, &mut f, 3, u64::MAX, PEEK_ATLAS_MAX);
+        let dt = start.elapsed();
+        let opened = f
+            .peeks
+            .iter()
+            .filter(|p| matches!(p, StarPeek::Tome(_)))
+            .count();
+        let capped = f
+            .peeks
+            .iter()
+            .filter(|p| matches!(p, StarPeek::Capped))
+            .count();
+        assert_eq!(opened, 3, "{:?} {dt:?}", f.peeks);
+        assert_eq!(capped, 2, "{:?} {dt:?}", f.peeks);
+        // The first three still have their real inner names; the rest were not opened.
+        for p in f.peeks.iter().take(3) {
+            let StarPeek::Tome(t) = p else {
+                panic!("expected a Tome peek: {p:?}")
+            };
+            assert!(t.files.iter().any(|(n, _)| n == "n.txt"), "{t:?}");
+        }
+        assert!(
+            dt < std::time::Duration::from_secs(2),
+            "lowered count-cap peek took {dt:?}"
+        );
+
+        let mut about = crate::identify::about(&sky).expect("about");
+        about.sky = Some(f.clone());
+        let card = crate::card::minimal(
+            &about,
+            &crate::card::CardStyle::from_env(false, Some(80)),
+            Some("group"),
+        );
+        assert!(card.contains("a.sg1") && card.contains("n.txt"), "{card}");
+        assert!(
+            card.contains("d.sg1") && card.contains("(list not opened)"),
+            "{card}"
+        );
+        // e is also capped and still listed (five stars, under the card's six-star display).
+        assert!(
+            card.contains("e.sg1") && card.matches("list not opened").count() == 2,
+            "{card}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn peek_budget_stops_when_star_bytes_would_pass_a_lowered_cap() {
+        use crate::identify::StarPeek;
+        let root = scratch("peek-bytes");
+        let tomes: Vec<PathBuf> = (0..3)
+            .map(|i| {
+                tiny_tome(
+                    &root,
+                    &format!("t{i}"),
+                    format!("payload-{i}-xxxx").as_bytes(),
+                )
+            })
+            .collect();
+        let names = ["one.sg1", "two.sg1", "three.sg1"];
+        let sky = group(&root, &tomes, &names);
+        let mut f = facts(&sky);
+        let lens: Vec<u64> = f
+            .stars
+            .iter()
+            .map(|(_, name, _)| {
+                let p = member_star_path(&sky, name, None, &[]).expect("star");
+                fs::metadata(p).unwrap().len()
+            })
+            .collect();
+        assert!(lens.iter().all(|&n| n > 0), "{lens:?}");
+        // Only the first star fits; opening the second would pass the cap.
+        let cap = lens[0];
+        let start = std::time::Instant::now();
+        fill_star_peeks_limited(&sky, &mut f, usize::MAX, cap, PEEK_ATLAS_MAX);
+        let dt = start.elapsed();
+        assert!(
+            matches!(f.peeks[0], StarPeek::Tome(_)),
+            "{:?} lens={lens:?} cap={cap} {dt:?}",
+            f.peeks
+        );
+        assert!(
+            f.peeks[1..].iter().all(|p| matches!(p, StarPeek::Capped)),
+            "{:?} lens={lens:?} cap={cap} {dt:?}",
+            f.peeks
+        );
+        assert!(
+            dt < std::time::Duration::from_secs(2),
+            "lowered byte-cap peek took {dt:?}"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }
