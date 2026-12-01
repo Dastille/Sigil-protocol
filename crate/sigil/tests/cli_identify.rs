@@ -740,14 +740,11 @@ fn the_minimal_view_shows_kind_health_lock_and_a_true_structure() {
     let e = err(&o);
     let lines: Vec<&str> = e.lines().collect();
     assert!(
-        lines[0].starts_with("SIGIL ARCHIVE · Seal") && lines[0].ends_with("✓ HEALTHY"),
+        lines[0].starts_with("Seal") && lines[0].ends_with("healthy"),
         "{e}"
     );
-    assert!(row_has(&e, "File", "photo.jpg"), "{e}");
-    assert!(
-        row_has(&e, "Lock", "none (anyone with the file can open it)"),
-        "{e}"
-    );
+    assert!(row_has(&e, "file", "photo.jpg"), "{e}");
+    assert!(row_has(&e, "lock", "none"), "{e}");
     // Only what is needed: no tables, no "not signed", no technical report.
     for gone in [
         "IDENTITY",
@@ -772,26 +769,18 @@ fn the_minimal_view_shows_kind_health_lock_and_a_true_structure() {
         .unwrap_or("");
     assert_eq!(pieces.matches('■').count(), 8, "{e}");
     assert_eq!(pieces.matches('□').count(), 8, "{e}");
-    assert!(pieces.contains("any 8 of 16 rebuild it"), "{e}");
-    assert!(
-        e.contains("⌂ ⌂ ⌂ ⌂") && e.contains("Ember: a label copy inside every piece"),
-        "{e}"
-    );
+    assert!(e.contains("any 8 of 16"), "{e}");
+    assert!(!e.contains("rebuild"), "{e}");
+    assert!(e.contains("◈ ◈ ◈ ◈") && e.contains('•'), "{e}");
     assert!(e.contains("More: sigil scry --details s.sg1"), "{e}");
     assert!(lines.iter().all(|l| l.chars().count() <= 80), "{e}");
 
-    // Ward: a lock frame around the pieces; name and size not shown.
+    // Ward: lock is named; the file name stays hidden.
     let o = minimal_run(&d, &["w.sg1"], &[]);
     let e = err(&o);
-    assert!(e.contains("┌─ Ward lock") && e.contains("└─"), "{e}");
-    assert!(
-        row_has(
-            &e,
-            "File",
-            "name, size and any padding hidden inside the lock"
-        ),
-        "{e}"
-    );
+    assert!(row_has(&e, "lock", "Ward"), "{e}");
+    assert!(!e.contains("┌─ Ward lock"), "{e}");
+    assert!(e.contains("(hidden)"), "{e}");
     assert!(!e.contains("photo.jpg"), "{e}");
 
     // ASCII and no color.
@@ -799,7 +788,7 @@ fn the_minimal_view_shows_kind_health_lock_and_a_true_structure() {
     let e = err(&o);
     assert!(e.is_ascii() && !e.contains('\x1b'), "{e}");
     assert!(
-        e.contains("+- Ward lock") && e.contains("# # #") && e.contains("o o o"),
+        e.contains("Ward") && e.contains("# # #") && e.contains("o o o"),
         "{e}"
     );
     assert!(e.lines().all(|l| l.len() <= 56), "{e}");
@@ -829,12 +818,12 @@ fn the_minimal_view_marks_damage_and_names_this_piece() {
     assert!(
         e.lines()
             .next()
-            .is_some_and(|l| l.contains("NOT RECOVERABLE")),
+            .is_some_and(|l| l.contains("not recoverable")),
         "{e}"
     );
     let intact = e
         .lines()
-        .find(|l| l.contains("intact    ") && l.contains('✗'))
+        .find(|l| l.contains("intact") && l.contains('✗'))
         .unwrap_or("");
     assert!(
         intact.contains("\x1b[1;31m✗\x1b[0m"),
@@ -858,8 +847,8 @@ fn the_minimal_view_marks_damage_and_names_this_piece() {
     let o = minimal_run(&d, &["pieces/piece-002.sgp"], &[]);
     assert_eq!(o.status.code(), Some(2), "exit code unchanged: {}", err(&o));
     let e = err(&o);
-    assert!(e.contains("▲ this piece (3rd, file piece-002.sgp)"), "{e}");
-    assert!(e.contains("✓ this piece is fine"), "{e}");
+    assert!(e.contains("▲ this piece (3rd)"), "{e}");
+    assert!(!e.contains("this piece is fine"), "{e}");
     assert!(
         !e.contains("NOT recoverable") && !e.contains("What you can try"),
         "{e}"
@@ -893,15 +882,13 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
     ok(&d, &["constellation", "add", "sky.sigil", "two.bin"]);
     let o = minimal_run(&d, &["sky.sigil"], &[]);
     let e = err(&o);
-    assert!(e.starts_with("CONSTELLATION"), "{e}");
+    assert!(e.starts_with("Constellation"), "{e}");
     assert!(e.contains("sky.sigil") && e.contains("2 stars"), "{e}");
-    assert!(
-        e.contains("star") && e.contains("sky.sigil › one.bin"),
-        "{e}"
-    );
-    assert!(e.contains("sky.sigil › two.bin"), "{e}");
+    assert!(e.contains("star") && e.contains("one.bin"), "{e}");
+    assert!(e.contains("two.bin"), "{e}");
+    assert!(!e.contains("sky.sigil ›"), "{e}");
     assert!(e.contains("29.3 KiB"), "{e}");
-    assert!(e.contains("rebuild the card"), "{e}");
+    assert!(e.contains("any ") && !e.contains("rebuild"), "{e}");
 
     // Atlas bag: the same stars, packed in the one file.
     ok(&d, &["constellation", "atlas", "sky.sigil"]);
@@ -913,22 +900,23 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
         .expect("an .sga bag");
     let o = minimal_run(&d, &[bag.to_str().unwrap_or("")], &[]);
     let e = err(&o);
-    assert!(e.starts_with("ATLAS"), "{e}");
-    assert!(e.contains("constellation \"sky\""), "{e}");
-    assert_eq!(e.matches("inside this bag").count(), 2, "{e}");
+    assert!(e.starts_with("Atlas"), "{e}");
+    assert!(e.contains("bag of") && e.contains("sky"), "{e}");
+    assert!(!e.contains("inside this bag"), "{e}");
+    assert!(e.contains("one.bin") && e.contains("two.bin"), "{e}");
 
     // Segment log: one node per entry, from the log's head.
     ok(&d, &["log", "init", "book"]);
     ok(&d, &["log", "append", "book.sigil", "one.bin"]);
     ok(&d, &["log", "append", "book.sigil", "two.bin"]);
     let e = err(&minimal_run(&d, &["book.sigil"], &[]));
-    assert!(e.contains("entries   #1 ── #2"), "{e}");
+    assert!(e.contains("entries") && e.contains("#1 ── #2"), "{e}");
     assert!(!e.contains("#3"), "{e}");
 
     // Vault: a version timeline.
     ok(&d, &["vault", "track", "one.bin"]);
     let e = err(&minimal_run(&d, &["one.bin.sigil"], &[]));
-    assert!(e.contains("versions  v1"), "{e}");
+    assert!(e.contains("versions") && e.contains("v1"), "{e}");
 
     // Mana: need about K, have the .mana files beside it (counted, not opened).
     ok(&d, &["inscribe", "-o", "a.sg1", "one.bin"]);
@@ -942,10 +930,13 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
     let first = mana.first().expect("mana files");
     let o = minimal_run(&d, &[first.to_str().unwrap_or("")], &[]);
     let e = err(&o);
-    assert!(e.contains("PACKET OK"), "{e}");
-    assert!(e.contains("need      ◆"), "{e}");
     assert!(
-        e.contains(&format!("have      {} .mana files", mana.len())),
+        e.contains("Mana") && e.lines().next().unwrap_or("").contains("ok"),
+        "{e}"
+    );
+    assert!(e.contains("need") && e.contains('◆'), "{e}");
+    assert!(
+        e.contains("have") && e.contains(&format!("{} .mana files", mana.len())),
         "{e}"
     );
     assert!(!e.contains("What you can try"), "{e}");
@@ -956,7 +947,9 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
     fs::write(d.join("wiped.sg1"), &a).expect("write");
     let e = err(&minimal_run(&d, &["wiped.sg1"], &[]));
     assert!(
-        e.contains("✗ ⌂ ⌂ ⌂  front label damaged; read from a spare copy"),
+        e.contains('✗')
+            && e.contains('◈')
+            && e.contains("front label damaged; read from a spare copy"),
         "{e}"
     );
 
@@ -972,7 +965,7 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
         e.contains("└─") && e.contains("file") && e.contains("one.bin"),
         "{e}"
     );
-    assert!(e.contains("rebuild each file (old layout"), "{e}");
+    assert!(e.contains("any ") && !e.contains("rebuild"), "{e}");
 }
 
 #[test]
@@ -989,25 +982,24 @@ fn the_minimal_view_draws_a_nested_tome_and_a_constellation_of_tomes() {
     fs::create_dir_all(d.join("album/scratch")).expect("mkdir empty");
     ok(&d, &["inscribe", "-o", "album.sg1", "album"]);
     let e = err(&minimal_run(&d, &["album.sg1"], &[]));
-    assert!(e.starts_with("TOME"), "{e}");
+    assert!(e.starts_with("Tome"), "{e}");
     assert!(!e.contains("folder archive"), "{e}");
     assert!(e.contains("album.sg1") && e.contains("Tome"), "{e}");
-    assert!(e.contains("restores as a folder named album"), "{e}");
+    assert!(!e.contains("restores as"), "{e}");
     assert!(
         !e.contains("contents") && !e.contains("the packed folder's name is not stored"),
         "{e}"
     );
     assert!(
-        e.contains("album.sg1 › one")
-            && e.contains("album.sg1 › two")
-            && e.contains("album.sg1 › three")
-            && e.contains("album.sg1 › three › nested"),
+        e.contains("folder")
+            && e.contains("one")
+            && e.contains("two")
+            && e.contains("three")
+            && e.contains("nested")
+            && !e.contains("album.sg1 ›"),
         "{e}"
     );
-    assert!(
-        e.contains("(empty)") && e.contains("album.sg1 › scratch"),
-        "{e}"
-    );
+    assert!(e.contains("(empty)") && e.contains("scratch"), "{e}");
     assert!(!e.contains("album/"), "{e}");
 
     // Locked Tome: the real file name is still the root; files stay hidden.
@@ -1017,7 +1009,7 @@ fn the_minimal_view_draws_a_nested_tome_and_a_constellation_of_tomes() {
     );
     let e = err(&minimal_run(&d, &["locked.sg1"], &[]));
     assert!(e.contains("locked.sg1"), "{e}");
-    assert!(e.contains("files hidden inside the lock"), "{e}");
+    assert!(e.contains("(hidden)"), "{e}");
     assert!(!e.contains("album.sg1 › one"), "{e}");
 
     for season in ["summer", "winter", "spring"] {
@@ -1034,18 +1026,17 @@ fn the_minimal_view_draws_a_nested_tome_and_a_constellation_of_tomes() {
     ok(&d, &["constellation", "add", "trips.sigil", "winter.sg1"]);
     ok(&d, &["constellation", "add", "trips.sigil", "spring.sg1"]);
     let e = err(&minimal_run(&d, &["trips.sigil"], &[]));
-    assert!(e.starts_with("CONSTELLATION"), "{e}");
+    assert!(e.starts_with("Constellation"), "{e}");
     assert!(
-        e.contains("trips.sigil › summer.sg1")
-            && e.contains("trips.sigil › winter.sg1")
-            && e.contains("trips.sigil › spring.sg1"),
+        e.contains("summer.sg1")
+            && e.contains("winter.sg1")
+            && e.contains("spring.sg1")
+            && !e.contains("trips.sigil ›"),
         "{e}"
     );
     assert!(e.contains("Tome") && !e.contains("Tome ·"), "{e}");
     assert!(
-        e.contains("notes.txt")
-            && e.contains("cover.jpg")
-            && e.contains("trips.sigil › summer.sg1 › photos"),
+        e.contains("notes.txt") && e.contains("cover.jpg") && e.contains("photos"),
         "{e}"
     );
 
@@ -1054,11 +1045,12 @@ fn the_minimal_view_draws_a_nested_tome_and_a_constellation_of_tomes() {
         &["constellation", "atlas", "trips.sigil", "-o", "trips.sga"],
     );
     let e = err(&minimal_run(&d, &["trips.sga"], &[]));
-    assert!(e.starts_with("ATLAS"), "{e}");
+    assert!(e.starts_with("Atlas"), "{e}");
     assert!(
-        e.contains("trips.sga › summer.sg1")
-            && e.contains("trips.sga › winter.sg1")
-            && e.contains("notes.txt"),
+        e.contains("summer.sg1")
+            && e.contains("winter.sg1")
+            && e.contains("notes.txt")
+            && !e.contains("trips.sga ›"),
         "{e}"
     );
 }

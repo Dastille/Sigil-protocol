@@ -710,6 +710,10 @@ const GOLD: &str = "38;5;179";
 const DIM: &str = "2";
 /// Row keys: a quiet gray, so the gold section names and colored statuses stand out.
 const KEY: &str = "38;5;248";
+/// Kind title in the default view (256-color stand-in for #C6A36A).
+const ACCENT: &str = "1;38;5;179";
+/// Hairline under the default-view title: a step brighter than FRAME so it stays visible.
+const HAIR: &str = "38;5;244";
 
 /// The card's own separators in ASCII when the frame is ASCII (stored names are kept).
 fn fold(s: &str, unicode: bool) -> String {
@@ -898,6 +902,7 @@ pub fn render(a: &About, st: &CardStyle, file: Option<&str>) -> String {
 // ---------------------------------------------------------------------------------------
 
 /// Symbols of the structure diagram; each has an ASCII stand-in.
+#[allow(dead_code)]
 struct Sym {
     data: &'static str,
     spare: &'static str,
@@ -925,7 +930,7 @@ const SYM_UNI: Sym = Sym {
     data: "■",
     spare: "□",
     bad: "✗",
-    label: "⌂",
+    label: "◈",
     ember: "•",
     caret: "▲",
     pkt: "◇",
@@ -967,8 +972,10 @@ const SYM_ASCII: Sym = Sym {
     crumb: " > ",
 };
 
-/// Width of the left column of the diagram (`pieces  `).
-const LEFT: usize = 12;
+/// Width of the left key / type gutter in the default view (`versions ` = 8 letters + space).
+const LEFT: usize = 9;
+/// One-column right margin at every default-view width (56–100).
+const EDGE: usize = 1;
 
 /// A drawn line: the plain text (for widths) and the styled text.
 struct Ln {
@@ -998,25 +1005,6 @@ impl Ln {
         self.plain.push_str(&sp);
         self.styled.push_str(&sp);
         self
-    }
-}
-
-/// End `ln` with a dim `text`: on the same line when it fits in `w`, else on the lines
-/// below it, under the diagram.
-fn caption(out: &mut Vec<Ln>, mut ln: Ln, st: &CardStyle, text: &str, w: usize) {
-    if !ln.plain.is_empty() && cols(&ln.plain) + 2 + cols(text) <= w {
-        ln.add(st, DIM, &format!("  {text}"));
-        out.push(ln);
-        return;
-    }
-    if !ln.plain.is_empty() {
-        out.push(ln);
-    }
-    for part in wrap(text, w.saturating_sub(LEFT)) {
-        let mut l = Ln::new();
-        l.pad_to(LEFT);
-        l.add(st, DIM, &part);
-        out.push(l);
     }
 }
 
@@ -1102,7 +1090,7 @@ fn build_folder_tree(files: &[(String, u64)], empty: &[String]) -> TNode {
 const SIZE_W: usize = 10;
 
 /// Fixed width of the leading type word (`folder`, `Tome`, `file`, `star`, `(empty)`).
-const TYPE_W: usize = 7;
+const TYPE_W: usize = 8;
 
 /// The path as the user typed it, escaped. No invented extension, no added slash.
 fn archive_path(file: Option<&str>) -> String {
@@ -1113,102 +1101,76 @@ fn archive_path(file: Option<&str>) -> String {
     crate::shown::name(raw)
 }
 
-fn path_file_name(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(crate::shown::name)
-        .unwrap_or_else(|| crate::shown::name(path))
-}
-
-/// Stem used when a Tome is restored (the folder is named after the file).
-fn restore_stem(file_name: &str) -> String {
-    let stem = file_name
-        .strip_suffix(".sg1")
-        .or_else(|| file_name.strip_suffix(".sga"))
-        .unwrap_or(file_name);
-    if stem.is_empty() {
-        file_name.to_string()
-    } else {
-        crate::shown::name(stem)
+/// Keep the start of a name and its extension when a single name exceeds `w`.
+/// Short names are never shortened.
+fn file_ext(s: &str) -> &str {
+    match s.rfind('.') {
+        Some(i)
+            if i > 0
+                && i + 1 < s.len()
+                && s[i + 1..].chars().all(|c| c.is_ascii_alphanumeric())
+                && s[i + 1..].len() <= 8 =>
+        {
+            &s[i..]
+        }
+        _ => "",
     }
 }
 
-/// Join breadcrumb parts with the style's separator (` › ` or ` > `).
-fn crumb(y: &Sym, parts: &[String]) -> String {
-    parts
-        .iter()
-        .filter(|p| !p.is_empty())
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(y.crumb)
+fn take_cols(s: &str, w: usize) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        let next = format!("{out}{ch}");
+        if cols(&next) > w {
+            break;
+        }
+        out = next;
+    }
+    out
 }
 
-/// Truncate the middle of a path or breadcrumb, keeping the last component when it fits.
-fn fit_middle(s: &str, w: usize, ell: &str) -> String {
+fn fit_name(s: &str, w: usize, ell: &str) -> String {
     if w == 0 {
         return String::new();
     }
     if cols(s) <= w {
         return s.to_string();
     }
-    let budget = w.saturating_sub(cols(ell));
-    if budget < 2 {
+    let ext = file_ext(s);
+    let budget = w.saturating_sub(cols(ell) + cols(ext));
+    if budget == 0 {
         return fit(s, w, ell);
     }
-    let sep_at = s
-        .rfind(" › ")
-        .or_else(|| s.rfind(" > "))
-        .or_else(|| s.rfind('/'));
-    let tail = match sep_at {
-        Some(i) => {
-            let skip = if s[i..].starts_with(" › ") {
-                " › ".len()
-            } else if s[i..].starts_with(" > ") {
-                " > ".len()
-            } else {
-                1
-            };
-            &s[i + skip..]
-        }
-        None => "",
-    };
-    let tail_w = cols(tail);
-    if tail_w > 0 && tail_w <= budget.saturating_sub(1) {
-        let head_budget = budget - tail_w;
-        let mut head = String::new();
-        for ch in s.chars() {
-            let next = format!("{head}{ch}");
-            if cols(&next) > head_budget {
-                break;
-            }
-            head = next;
-        }
-        return format!("{head}{ell}{tail}");
-    }
-    let tail_budget = (budget / 2).max(1);
-    let head_budget = budget.saturating_sub(tail_budget).max(1);
-    let mut head = String::new();
-    for ch in s.chars() {
-        let next = format!("{head}{ch}");
-        if cols(&next) > head_budget {
-            break;
-        }
-        head = next;
-    }
-    let mut end = String::new();
-    for ch in s.chars().rev() {
-        let next = format!("{ch}{end}");
-        if cols(&next) > tail_budget {
-            break;
-        }
-        end = next;
-    }
-    format!("{head}{ell}{end}")
+    format!("{}{ell}{ext}", take_cols(s, budget))
 }
 
-/// One tree line: a fixed-width dim type word, then the path or name, with
-/// the size right-aligned in a shared column when present.
+/// A breadcrumb or relative path: drop leading parts before shortening a name.
+fn fit_path(s: &str, w: usize, ell: &str, sep: &str) -> String {
+    if cols(s) <= w {
+        return s.to_string();
+    }
+    let parts: Vec<&str> = if s.contains(sep) {
+        s.split(sep).collect()
+    } else if s.contains('/') {
+        s.split('/').collect()
+    } else {
+        return fit_name(s, w, ell);
+    };
+    if parts.len() <= 1 {
+        return fit_name(s, w, ell);
+    }
+    let join = if s.contains(sep) { sep } else { "/" };
+    for start in 1..parts.len() {
+        let cand = format!("{ell}{join}{}", parts[start..].join(join));
+        if cols(&cand) <= w {
+            return cand;
+        }
+    }
+    fit_name(parts[parts.len() - 1], w, ell)
+}
+
+/// One tree line: a fixed-width dim type word in the left gutter, the tree
+/// branch and name in the body, size right-aligned to `w` (already edged).
 #[allow(clippy::too_many_arguments)]
 fn tree_line(
     out: &mut Vec<Ln>,
@@ -1223,19 +1185,29 @@ fn tree_line(
     note: &str,
 ) {
     let mut ln = Ln::new();
-    ln.pad_to(LEFT);
+    if !kind.is_empty() {
+        ln.add(st, DIM, &format!("{kind:<kw$}", kw = TYPE_W));
+        ln.add(st, "", " ");
+    } else {
+        ln.pad_to(LEFT);
+    }
     if !branch.is_empty() {
         ln.add(st, FRAME, branch);
         ln.add(st, "", " ");
     }
-    if !kind.is_empty() {
-        ln.add(st, DIM, &format!("{kind:<kw$}", kw = TYPE_W));
-        ln.add(st, "", " ");
-    }
     let reserve = if size.is_some() { SIZE_W + 1 } else { 0 };
-    let room = w.saturating_sub(cols(&ln.plain) + reserve);
-    let shown = fit_middle(&format!("{name}{extra}"), room, y.ell);
+    let note_w = if note.is_empty() { 0 } else { 1 + cols(note) };
+    let extra_w = cols(extra);
+    let room = w.saturating_sub(cols(&ln.plain) + extra_w + note_w + reserve);
+    let shown = if name.contains('/') {
+        fit_path(name, room, y.ell, "/")
+    } else {
+        fit_name(name, room, y.ell)
+    };
     ln.add(st, "", &shown);
+    if !extra.is_empty() {
+        ln.add(st, DIM, extra);
+    }
     if !note.is_empty() && cols(&ln.plain) + 1 + cols(note) + reserve <= w {
         ln.add(st, DIM, &format!(" {note}"));
     }
@@ -1251,7 +1223,7 @@ fn tree_line(
 }
 
 /// Draw a Tome as a tree whose root is the archive's real path, with a type
-/// word on each node and breadcrumbs on folders (`holiday.sg1 › one`).
+/// word in the left gutter and the tree in the name column.
 #[allow(clippy::too_many_arguments)]
 fn draw_tome_contents(
     out: &mut Vec<Ln>,
@@ -1281,13 +1253,9 @@ fn draw_tome_contents(
             "",
             "Tome",
             root_name,
-            &format!(
-                " {} {} (files hidden inside the lock)",
-                y.dot,
-                count(n, "file", "files")
-            ),
+            &format!(" {} {}", y.dot, count(n, "file", "files")),
             None,
-            "",
+            "(hidden)",
         );
         return;
     }
@@ -1303,23 +1271,11 @@ fn draw_tome_contents(
         Some(bytes),
         "",
     );
-    let mut note = Ln::new();
-    note.pad_to(LEFT);
-    note.add(
-        st,
-        DIM,
-        &format!(
-            "(restores as a folder named {})",
-            restore_stem(&path_file_name(root_name))
-        ),
-    );
-    out.push(note);
     let root = build_folder_tree(files, empty);
     if root.kids.is_empty() && empty.is_empty() {
         return;
     }
-    let trail = vec![path_file_name(root_name)];
-    draw_tree_kids(out, st, y, w, &root, "", &trail, 1, max_depth, max_per);
+    draw_tree_kids(out, st, y, w, &root, "", 1, max_depth, max_per);
 }
 
 fn folder_extra(y: &Sym, files: u64, empty: bool) -> String {
@@ -1345,7 +1301,7 @@ fn draw_tome_star(
 ) {
     let n = peek.members.max(peek.files.len() as u64);
     let bytes: u64 = peek.files.iter().map(|(_, b)| *b).sum();
-    let name = crumb(y, trail);
+    let name = trail.last().cloned().unwrap_or_default();
     if peek.hidden {
         tree_line(
             out,
@@ -1355,29 +1311,14 @@ fn draw_tome_star(
             branch,
             "Tome",
             &name,
-            &format!(
-                " {} {} (files hidden inside the lock)",
-                y.dot,
-                count(n, "file", "files")
-            ),
+            &format!(" {} {}", y.dot, count(n, "file", "files")),
             None,
-            "",
+            "(hidden)",
         );
         return;
     }
     if peek.files.is_empty() && peek.empty.is_empty() {
-        tree_line(
-            out,
-            st,
-            y,
-            w,
-            branch,
-            "Tome",
-            &name,
-            " (open the star to list its files)",
-            None,
-            "",
-        );
+        tree_line(out, st, y, w, branch, "Tome", &name, "", None, "");
         return;
     }
     tree_line(
@@ -1393,18 +1334,7 @@ fn draw_tome_star(
         "",
     );
     let root = build_folder_tree(&peek.files, &peek.empty);
-    draw_tree_kids(
-        out,
-        st,
-        y,
-        w,
-        &root,
-        child_prefix,
-        trail,
-        1,
-        PEEK_DEPTH,
-        PEEK_PER,
-    );
+    draw_tree_kids(out, st, y, w, &root, child_prefix, 1, PEEK_DEPTH, PEEK_PER);
 }
 
 /// Draw `node`'s children as a tree. Folders show the breadcrumb from `trail`;
@@ -1417,7 +1347,6 @@ fn draw_tree_kids(
     w: usize,
     node: &TNode,
     prefix: &str,
-    trail: &[String],
     depth: usize,
     max_depth: usize,
     max_per: usize,
@@ -1433,7 +1362,7 @@ fn draw_tree_kids(
         ln.add(
             st,
             DIM,
-            &format!("{} {} more inside", y.ell, count(n as u64, "item", "items")),
+            &format!("{} {} more", y.ell, count(n as u64, "item", "items")),
         );
         out.push(ln);
         return;
@@ -1444,27 +1373,16 @@ fn draw_tree_kids(
     for (i, kid) in kids.iter().take(show).enumerate() {
         let last = i + 1 == show && more == 0;
         let branch = if last { y.last } else { y.tee };
-        let mut kid_trail = trail.to_vec();
-        kid_trail.push(crate::shown::name(&kid.name));
         let empty_dir = kid.is_dir && kid.empty && kid.kids.is_empty();
-        let kind = if empty_dir {
-            "(empty)"
-        } else if kid.is_dir {
-            "folder"
-        } else {
-            "file"
-        };
-        let name = if kid.is_dir {
-            crumb(y, &kid_trail)
-        } else {
-            crate::shown::name(&kid.name)
-        };
+        let kind = if kid.is_dir { "folder" } else { "file" };
+        let name = crate::shown::name(&kid.name);
         let extra = if kid.is_dir {
             folder_extra(y, kid.files, empty_dir)
         } else {
             String::new()
         };
         let size = if empty_dir { None } else { Some(kid.size) };
+        let note = if empty_dir { "(empty)" } else { "" };
         tree_line(
             out,
             st,
@@ -1475,23 +1393,12 @@ fn draw_tree_kids(
             &name,
             &extra,
             size,
-            "",
+            note,
         );
         if kid.is_dir && !kid.kids.is_empty() {
             let bar = y.v_pad();
             let next = format!("{prefix}{}", if last { "   " } else { &bar });
-            draw_tree_kids(
-                out,
-                st,
-                y,
-                w,
-                kid,
-                &next,
-                &kid_trail,
-                depth + 1,
-                max_depth,
-                max_per,
-            );
+            draw_tree_kids(out, st, y, w, kid, &next, depth + 1, max_depth, max_per);
         }
     }
     if more > 0 {
@@ -1605,35 +1512,28 @@ fn pieces_block(
 ) {
     let total = l.total.max(1);
     let need = l.need.min(total);
-    let locked = l.lock != Lock::None && l.lock != Lock::Unknown;
     // Keystone: the front label plus its spare copies.
     if l.keystone {
         let mut ln = Ln::new();
-        ln.add(st, KEY, &format!("  {:<w$}", "label", w = LEFT - 2));
+        ln.add(st, DIM, &format!("{:<w$} ", "label", w = TYPE_W));
         let copies = 1 + crate::header::KEYSTONE_COPIES;
         if l.from_spare {
             // The front label did not read: it was taken from a spare copy.
             ln.add(st, health_code(Tone::Bad), y.bad);
             ln.add(st, "", &format!(" {}", vec![y.label; copies - 1].join(" ")));
             used.push("bad");
+            out.push(ln);
+            let mut fact = Ln::new();
+            fact.pad_to(LEFT);
+            fact.add(st, DIM, "front label damaged; read from a spare copy");
+            out.push(fact);
         } else {
             ln.add(st, "", &vec![y.label; copies].join(" "));
+            out.push(ln);
         }
-        let each = if caption_text.contains("rebuild a part") {
-            " in each part"
-        } else {
-            ""
-        };
-        let text = if l.from_spare {
-            format!("front label damaged; read from a spare copy{each} (Keystone)")
-        } else {
-            format!("front label + {} spare copies{each} (Keystone)", copies - 1)
-        };
-        caption(out, ln, st, &text, width);
         used.push("label");
     }
-    let frame_pad = if locked { 4 } else { 0 };
-    let room = width.saturating_sub(LEFT + frame_pad + 2);
+    let room = width.saturating_sub(LEFT + 2);
     let mode = cells_mode(total, room);
     let kinds: Vec<(char, &str)> = (0..total)
         .map(|i| if i < need { ('d', "") } else { ('s', DIM) })
@@ -1643,56 +1543,27 @@ fn pieces_block(
         used.push("spare");
     }
     let mut row = Ln::new();
-    row.add(st, KEY, &format!("  {:<w$}", left, w = LEFT - 2));
-    if locked {
-        row.add(st, FRAME, y.v).add(st, "", " ");
+    row.add(st, DIM, &format!("{:<w$} ", left, w = TYPE_W));
+    draw_cells(&mut row, st, y, &kinds, mode);
+    out.push(row);
+    if !caption_text.is_empty() {
+        let mut cap = Ln::new();
+        cap.pad_to(LEFT);
+        cap.add(st, DIM, caption_text);
+        out.push(cap);
     }
-    let rw = draw_cells(&mut row, st, y, &kinds, mode);
-    if locked {
-        row.add(st, "", " ").add(st, FRAME, y.v);
-    }
-    if locked {
-        let label = " Ward lock ";
-        let inner = rw + 2;
-        let mut top = Ln::new();
-        top.pad_to(LEFT);
-        let fill = inner.saturating_sub(cols(label) + 1);
-        top.add(
-            st,
-            FRAME,
-            &format!("{}{}{label}{}{}", y.tl, y.h, y.h.repeat(fill), y.tr),
-        );
-        out.push(top);
-    }
-    caption(out, row, st, caption_text, width);
-    if locked {
-        let mut bot = Ln::new();
-        bot.pad_to(LEFT);
-        bot.add(
-            st,
-            FRAME,
-            &format!("{}{}{}", y.bl, y.h.repeat(rw + 2), y.br),
-        );
-        out.push(bot);
-    }
-    let off = LEFT + frame_pad / 2;
+    let off = LEFT;
     if l.ember && mode != Cells::Counts {
         let mut ln = Ln::new();
         ln.pad_to(off);
-        let dots: Vec<(char, &str)> = (0..total).map(|_| ('e', GOLD)).collect();
-        for (i, (_, code)) in dots.iter().enumerate() {
+        for i in 0..total {
             if i > 0 && mode == Cells::Spaced {
                 ln.add(st, "", " ");
             }
-            ln.add(st, code, y.ember);
+            ln.add(st, DIM, y.ember);
         }
-        caption(out, ln, st, "Ember: a label copy inside every piece", width);
-        used.push("ember");
-    } else if l.ember {
-        let mut ln = Ln::new();
-        ln.pad_to(off);
-        ln.add(st, DIM, "Ember: a label copy inside every piece");
         out.push(ln);
+        used.push("ember");
     }
     if let Some((n, what)) = this {
         if n >= 1 && n <= total && mode != Cells::Counts {
@@ -1701,16 +1572,14 @@ fn pieces_block(
             ln.pad_to(col);
             ln.add(st, "1", y.caret);
             if col + 2 + cols(&what) <= width {
-                ln.add(st, "1", &format!(" {what}"));
+                ln.add(st, DIM, &format!(" {what}"));
                 out.push(ln);
             } else {
                 out.push(ln);
-                for part in wrap(&what, width.saturating_sub(LEFT)) {
-                    let mut l = Ln::new();
-                    l.pad_to(LEFT);
-                    l.add(st, "1", &part);
-                    out.push(l);
-                }
+                let mut l = Ln::new();
+                l.pad_to(LEFT);
+                l.add(st, DIM, &what);
+                out.push(l);
             }
         } else {
             let mut ln = Ln::new();
@@ -1726,45 +1595,45 @@ fn pieces_block(
             .map(|i| if i < live { ('d', "") } else { ('x', code) })
             .collect();
         let mut ln = Ln::new();
-        ln.add(st, KEY, &format!("  {:<w$}", "intact", w = LEFT - 2));
-        if locked {
-            ln.add(st, "", "  ");
-        }
+        ln.add(st, DIM, &format!("{:<w$} ", "intact", w = TYPE_W));
         draw_cells(&mut ln, st, y, &kinds, mode);
-        let text = format!("{live} intact, {bad} damaged or missing; {need} needed");
-        caption(out, ln, st, &text, width);
+        out.push(ln);
+        let mut fact = Ln::new();
+        fact.pad_to(LEFT);
+        fact.add(
+            st,
+            DIM,
+            &format!("{live} intact, {bad} damaged or missing; {need} needed"),
+        );
+        out.push(fact);
         used.push("bad");
     }
 }
 
-/// The minimal default view of `a` for a person at a terminal: kind and health, name and
-/// size, the lock, a structure diagram drawn from header facts only, and a hint to
-/// `--details`. `file` is the path as given on the command line.
+/// The minimal default view of `a` for a person at a terminal: kind and health,
+/// facts about this file, a structure diagram, and a hint to `--details`.
+/// Behaviour lives in the wiki and behind `--details`. `file` is the path as given.
 pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
     let full = card(
         a,
         file.and_then(|f| std::path::Path::new(f).file_name()?.to_str()),
     );
     let y = if st.unicode { &SYM_UNI } else { &SYM_ASCII };
-    let w = st.width.clamp(MIN_WIDTH, MAX_WIDTH);
+    let w = st.width.clamp(MIN_WIDTH, MAX_WIDTH).saturating_sub(EDGE);
     let mut out: Vec<Ln> = Vec::new();
     let mut used: Vec<&'static str> = Vec::new();
-    let title = fold(&full.title, st.unicode);
+    let title = kind_title(&fold(&full.title, st.unicode));
 
-    // Header: kind (bold) and the one health badge.
+    // Header: kind (accent, bold) and the one health badge, then a hairline.
     let badge = full
         .badges
         .iter()
         .rev()
         .find(|(b, _, _)| b != "LOCKED" && b != "NO LOCK");
     let mut head = Ln::new();
-    head.add(st, "1", &title);
-    if let Some((b, t, marked)) = badge {
-        let text = if *marked {
-            format!("{} {b}", mark(*t, st.unicode))
-        } else {
-            b.clone()
-        };
+    head.add(st, ACCENT, &title);
+    if let Some((b, t, _)) = badge {
+        let text = badge_word(b);
         head.pad_to(w.saturating_sub(cols(&text)));
         let code = if *t == Tone::Neutral {
             "1".to_string()
@@ -1775,93 +1644,19 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
     }
     out.push(head);
     let mut rule = Ln::new();
-    rule.add(st, FRAME, &y.h.repeat(w));
+    rule.add(st, HAIR, &y.h.repeat(w));
     out.push(rule);
 
     let l = a
         .label
         .as_ref()
         .or_else(|| a.piece.as_ref().and_then(|p| p.label.as_ref()));
-    // One line: what it holds.
-    let what_line: Option<String> = match a.what {
-        What::Archive => l.map(|l| match (&l.name, l.size) {
-            (Some(n), Some(s)) if !n.is_empty() => {
-                format!(
-                    "{} {} {}",
-                    name_text(n),
-                    y.dot,
-                    crate::pretty::human_bytes(s)
-                )
-            }
-            _ if l.private_label => "name, size and any padding hidden inside the lock".into(),
-            _ => "name and size not in the label".into(),
-        }),
-        What::LargeFile => a.large.as_ref().map(|f| match (&f.name, f.size) {
-            (Some(n), Some(s)) => format!(
-                "{} {} {} {} {} parts",
-                name_text(n),
-                y.dot,
-                crate::pretty::human_bytes(s),
-                y.arrow,
-                f.parts
-            ),
-            _ => format!(
-                "name and size hidden inside the lock {} {} parts",
-                y.dot, f.parts
-            ),
-        }),
-        What::Piece => a.piece.as_ref().and_then(|p| {
-            let pl = p.label.as_ref()?;
-            Some(match (&pl.name, pl.size) {
-                (Some(n), Some(s)) if !n.is_empty() => format!(
-                    "{} {} {}",
-                    name_text(n),
-                    y.dot,
-                    crate::pretty::human_bytes(s)
-                ),
-                _ => "an archive whose name and size are hidden inside the lock".into(),
-            })
-        }),
-        What::Mana => a.mana.as_ref().map(|m| {
-            format!(
-                "a {} archive",
-                crate::pretty::human_bytes(m.info.archive_len)
-            )
-        }),
-        What::CodexVault | What::CodexLog | What::Constellation => a
-            .codex
-            .as_ref()
-            .and_then(|c| c.name.as_deref())
-            .map(crate::shown::name),
-        What::Tome | What::Atlas => None,
-    };
-    let row = |key: &str, val: &str, code: &str, out: &mut Vec<Ln>| {
-        for (i, part) in wrap(val, w.saturating_sub(LEFT)).iter().enumerate() {
-            let mut ln = Ln::new();
-            let k = if i == 0 { key } else { "" };
-            ln.add(st, KEY, &format!("  {:<kw$}", k, kw = LEFT - 2));
-            ln.add(st, code, part);
-            out.push(ln);
+
+    // Lock is a fact when the format has a lock field. Atlas has none of its own.
+    if a.what != What::Atlas {
+        if let Some(l) = l {
+            add_key(&mut out, st, "lock", &lock_fact(l));
         }
-    };
-    if let Some(wl) = what_line {
-        let key = match a.what {
-            What::Piece | What::Mana => "Of",
-            What::CodexVault | What::CodexLog | What::Constellation => "Name",
-            _ => "File",
-        };
-        row(key, &fold(&wl, st.unicode), "", &mut out);
-    }
-    if a.what == What::Atlas {
-        row(
-            "Lock",
-            "this bag has no lock of its own; each star keeps the lock it had",
-            "",
-            &mut out,
-        );
-    }
-    for r in &full.protection {
-        row(r.key, &fold(&r.value, st.unicode), "", &mut out);
     }
     if let Signed::Valid(_) | Signed::Invalid(_) = a.signed {
         if let Some(r) = full.integrity.iter().find(|r| r.key == "Signed") {
@@ -1870,11 +1665,111 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
             } else {
                 ""
             };
-            row("Signed", &fold(&r.value, st.unicode), code, &mut out);
+            let mut ln = Ln::new();
+            ln.add(st, DIM, &format!("{:<kw$} ", "signed", kw = TYPE_W));
+            ln.add(st, code, &fold(&r.value, st.unicode));
+            out.push(ln);
         }
     }
-    if out.len() > 2 {
-        out.push(Ln::new());
+
+    // One structure / identity line for kinds whose body is not itself a tree.
+    let shown_name = |n: &str| crate::shown::name(n);
+    match a.what {
+        What::Archive => {
+            out.push(Ln::new());
+            if let Some(l) = l {
+                match (&l.name, l.size) {
+                    (Some(n), Some(s)) if !n.is_empty() => tree_line(
+                        &mut out,
+                        st,
+                        y,
+                        w,
+                        "",
+                        "file",
+                        &shown_name(n),
+                        "",
+                        Some(s),
+                        "",
+                    ),
+                    _ if l.private_label => {
+                        tree_line(&mut out, st, y, w, "", "file", "", "", None, "(hidden)");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        What::LargeFile => {
+            out.push(Ln::new());
+            if let Some(f) = &a.large {
+                let extra = format!(" {} {}", y.dot, count(u64::from(f.parts), "part", "parts"));
+                match (&f.name, f.size) {
+                    (Some(n), Some(s)) => tree_line(
+                        &mut out,
+                        st,
+                        y,
+                        w,
+                        "",
+                        "file",
+                        &shown_name(n),
+                        &extra,
+                        Some(s),
+                        "",
+                    ),
+                    _ => tree_line(&mut out, st, y, w, "", "file", "", &extra, None, "(hidden)"),
+                }
+            }
+        }
+        What::Piece => {
+            out.push(Ln::new());
+            if let Some(p) = &a.piece {
+                if let Some(pl) = &p.label {
+                    match (&pl.name, pl.size) {
+                        (Some(n), Some(s)) if !n.is_empty() => tree_line(
+                            &mut out,
+                            st,
+                            y,
+                            w,
+                            "",
+                            "file",
+                            &shown_name(n),
+                            "",
+                            Some(s),
+                            "",
+                        ),
+                        _ => {}
+                    }
+                }
+                if let Some(path) = file.and_then(|f| std::path::Path::new(f).file_name()?.to_str())
+                {
+                    add_key(
+                        &mut out,
+                        st,
+                        "of",
+                        &format!("{} ({})", shown_name(path), ordinal(p.number)),
+                    );
+                }
+            }
+        }
+        What::Mana => {
+            out.push(Ln::new());
+            if let Some(m) = &a.mana {
+                add_key(
+                    &mut out,
+                    st,
+                    "of",
+                    &format!("{} archive", crate::pretty::human_bytes(m.info.archive_len)),
+                );
+            }
+        }
+        What::CodexVault | What::CodexLog | What::Constellation => {
+            if let Some(n) = a.codex.as_ref().and_then(|c| c.name.as_deref()) {
+                out.push(Ln::new());
+                add_key(&mut out, st, "name", &crate::shown::name(n));
+            }
+        }
+        What::Tome | What::Atlas => {
+            out.push(Ln::new());
+        }
     }
 
     // Structure.
@@ -1882,7 +1777,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
     match a.what {
         What::Archive => {
             if let Some(l) = l {
-                let cap = repair_caption(l, "rebuild it");
+                let cap = repair_caption(l, "");
                 pieces_block(
                     &mut out, st, y, l, "pieces", &cap, a.live, tone, None, w, &mut used,
                 );
@@ -1905,14 +1800,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
                 TREE_PER,
             );
             if let Some(l) = l {
-                let what = if a.large.is_some() {
-                    "rebuild each part"
-                } else if a.tome_version == Some(1) {
-                    "rebuild each file (old layout: one archive per file)"
-                } else {
-                    "rebuild the whole folder"
-                };
-                let cap = repair_caption(l, what);
+                let cap = repair_caption(l, "");
                 pieces_block(
                     &mut out, st, y, l, "pieces", &cap, a.live, tone, None, w, &mut used,
                 );
@@ -1921,7 +1809,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
         What::LargeFile => {
             if let Some(f) = &a.large {
                 let mut ln = Ln::new();
-                ln.add(st, KEY, &format!("  {:<kw$}", "parts", kw = LEFT - 2));
+                ln.add(st, DIM, &format!("{:<kw$} ", "parts", kw = TYPE_W));
                 let room = w.saturating_sub(LEFT);
                 let boxes: Vec<String> = (1..=f.parts).map(|i| format!("[{i}]")).collect();
                 let all = boxes.join(" ");
@@ -1941,11 +1829,11 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
                     }
                     format!("{s}{tail}")
                 };
-                ln.add(st, "1", &text);
+                ln.add(st, "", &text);
                 out.push(ln);
             }
             if let Some(l) = l {
-                let cap = repair_caption(l, "rebuild a part");
+                let cap = repair_caption(l, "");
                 pieces_block(
                     &mut out, st, y, l, "pieces", &cap, None, tone, None, w, &mut used,
                 );
@@ -1953,14 +1841,8 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
         }
         What::Piece => {
             if let (Some(p), Some(l)) = (&a.piece, l) {
-                let file_name = file
-                    .and_then(|f| std::path::Path::new(f).file_name()?.to_str())
-                    .map(crate::shown::name);
-                let what = match &file_name {
-                    Some(f) => format!("this piece ({}, file {f})", ordinal(p.number)),
-                    None => format!("this piece ({})", ordinal(p.number)),
-                };
-                let cap = repair_caption(l, "rebuild the archive");
+                let cap = repair_caption(l, "");
+                let what = format!("this piece ({})", ordinal(p.number));
                 pieces_block(
                     &mut out,
                     st,
@@ -1980,7 +1862,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
             if let Some(m) = &a.mana {
                 let k = m.info.source_symbols.max(1);
                 let mut ln = Ln::new();
-                ln.add(st, KEY, &format!("  {:<kw$}", "need", kw = LEFT - 2));
+                ln.add(st, DIM, &format!("{:<kw$} ", "need", kw = TYPE_W));
                 let room = w.saturating_sub(LEFT + 2);
                 if (k as usize) * 2 <= room + 1 {
                     ln.add(st, "1", y.pkt_this);
@@ -1991,28 +1873,13 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
                     ln.add(st, "1", y.pkt_this);
                     ln.add(st, DIM, &format!(" + {}×{}", y.pkt, k - 1));
                 }
-                let text = format!(
-                    "about {} (any ones; a few extra make it near-certain)",
-                    count(k, "packet", "packets")
-                );
-                caption(&mut out, ln, st, &text, w);
+                out.push(ln);
+                let mut fact = Ln::new();
+                fact.pad_to(LEFT);
+                fact.add(st, DIM, &count(k, "packet", "packets"));
+                out.push(fact);
                 if let Some(n) = a.mana_beside {
-                    let enough = if n >= k {
-                        "at least the number needed"
-                    } else {
-                        "fewer than needed"
-                    };
-                    let text = format!(
-                        "{} in this folder, this one included ({enough}; `sigil gather` checks which belong)",
-                        count(n, ".mana file", ".mana files")
-                    );
-                    for (i, part) in wrap(&text, w.saturating_sub(LEFT)).iter().enumerate() {
-                        let mut l2 = Ln::new();
-                        let key = if i == 0 { "have" } else { "" };
-                        l2.add(st, KEY, &format!("  {key:<kw$}", kw = LEFT - 2));
-                        l2.add(st, "", part);
-                        out.push(l2);
-                    }
+                    add_key(&mut out, st, "have", &count(n, ".mana file", ".mana files"));
                 }
                 used.push("pkt");
             }
@@ -2026,7 +1893,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
             };
             let n = x.count.unwrap_or(0);
             let mut ln = Ln::new();
-            ln.add(st, KEY, &format!("  {:<kw$}", key, kw = LEFT - 2));
+            ln.add(st, DIM, &format!("{:<kw$} ", key, kw = TYPE_W));
             if n == 0 {
                 ln.add(st, DIM, "none yet");
                 out.push(ln);
@@ -2050,67 +1917,44 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
                     }
                     ln.add(st, if i == last { "1" } else { "" }, node);
                 }
-                let note = if a.what == What::CodexVault {
-                    "(latest)"
-                } else {
-                    "(newest; names and sizes: sigil log ls)"
-                };
-                caption(&mut out, ln, st, note, w);
+                out.push(ln);
             }
         }
         What::Constellation | What::Atlas => {
             match &a.sky {
                 Some(sky) => {
                     if a.what == What::Atlas && !sky.title.is_empty() {
-                        let mut ln = Ln::new();
-                        ln.add(st, KEY, &format!("  {:<kw$}", "bag of", kw = LEFT - 2));
-                        ln.add(
-                            st,
-                            "",
-                            &format!("constellation \"{}\"", crate::shown::name(&sky.title)),
-                        );
-                        caption(
+                        add_key(
                             &mut out,
-                            ln,
                             st,
-                            "(all its stars packed in this one file)",
-                            w,
+                            "bag of",
+                            &format!("\"{}\"", crate::shown::name(&sky.title)),
                         );
                     }
                     let root = archive_path(file);
-                    let base = path_file_name(&root);
                     let extra = if sky.unique < sky.total {
                         format!(
-                            " {} {}  ({} distinct contents: stars with the same content are stored once)",
+                            " {} {} {} {} unique",
                             y.dot,
                             count(sky.total, "star", "stars"),
+                            y.dot,
                             sky.unique
                         )
                     } else {
                         format!(" {} {}", y.dot, count(sky.total, "star", "stars"))
                     };
-                    tree_line(&mut out, st, y, w, "", "", &root, &extra, None, "");
-                    if sky.peeks.iter().any(|p| p.is_some()) {
-                        let mut note = Ln::new();
-                        note.pad_to(LEFT);
-                        note.add(
-                            st,
-                            DIM,
-                            "(a Tome restores as a folder named after the file)",
-                        );
-                        out.push(note);
-                    }
+                    tree_line(&mut out, st, y, w, "", "star", &root, &extra, None, "");
                     const SHOW: usize = 6;
                     let shown = sky.stars.iter().take(SHOW).collect::<Vec<_>>();
                     for (i, (kind, name, size)) in shown.iter().enumerate() {
                         let last = i + 1 == shown.len() && sky.stars.len() <= SHOW;
                         let branch = if last { y.last } else { y.tee };
                         let peek = sky.peeks.get(i).and_then(|p| p.as_ref());
-                        let mut trail = vec![base.clone()];
-                        trail.push(crate::shown::name(name));
+                        let star_name = crate::shown::name(name);
                         if let Some(p) = peek {
                             let bar = y.v_pad();
                             let child = if last { "   ".to_string() } else { bar };
+                            let trail = vec![star_name];
                             draw_tome_star(&mut out, st, y, w, branch, &trail, p, &child);
                             continue;
                         }
@@ -2118,23 +1962,23 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
                         let bytes = size
                             .strip_suffix(" bytes")
                             .and_then(|b| b.parse::<u64>().ok());
-                        let wh = match kind.as_str() {
-                            "star" => "its own archive, found",
-                            "packed" => "packed inside the card",
-                            "atlas" => "inside this bag",
-                            _ => "MISSING: its archive was not found",
+                        let typ = match kind.as_str() {
+                            "star" | "packed" | "atlas" => "file",
+                            "MISSING" => "file",
+                            _ => "file",
                         };
+                        let note = if missing { "(missing)" } else { "" };
                         tree_line(
                             &mut out,
                             st,
                             y,
                             w,
                             branch,
-                            "star",
-                            &crumb(y, &trail),
+                            typ,
+                            &star_name,
                             "",
                             if missing { None } else { bytes },
-                            wh,
+                            note,
                         );
                         if missing {
                             used.push("bad");
@@ -2147,24 +1991,17 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
                         ln.add(
                             st,
                             DIM,
-                            &format!(" {} and {} more", y.ell, sky.stars.len() - SHOW),
+                            &format!(" {} {} more", y.ell, sky.stars.len() - SHOW),
                         );
                         out.push(ln);
                     }
                 }
                 None => {
                     let mut ln = Ln::new();
-                    ln.add(st, KEY, &format!("  {:<kw$}", "stars", kw = LEFT - 2));
+                    ln.add(st, DIM, &format!("{:<kw$} ", "stars", kw = TYPE_W));
                     match a.members {
-                        Some(n) => ln.add(
-                            st,
-                            "",
-                            &format!(
-                                "{} (the list could not be read here)",
-                                count(n, "star", "stars")
-                            ),
-                        ),
-                        None => ln.add(st, DIM, "the list could not be read without the key"),
+                        Some(n) => ln.add(st, "", &count(n, "star", "stars")),
+                        None => ln.add(st, DIM, "(hidden)"),
                     };
                     out.push(ln);
                 }
@@ -2175,11 +2012,8 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
                     st,
                     y,
                     l,
-                    "card",
-                    &repair_caption(
-                        l,
-                        "rebuild the card (the list; each star has its own pieces)",
-                    ),
+                    "pieces",
+                    &repair_caption(l, ""),
                     a.live,
                     tone,
                     None,
@@ -2190,22 +2024,11 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
         }
     }
 
-    // What to do, when there is something to do (or a part to explain).
+    // A status line only when this file is not healthy (the badge already says ok).
     if let Some(s) = full.integrity.iter().find(|r| r.key == "Status") {
-        let part = matches!(a.what, What::Piece | What::Mana);
-        if tone != Tone::Good || part {
+        if tone != Tone::Good {
             out.push(Ln::new());
-            let text = match (a.what, tone) {
-                (What::Piece, Tone::Good) => {
-                    "this piece is fine; `sigil gather` rebuilds the archive from enough pieces"
-                        .to_string()
-                }
-                (What::Mana, Tone::Good) => {
-                    "this packet is fine; `sigil gather` rebuilds the archive from enough packets"
-                        .to_string()
-                }
-                _ => fold(&s.value, st.unicode),
-            };
+            let text = fold(&s.value, st.unicode);
             let prefix = if tone == Tone::Neutral {
                 String::new()
             } else {
@@ -2223,39 +2046,9 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
             }
         }
     }
+    let _ = used;
 
-    // Legend: only the symbols drawn above, in plain words.
-    let mut legend: Vec<String> = Vec::new();
-    let has = |k: &str| used.contains(&k);
-    if has("data") {
-        legend.push(format!("{} data piece", y.data));
-    }
-    if has("spare") {
-        legend.push(format!("{} spare piece", y.spare));
-    }
-    if has("bad") {
-        legend.push(format!("{} damaged or missing", y.bad));
-    }
-    if has("label") {
-        legend.push(format!("{} label copy", y.label));
-    }
-    if has("ember") {
-        legend.push(format!("{} label inside a piece", y.ember));
-    }
-    if has("pkt") {
-        legend.push(format!(
-            "{} this packet  {} other packets",
-            y.pkt_this, y.pkt
-        ));
-    }
     out.push(Ln::new());
-    if !legend.is_empty() {
-        for part in wrap(&legend.join("   "), w) {
-            let mut ln = Ln::new();
-            ln.add(st, DIM, &part);
-            out.push(ln);
-        }
-    }
     let hint = match file {
         Some(f) => format!("More: sigil scry --details {}", crate::shown::name(f)),
         None => "More: sigil scry --details <file>".to_string(),
@@ -2271,13 +2064,59 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
         .join("\n")
 }
 
-/// "any 12 of 16 rebuild it", or why there is no spare.
-fn repair_caption(l: &Label, what: &str) -> String {
+fn repair_caption(l: &Label, _what: &str) -> String {
     if l.need >= l.total {
-        format!("all {} pieces are needed (no spare)", l.total)
+        format!("{} of {}", l.need, l.total)
     } else {
-        format!("any {} of {} {what}", l.need, l.total)
+        format!("any {} of {}", l.need, l.total)
     }
+}
+
+/// Title-case the kind word for the default view (`TOME` → `Tome`).
+fn kind_title(title: &str) -> String {
+    let t = title.split(" · ").last().unwrap_or(title).trim();
+    match t {
+        "MANA PACKET" => "Mana".into(),
+        "SEGMENT LOG" => "Segment log".into(),
+        "SIGIL ARCHIVE" => "Archive".into(),
+        other => {
+            let mut cs = other.chars();
+            match cs.next() {
+                Some(c) => format!("{}{}", c.to_uppercase(), cs.as_str().to_lowercase()),
+                None => other.to_string(),
+            }
+        }
+    }
+}
+
+fn badge_word(b: &str) -> String {
+    match b {
+        "HEALTHY" => "healthy".into(),
+        "PACKET OK" | "PIECE OK" => "ok".into(),
+        "NEEDS REPAIR" => "needs repair".into(),
+        "NOT RECOVERABLE" => "not recoverable".into(),
+        "DAMAGED" => "damaged".into(),
+        "NOT CHECKED" => "not checked".into(),
+        other => other.to_lowercase(),
+    }
+}
+
+fn lock_fact(l: &Label) -> String {
+    match l.lock {
+        Lock::None => "none".into(),
+        Lock::Passphrase => "Ward".into(),
+        Lock::Recipients(n) => format!("identity key ({})", keys(n)),
+        Lock::PassOrRecipients(n) => format!("Ward or identity key ({})", keys(n)),
+        Lock::Locked => "locked".into(),
+        Lock::Unknown => "unknown".into(),
+    }
+}
+
+fn add_key(out: &mut Vec<Ln>, st: &CardStyle, key: &str, val: &str) {
+    let mut ln = Ln::new();
+    ln.add(st, DIM, &format!("{key:<kw$} ", kw = TYPE_W));
+    ln.add(st, "", val);
+    out.push(ln);
 }
 
 #[cfg(test)]
@@ -2455,7 +2294,10 @@ mod tests {
             let row = line_of(&s, "pieces");
             assert_eq!(row.matches('■').count() as u32, need, "{s}");
             assert_eq!(row.matches('□').count() as u32, total - need, "{s}");
-            let dots = s.lines().find(|l| l.contains("Ember:")).unwrap_or("");
+            let dots = s
+                .lines()
+                .find(|l| l.contains('•') && !l.contains('■') && !l.contains('◈'))
+                .unwrap_or("");
             assert_eq!(dots.matches('•').count() as u32, total, "{s}");
             assert!(!s.contains("Signed") && !s.contains("IDENTITY"), "{s}");
         }
@@ -2541,7 +2383,6 @@ mod tests {
                 && s.contains("file")
                 && s.contains("a.jpg")
                 && s.contains("c.jpg")
-                && s.contains("restores as a folder named album")
                 && !s.contains("contents")
                 && !s.contains("the packed folder's name is not stored")
                 && !s.contains("album/"),
@@ -2554,11 +2395,12 @@ mod tests {
         let s = minimal(&h, &plain(80, true), Some("secret.sg1"));
         assert!(
             s.contains("secret.sg1")
-                && s.contains("7 files (files hidden inside the lock)")
+                && s.contains("7 files")
+                && s.contains("(hidden)")
+                && s.contains("Ward")
                 && !s.contains("├─"),
             "{s}"
         );
-        assert!(s.contains("┌─ Ward lock"), "{s}");
 
         let mut lf = about(What::LargeFile, Some(label(12, 16, Lock::None)));
         lf.large = Some(crate::identify::LargeFacts {
@@ -2571,7 +2413,8 @@ mod tests {
             s.contains("[1] [2] [3] [4] [5]") && !s.contains("[6]"),
             "{s}"
         );
-        assert!(s.contains("any 12 of 16 rebuild a part"), "{s}");
+        assert!(s.contains("any 12 of 16"), "{s}");
+        assert!(!s.contains("rebuild"), "{s}");
 
         let mut v = about(What::CodexVault, None);
         v.codex = Some(crate::identify::CodexFacts {
@@ -2580,7 +2423,8 @@ mod tests {
         });
         v.tone = Tone::Neutral;
         let s = minimal(&v, &plain(80, true), None);
-        assert!(s.contains("v1 ── v2 ── v3  (latest)"), "{s}");
+        assert!(s.contains("v1 ── v2 ── v3"), "{s}");
+        assert!(!s.contains("(latest)"), "{s}");
         v.codex = Some(crate::identify::CodexFacts {
             count: Some(40),
             ..Default::default()
@@ -2613,7 +2457,7 @@ mod tests {
             "{s}"
         );
         // The lock line is never colored.
-        let lock = s.lines().find(|l| l.contains("Lock")).unwrap_or("");
+        let lock = s.lines().find(|l| l.contains("lock")).unwrap_or("");
         assert!(
             !lock.contains("\x1b[32m") && !lock.contains("\x1b[38;5;214m"),
             "{lock:?}"
@@ -2633,39 +2477,39 @@ mod tests {
         ];
         t.tome_empty = vec!["scratch".into()];
         let s = minimal(&t, &plain(80, true), Some("holiday.sg1"));
-        assert!(s.starts_with("TOME"), "{s}");
+        assert!(s.starts_with("Tome"), "{s}");
         assert!(!s.contains("folder archive"), "{s}");
         assert!(
             s.contains("Tome") && s.contains("holiday.sg1") && s.contains("4 files"),
             "{s}"
         );
-        assert!(s.contains("restores as a folder named holiday"), "{s}");
         assert!(
-            !s.contains("contents") && !s.contains("the packed folder's name is not stored"),
+            !s.contains("contents")
+                && !s.contains("the packed folder's name is not stored")
+                && !s.contains("restores as"),
             "{s}"
         );
         assert!(
-            s.contains("holiday.sg1 › one") && s.contains("2 files"),
+            s.contains("folder")
+                && s.contains("one")
+                && s.contains("2 files")
+                && s.contains("two")
+                && s.contains("three")
+                && s.contains("nested")
+                && !s.contains("holiday.sg1 › one")
+                && !s.contains("holiday.sg1 › three"),
             "{s}"
         );
         assert!(
-            s.contains("holiday.sg1 › two")
-                && s.contains("holiday.sg1 › three")
-                && s.contains("holiday.sg1 › three › nested"),
-            "{s}"
-        );
-        assert!(
-            s.contains("(empty)") && s.contains("holiday.sg1 › scratch"),
+            s.contains("(empty)") && s.contains("scratch") && s.contains("folder"),
             "{s}"
         );
         assert!(s.contains("a.jpg") && s.contains("d.jpg"), "{s}");
         assert!(!s.contains("holiday/") && !s.contains("one/"), "{s}");
         let ascii = minimal(&t, &plain(80, false), Some("holiday.sg1"));
         assert!(ascii.is_ascii(), "{ascii}");
-        assert!(
-            ascii.contains("holiday.sg1 > one") && ascii.contains("holiday.sg1 > three > nested"),
-            "{ascii}"
-        );
+        assert!(ascii.contains("one") && ascii.contains("nested"), "{ascii}");
+        assert!(!ascii.contains("holiday.sg1 > one"), "{ascii}");
 
         // Hostile wide and deep list: caps at TREE_PER per level and TREE_DEPTH.
         let mut h = about(What::Tome, Some(label(12, 16, Lock::None)));
@@ -2685,7 +2529,7 @@ mod tests {
         h.tome_files = files;
         let s = minimal(&h, &plain(80, true), Some("wide.sg1"));
         assert!(
-            s.contains("wide.sg1") && s.contains("wide.sg1 › wide") && s.contains("d0"),
+            s.contains("wide.sg1") && s.contains("wide") && s.contains("d0"),
             "{s}"
         );
         assert!(!s.contains("d8"), "{s}");
@@ -2716,17 +2560,20 @@ mod tests {
             unique: 1,
         });
         let s = minimal(&sky, &plain(80, true), Some("trips.sigil"));
-        assert!(s.starts_with("CONSTELLATION"), "{s}");
+        assert!(s.starts_with("Constellation"), "{s}");
         assert!(
-            s.contains("trips.sigil") && s.contains("trips.sigil › summer.sg1"),
+            s.contains("trips.sigil") && s.contains("summer.sg1") && !s.contains("trips.sigil ›"),
             "{s}"
         );
         assert!(s.contains("Tome") && s.contains("beach.jpg"), "{s}");
-        assert!(s.contains("trips.sigil › summer.sg1 › more"), "{s}");
+        assert!(s.contains("more") && s.contains("folder"), "{s}");
         assert!(!s.contains("summer/") && !s.contains("Tome ·"), "{s}");
         let ascii = minimal(&sky, &plain(80, false), Some("trips.sigil"));
         assert!(ascii.is_ascii(), "{ascii}");
-        assert!(ascii.contains("trips.sigil > summer.sg1"), "{ascii}");
+        assert!(
+            ascii.contains("summer.sg1") && ascii.contains("trips.sigil"),
+            "{ascii}"
+        );
         // PEEK_PER is 3, so not every file under more/ is listed.
         let under = ["x.jpg", "y.jpg", "z.jpg"]
             .iter()
