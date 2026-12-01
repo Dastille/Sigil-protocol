@@ -12,7 +12,7 @@ use std::path::Path;
 pub const PIECE_MAGIC: [u8; 4] = *b"SGPC";
 const MAX_INDEX: usize = 254;
 
-fn write_piece(dir: &Path, index: u8, n: u8, k: u8, map: &[u8], body: &[u8]) -> Result<()> {
+fn piece_bytes(index: u8, n: u8, k: u8, map: &[u8], body: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&PIECE_MAGIC);
     out.push(1);
@@ -23,9 +23,88 @@ fn write_piece(dir: &Path, index: u8, n: u8, k: u8, map: &[u8], body: &[u8]) -> 
     out.extend_from_slice(map);
     out.extend_from_slice(&(body.len() as u32).to_le_bytes());
     out.extend_from_slice(body);
-    fs::write(dir.join(format!("piece-{index:03}.sgp")), out)
-        .map_err(|e| crate::Error::Msg(e.to_string()))?;
+    out
+}
+
+fn piece_path(dir: &Path, index: usize) -> std::path::PathBuf {
+    dir.join(format!("piece-{index:03}.sgp"))
+}
+
+fn write_piece(dir: &Path, index: u8, n: u8, k: u8, map: &[u8], body: &[u8]) -> Result<()> {
+    fs::write(
+        piece_path(dir, index as usize),
+        piece_bytes(index, n, k, map, body),
+    )
+    .map_err(|e| crate::Error::Msg(e.to_string()))?;
     Ok(())
+}
+
+/// Largest existing file read back to compare with what would be written (a piece is
+/// one shard stride plus the map, far below this).
+const SAME_BYTES_MAX: u64 = 256 * 1024 * 1024;
+
+/// Whether `path` already holds exactly `want` (so writing it again changes nothing).
+/// False when it is missing, a different size, unreadable or over [`SAME_BYTES_MAX`].
+fn holds_exactly(path: &Path, want: &[u8]) -> bool {
+    match fs::metadata(path) {
+        Ok(m) if m.is_file() && m.len() == want.len() as u64 && m.len() <= SAME_BYTES_MAX => {
+            fs::read(path).is_ok_and(|b| b == want)
+        }
+        _ => false,
+    }
+}
+
+/// The manifest lines that name the Sigil (everything but the `pieces=` count, which
+/// changes as rain is added).
+fn manifest_identity(text: &str) -> Vec<&str> {
+    text.lines().filter(|l| !l.starts_with("pieces=")).collect()
+}
+
+/// Before anything is written: refuse when a piece file or `manifest.txt` this run
+/// would write is already in `dir` with other contents (another Sigil's pieces, or
+/// a damaged copy), unless `force`. Pieces that already hold exactly the same bytes,
+/// and a manifest of the same Sigil, are fine: writing them again changes nothing.
+fn refuse_taken(
+    dir: &Path,
+    pieces: &[(usize, Vec<u8>)],
+    manifest: &str,
+    force: bool,
+) -> Result<()> {
+    if force {
+        return Ok(());
+    }
+    let mut taken: Vec<String> = Vec::new();
+    for (i, bytes) in pieces {
+        let p = piece_path(dir, *i);
+        if fs::symlink_metadata(&p).is_ok() && !holds_exactly(&p, bytes) {
+            taken.push(format!("piece-{i:03}.sgp"));
+        }
+    }
+    let man = dir.join("manifest.txt");
+    if fs::symlink_metadata(&man).is_ok() {
+        let same = fs::metadata(&man).is_ok_and(|m| m.is_file() && m.len() <= 64 * 1024)
+            && fs::read_to_string(&man)
+                .is_ok_and(|t| manifest_identity(&t) == manifest_identity(manifest));
+        if !same {
+            taken.push("manifest.txt".into());
+        }
+    }
+    if taken.is_empty() {
+        return Ok(());
+    }
+    let shown: Vec<&str> = taken.iter().take(10).map(String::as_str).collect();
+    let more = if taken.len() > 10 {
+        format!(" and {} more", taken.len() - 10)
+    } else {
+        String::new()
+    };
+    Err(crate::Error::Msg(format!(
+        "{}: {}{more} {} with other contents (another Sigil's pieces, or a damaged copy). \
+         Pick an empty folder with -o, or add --force to replace them",
+        crate::shown::name(&dir.to_string_lossy()),
+        shown.join(", "),
+        crate::out_guard::EXISTS,
+    )))
 }
 
 fn pack_stride(hdr: &[u8], h: &Header, shard: &[u8], index: u8, vow: Option<&[u8]>) -> Vec<u8> {
@@ -62,13 +141,34 @@ pub(crate) fn stride_intact(h: &Header, body: &[u8]) -> bool {
 }
 
 /// Write piece-000.sgp … into dir. Each piece carries a copy of the map so any k can Gather.
+/// A piece or manifest already there with other contents is refused (nothing written);
+/// see [`scatter_force`].
 pub fn scatter(file: &[u8], dir: &Path) -> Result<u8> {
-    deluge(file, 0, dir, false, None)
+    deluge_force(file, 0, dir, false, None, false)
+}
+
+/// [`scatter`], replacing pieces already there when `force`.
+pub fn scatter_force(file: &[u8], dir: &Path, force: bool) -> Result<u8> {
+    deluge_force(file, 0, dir, false, None, force)
 }
 
 /// Extra rain pieces. `from` is the first new index (default: n).
 /// Different people should pick different `from` so C gets mixed coupons.
+/// The numbered pieces (unless `only_rain`) and the manifest are refused when already
+/// there with other contents; extra pieces never replace a file. See [`deluge_force`].
 pub fn deluge(file: &[u8], extra: u8, dir: &Path, only_rain: bool, from: Option<u8>) -> Result<u8> {
+    deluge_force(file, extra, dir, only_rain, from, false)
+}
+
+/// [`deluge`], replacing the numbered pieces and manifest already there when `force`.
+pub fn deluge_force(
+    file: &[u8],
+    extra: u8,
+    dir: &Path,
+    only_rain: bool,
+    from: Option<u8>,
+    force: bool,
+) -> Result<u8> {
     if file.len() >= 4 && &file[0..4] == b"SGWK" {
         return Err(crate::Error::Msg(
             "this is a work pack of many Sigils. Deluge each star.sg1.".into(),
@@ -82,21 +182,40 @@ pub fn deluge(file: &[u8], extra: u8, dir: &Path, only_rain: bool, from: Option<
     }
     let stride = shard_stride(&h);
     let map = &file[..prefix.min(file.len())];
-    fs::create_dir_all(dir).map_err(|e| crate::Error::Msg(e.to_string()))?;
     let n = h.n as usize;
     let k = h.k as usize;
+    let base: Vec<(usize, Vec<u8>)> = if only_rain {
+        Vec::new()
+    } else {
+        (0..n)
+            .map(|i| {
+                let off = prefix + i * stride;
+                let body = if off + stride <= file.len() {
+                    file[off..off + stride].to_vec()
+                } else {
+                    vec![0u8; stride]
+                };
+                (i, piece_bytes(i as u8, h.n, h.k, map, &body))
+            })
+            .collect()
+    };
+    let man_id = format!(
+        "n={}\nk={}\nshard_len={}\nname={}\n",
+        h.n, h.k, h.shard_len, h.name
+    );
+    refuse_taken(dir, &base, &man_id, force)?;
+    fs::create_dir_all(dir).map_err(|e| crate::Error::Msg(e.to_string()))?;
     let mut wrote = 0u8;
-    if !only_rain {
-        for i in 0..n {
-            let off = prefix + i * stride;
-            let body = if off + stride <= file.len() {
-                file[off..off + stride].to_vec()
-            } else {
-                vec![0u8; stride]
-            };
-            write_piece(dir, i as u8, h.n, h.k, map, &body)?;
-            wrote += 1;
+    for (i, bytes) in &base {
+        let p = piece_path(dir, *i);
+        if !holds_exactly(&p, bytes) {
+            // With --force a link in the piece's place is replaced, never written through.
+            if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+                fs::remove_file(&p).map_err(|e| crate::Error::Msg(e.to_string()))?;
+            }
+            fs::write(&p, bytes).map_err(|e| crate::Error::Msg(e.to_string()))?;
         }
+        wrote += 1;
     }
     if extra > 0 && h.mode() != crate::Mode::Glyph {
         let live = header::gather_live_shards(file, &h, prefix);
@@ -132,11 +251,13 @@ pub fn deluge(file: &[u8], extra: u8, dir: &Path, only_rain: bool, from: Option<
             wrote += 1;
         }
     }
-    let man = format!(
-        "n={}\nk={}\nshard_len={}\nname={}\npieces={wrote}\n",
-        h.n, h.k, h.shard_len, h.name
-    );
-    fs::write(dir.join("manifest.txt"), man).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    let man = format!("{man_id}pieces={wrote}\n");
+    let man_path = dir.join("manifest.txt");
+    // A link in the manifest's place is replaced, never written through.
+    if fs::symlink_metadata(&man_path).is_ok_and(|m| m.file_type().is_symlink()) {
+        fs::remove_file(&man_path).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    }
+    fs::write(&man_path, man).map_err(|e| crate::Error::Msg(e.to_string()))?;
     Ok(wrote)
 }
 

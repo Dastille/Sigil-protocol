@@ -116,7 +116,8 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 
 pub use attest::{
-    attest, attest_unlocking, keygen as attest_keygen, talisman_pass, verify_attestation,
+    attest, attest_unlocking, attest_unlocking_force, keygen as attest_keygen, talisman_pass,
+    verify_attestation,
 };
 pub use boot::{
     copy_sigil_binary, find_boot_mark, inject_initrd, install_hooks, mend_boot, mend_scan,
@@ -180,9 +181,10 @@ pub use nest::{
 pub use open::{run_open, run_open_keys};
 pub use packhead::HeadSource;
 pub use pieces::{
-    deluge as deluge_pieces, gather as gather_pieces, gather_dirs as gather_piece_dirs, mend_bytes,
-    mend_bytes_ex, mend_copies, scatter as scatter_pieces, tally as tally_pieces, vessel_present,
-    write_vessel, CopiesMend, VESSEL,
+    deluge as deluge_pieces, deluge_force as deluge_pieces_force, gather as gather_pieces,
+    gather_dirs as gather_piece_dirs, mend_bytes, mend_bytes_ex, mend_copies,
+    scatter as scatter_pieces, scatter_force as scatter_pieces_force, tally as tally_pieces,
+    vessel_present, write_vessel, CopiesMend, VESSEL,
 };
 pub use privacy::{FingerprintKey, Pad, SealMeta, SealOpts};
 pub use salvage::{

@@ -46,6 +46,20 @@ pub fn attest_unlocking(
     key: &Path,
     pass: Option<&[u8]>,
 ) -> Result<std::path::PathBuf> {
+    attest_unlocking_force(mark, key, pass, true)
+}
+
+/// [`attest_unlocking`] that never replaces another signature unless `force`: an existing
+/// `mark.sig` with other bytes (another key, or other contents) is refused and nothing is
+/// written. Ed25519 signatures are deterministic, so signing the same file again with the
+/// same key gives the same bytes and is allowed. The new `.sig` is written to a private
+/// work path and moved into place in one step ([`crate::out_guard::Outputs`]).
+pub fn attest_unlocking_force(
+    mark: &Path,
+    key: &Path,
+    pass: Option<&[u8]>,
+    force: bool,
+) -> Result<std::path::PathBuf> {
     let seed = zeroize::Zeroizing::new(load_seed(key, pass)?);
     let sk = SigningKey::from_bytes(&seed);
     // Hashed a window at a time: an archive can be far larger than memory.
@@ -60,7 +74,22 @@ pub fn attest_unlocking(
         p.push(".sig");
         std::path::PathBuf::from(p)
     };
-    std::fs::write(&dest, out).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    let same = std::fs::metadata(&dest).is_ok_and(|m| m.is_file() && m.len() == out.len() as u64)
+        && std::fs::read(&dest).is_ok_and(|b| b == out);
+    if same {
+        return Ok(dest);
+    }
+    let mut outs = crate::out_guard::Outputs::new(&[mark, key], force);
+    let work = outs.add(&dest).map_err(|e| match e {
+        crate::Error::Msg(m) if m.contains(crate::out_guard::EXISTS) => crate::Error::Msg(format!(
+            "{} {} (a signature by another key, or for other contents). Add --force to replace it",
+            crate::shown::name(&dest.to_string_lossy()),
+            crate::out_guard::EXISTS
+        )),
+        other => other,
+    })?;
+    std::fs::write(&work, out).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    outs.place()?;
     Ok(dest)
 }
 

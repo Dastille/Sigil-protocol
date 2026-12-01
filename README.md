@@ -819,7 +819,10 @@ unchanged. Details and limits: [docs/SHARED-VAULT.md](docs/SHARED-VAULT.md).
 `sigil --help` lists the rest (pieces/`deluge`/`gather`, `dispatch`, `boot` for
 live USBs, `vault`, `mount`, `frost`, `sign`, `import-pgp`, ...). They are not
 covered by the examples here; see [docs/START.md](docs/START.md) and
-[crate/sigil/README.md](crate/sigil/README.md).
+[crate/sigil/README.md](crate/sigil/README.md). Like `seal` and `unseal`, `sign`,
+`scatter`, `deluge` and `seal --pieces` never replace a file that is already there with
+other contents (another key's `.sig`, another Sigil's pieces or star files) unless you add
+`--force`; writing the same bytes again is fine.
 
 ## Play a sealed film or song (`sigil show`)
 

@@ -5,9 +5,9 @@ use sigil::{
     is_constellation_input, is_dir_pack, is_fountain_dir, keygen_ecc, keygen_legacy, mend_boot,
     mend_bytes_ex, mend_kit, mend_scan, overture_report, path_extract_keys, path_walk_keys,
     place_kit, prepare_boot, resolve_recipient, run_bakeoff, run_mount_keys, run_open_keys,
-    run_showing, scatter_pieces, seal_kn_mds_to_opts, sha256_path, talisman_pass, tally_pieces,
-    umount_path, unseal_ex, unseal_ex_mds_keys, unseal_path_keys, unseal_range_keys,
-    vault_commit_ex, vault_commit_from_export_ex, vault_format_recipients, vault_format_retention,
+    run_showing, seal_kn_mds_to_opts, sha256_path, talisman_pass, tally_pieces, umount_path,
+    unseal_ex, unseal_ex_mds_keys, unseal_path_keys, unseal_range_keys, vault_commit_ex,
+    vault_commit_from_export_ex, vault_format_recipients, vault_format_retention,
     vault_format_status, vault_format_versions, vault_get_recipients, vault_get_retention,
     vault_list_versions, vault_maybe_prune_after_commit, vault_prune_with, vault_restore_ex,
     vault_set_recipients, vault_set_retention, vault_status, vault_track_ex, vessel_present,
@@ -716,6 +716,10 @@ enum Cmd {
         input: PathBuf,
         #[arg(short, long)]
         output: PathBuf,
+        /// Replace piece files (and manifest.txt) already in OUTPUT with other contents
+        /// (without it: refused, nothing written, exit 1). Pieces of this same Sigil are fine
+        #[arg(short = 'f', long)]
+        force: bool,
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
@@ -726,6 +730,11 @@ enum Cmd {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr. Not with --watch
         #[arg(long, conflicts_with = "watch")]
         json: bool,
+        /// Replace numbered piece files (and manifest.txt) already in OUTPUT with other
+        /// contents (without it: refused, nothing written, exit 1). Extra pieces never
+        /// replace a file, and Channel mana never does either
+        #[arg(short = 'f', long)]
+        force: bool,
         input: PathBuf,
         #[arg(short, long)]
         output: PathBuf,
@@ -1017,6 +1026,11 @@ enum Cmd {
         input: PathBuf,
         #[arg(long)]
         key: PathBuf,
+        /// Replace an existing INPUT.sig made by another key or for other contents
+        /// (without it: refused, nothing written, exit 1). Signing again with the same key
+        /// is fine: the signature comes out the same
+        #[arg(short = 'f', long)]
+        force: bool,
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
@@ -4506,7 +4520,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         &recipients,
                         &seal_opts,
                     )?;
-                    let n = scatter_pieces(&sg1, &dir)?;
+                    let n = sigil::scatter_pieces_force(&sg1, &dir, force)?;
                     say!("scattered {n} pieces into {}", dir.display());
                 } else {
                     if pad != Pad::Off {
@@ -4515,6 +4529,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                                 .into(),
                         );
                     }
+                    // Star files, the manifest and the Overture list of an earlier layout
+                    // in this folder are never replaced without --force.
+                    sigil::out_guard::refuse_taken_names(
+                        &dir,
+                        &|n: &str| {
+                            n == "manifest.txt"
+                                || n == OVERTURE
+                                || (n.starts_with("star-") && n.ends_with(".sg1"))
+                        },
+                        force,
+                    )?;
                     let (orig, stars) = inscribe_stars_dir_to(
                         &input,
                         &dir,
@@ -4962,9 +4987,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 input.display()
             );
         }
-        Cmd::Scatter { input, output, .. } => {
+        Cmd::Scatter {
+            input,
+            output,
+            force,
+            ..
+        } => {
             let data = fs::read(input)?;
-            let n = scatter_pieces(&data, &output)?;
+            let n = sigil::scatter_pieces_force(&data, &output, force)?;
             json_extra(&format!(",\"pieces\":{n}"));
             say!("scattered {n} pieces into {}", output.display());
         }
@@ -4983,6 +5013,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             loss,
             answer,
             json: _,
+            force,
         } => {
             let data = fs::read(&input)?;
             if let Some(line) = answer {
@@ -5074,7 +5105,16 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             .flatten()
                             .filter_map(|e| e.file_name().into_string().ok())
                             .collect();
-                        deluge_pieces(&data, round, &output, only_rain, from)?;
+                        // Round 1 may replace with --force; later rounds rewrite this
+                        // run's own pieces, which hold the same bytes.
+                        sigil::deluge_pieces_force(
+                            &data,
+                            round,
+                            &output,
+                            only_rain,
+                            from,
+                            force && round == 1,
+                        )?;
                         let new_files: Vec<_> = fs::read_dir(&output)?
                             .flatten()
                             .map(|e| e.path())
@@ -5109,7 +5149,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         dispatch(&output, &None, &Some(d.clone()), false, false)?;
                     }
                 } else {
-                    let n = deluge_pieces(&data, extra, &output, only_rain, from)?;
+                    let n =
+                        sigil::deluge_pieces_force(&data, extra, &output, only_rain, from, force)?;
                     if only_rain {
                         say!("rained {n} new pieces → {}", output.display());
                     } else {
@@ -5973,8 +6014,15 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
                 pub_path.display()
             );
         }
-        Cmd::Sign { input, key, .. } => {
-            let dest = sigil::attest_unlocking(&input, &key, ID_PASS.get().map(|s| s.as_bytes()))?;
+        Cmd::Sign {
+            input, key, force, ..
+        } => {
+            let dest = sigil::attest_unlocking_force(
+                &input,
+                &key,
+                ID_PASS.get().map(|s| s.as_bytes()),
+                force,
+            )?;
             json_extra(&format!(",\"attestation\":{}", jq(&dest.to_string_lossy())));
             say!("attestation → {}", dest.display());
         }
