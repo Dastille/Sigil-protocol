@@ -24,7 +24,9 @@ also lock a file with a passphrase or a key.
 
 ## Three things to remember
 
-1. **Sigil never writes over your damaged file.** A repair makes a new copy next to it.
+1. **Sigil never writes over a file that is already there.** A repair makes a new copy
+   next to the damaged one. Wrapping or opening a file stops if the output name is taken,
+   unless you add `--force`; the file you are wrapping is never replaced.
 2. **A result is kept only if it checks out.** Sigil compares the rebuilt file against
    fingerprints stored when it was made. If they do not match, nothing is written.
 3. **Sigil is not a backup schedule.** It makes one copy much harder to lose, but you still

@@ -61,6 +61,7 @@ mod mend_soft_tests;
 pub mod names;
 mod nest;
 mod open;
+pub mod out_guard;
 mod packhead;
 pub mod passid;
 pub mod passkey;

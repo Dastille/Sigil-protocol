@@ -27,14 +27,22 @@ Workshop names still work: `seal` / `unseal` / `scry` mean the same as inscribe 
 ./sigil de-scribe -o file.bin out.sg1
 ```
 
-De-scribe is all-or-nothing: it writes to `file.bin.sigil-part` and renames it
-to `file.bin` only after the whole file checks out (length and SHA-256 of every
-chunk, plus the pack's chunk list for big files). If it can't restore the whole
-file it exits nonzero, removes the part file and leaves any existing `file.bin`
-alone. A big file whose front (the pack head) is damaged is refused with
+No command writes over a file that is already there. If `out.sg1` or `file.bin`
+exists, Sigil stops with exit 1, names the file and writes nothing; pick another name
+with `-o`, or add `--force` (`-f`) to replace it on purpose. The file you are wrapping
+or opening is never replaced, not even with `--force`. The same goes for `gather -o`,
+`keygen` (the key and its `.pub`) and `seal-folder-names`.
+
+De-scribe is all-or-nothing: it writes into a hidden work folder next to `file.bin`
+and moves the file into place only after the whole file checks out (length and SHA-256
+of every chunk, plus the pack's chunk list for big files). If it can't restore the whole
+file it exits nonzero, removes the work folder and leaves everything else as it was. A big file whose front (the pack head) is damaged is refused with
 "this file holds more than one seal" instead of quietly returning the first 4 MiB.
 Tomes and constellations work the same way for the whole folder: if any
 file in it can't be restored, none are written and existing files stay as they were.
+De-scribing a Tome into a folder that already holds some of its files lists those files
+and writes nothing, unless you add `--force` (files that are not in the Tome are left alone
+either way).
 
 Folder:
 
@@ -66,7 +74,7 @@ check whether it heals: if so, they report `damaged — run sigil mend` (exit 5)
 `NOT recoverable`; if the check cannot finish in time they say so (exit 6). Each failure
 prints a short `What you can try:` list of commands that work for that archive.
 
-Exit codes: 0 done, 1 error or key problem, 2 not recoverable / too damaged (nothing written),
+Exit codes: 0 done, 1 error or key problem (also: the output already exists, nothing written), 2 not recoverable / too damaged (nothing written),
 3 nothing checked, 4 repair skipped, 5 damaged but `sigil mend` repairs it, 6 damaged, repair
 not checked (run `sigil mend`), 130 stopped with Ctrl-C. Changes: [CHANGELOG.md](../CHANGELOG.md). Guides: [MEND-SCAN.md](MEND-SCAN.md),
 [SOFT-RS.md](SOFT-RS.md); walk-through: [wiki/Repairing-a-damaged-file.md](wiki/Repairing-a-damaged-file.md).

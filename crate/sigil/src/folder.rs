@@ -1375,7 +1375,9 @@ pub fn unseal_dir_only_keys_opts(
             crate::Error::Msg("not a Tome with a body (Warded or protected)".into())
         })?;
         let mut tome = packhead::FileSrc::open(input)?;
-        let mut staged = Staging::confined(dest);
+        let mut staged = Staging::confined(dest)
+            .replacing(ropts.replace)
+            .keeping(input);
         let mut note = None;
         let got = with_inner(
             &mut tome,
@@ -1412,7 +1414,9 @@ pub fn unseal_dir_only_keys_opts(
         src: packhead::FileSrc::open(input)?,
         pos: 9,
     };
-    let mut staged = Staging::confined(dest);
+    let mut staged = Staging::confined(dest)
+        .replacing(ropts.replace)
+        .keeping(input);
     let got = unseal_v1_members(
         &mut src,
         n,
@@ -1650,6 +1654,8 @@ pub fn unseal_dir_mend_keys_opts(
             identities,
             false,
             found.details().map(|d| (d, ropts)),
+            input,
+            ropts,
         )?;
         return Ok((
             got,
@@ -1659,7 +1665,7 @@ pub fn unseal_dir_mend_keys_opts(
     }
     let entries = parse_sgdr_entries(&raw)?;
     let (got, healed) = restore_entries(
-        entries, dest, pass, companions, only, wards, identities, true, None,
+        entries, dest, pass, companions, only, wards, identities, true, None, input, ropts,
     )?;
     let healed_pack = match healed {
         Some(stars) => Some(encode_sgdr(&stars)?),
@@ -1995,8 +2001,12 @@ fn restore_entries(
     identities: &[Identity],
     mend: bool,
     details: Option<(&crate::details::Details, crate::details::RestoreOpts)>,
+    input: &Path,
+    ropts: crate::details::RestoreOpts,
 ) -> Result<(u32, Option<Vec<Member>>)> {
-    let mut staged = Staging::confined(dest);
+    let mut staged = Staging::confined(dest)
+        .replacing(ropts.replace)
+        .keeping(input);
     staged.make_dir(dest)?;
     let mut healed_stars: Vec<(String, Vec<u8>)> = Vec::with_capacity(entries.len());
     let mut any_mended = false;
@@ -3126,10 +3136,27 @@ mod tests {
             assert_eq!(listing(&keep), vec!["a.txt".to_string()], "{what}");
             assert_eq!(fs::read(keep.join("a.txt")).unwrap(), b"previous");
         }
-        // The intact pack restores all three, replacing the old a.txt.
+        // The intact pack refuses to replace the old a.txt by default (nothing written),
+        // and restores all three, replacing it, when asked to (`--force`).
         fs::write(&pack, &raw).unwrap();
         let keep = root.join("keep");
-        assert_eq!(unseal_dir(&pack, &keep, None, &[]).unwrap(), 3);
+        let e = unseal_dir(&pack, &keep, None, &[]).unwrap_err().to_string();
+        assert!(
+            e.contains(crate::out_guard::EXISTS) && e.contains("a.txt"),
+            "{e}"
+        );
+        assert_eq!(listing(&keep), vec!["a.txt".to_string()]);
+        assert_eq!(fs::read(keep.join("a.txt")).unwrap(), b"previous");
+        let replace = crate::details::RestoreOpts {
+            replace: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            unseal_dir_only_keys_opts(&pack, &keep, None, &[], &[], &[], &[], replace)
+                .unwrap()
+                .0,
+            3
+        );
         assert_eq!(listing(&keep), vec!["a.txt", "m/big.bin", "z.txt"]);
         assert_eq!(fs::read(keep.join("a.txt")).unwrap(), b"alpha");
         assert_eq!(fs::read(keep.join("m/big.bin")).unwrap(), noise(200_000));
@@ -4127,7 +4154,10 @@ mod details_tests {
             &[],
             &[],
             &[],
-            RestoreOpts { exact_modes: exact },
+            RestoreOpts {
+                exact_modes: exact,
+                ..Default::default()
+            },
         )
     }
 

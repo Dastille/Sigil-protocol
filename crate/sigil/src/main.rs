@@ -405,7 +405,7 @@ use std::process::{Command, Stdio};
     name = "sigil",
     version = concat!(env!("CARGO_PKG_VERSION"), " (commit ", env!("SIGIL_GIT_COMMIT"), ")"),
     about = "Wrap a file so a damaged copy can still be restored, and so you can tell if it was swapped.",
-    long_about = "Inscribe makes a .sg1 Sigil Archive. Scry checks it without unpacking. De-scribe gets the original back.\nDefault redundancy style is Reflection (~1.3× size, ~25% repair). Seal is opt-in for worse damage.\nFriendly start page (recipes + guide links): docs/START.md in the repo.\nExit codes: 0 ok; 1 error, wrong or missing key; 2 not recoverable / too damaged (nothing written; includes a damaged Tome folder list) or usage error; 3 nothing could be checked; 4 repair skipped (too long, or you said no); 5 damaged, `sigil mend` repairs it (checked in memory; cannot open as-is); 6 damaged, repair not checked (time limit SIGIL_SCRY_PROBE_SECS, default 3 s): run `sigil mend`; 130 stopped with Ctrl-C.",
+    long_about = "Inscribe makes a .sg1 Sigil Archive. Scry checks it without unpacking. De-scribe gets the original back.\nDefault redundancy style is Reflection (~1.3× size, ~25% repair). Seal is opt-in for worse damage.\nFriendly start page (recipes + guide links): docs/START.md in the repo.\nNo command replaces an existing output unless you add --force; the input itself is never replaced.\nExit codes: 0 ok; 1 error, wrong or missing key, or the output already exists (nothing written); 2 not recoverable / too damaged (nothing written; includes a damaged Tome folder list) or usage error; 3 nothing could be checked; 4 repair skipped (too long, or you said no); 5 damaged, `sigil mend` repairs it (checked in memory; cannot open as-is); 6 damaged, repair not checked (time limit SIGIL_SCRY_PROBE_SECS, default 3 s): run `sigil mend`; 130 stopped with Ctrl-C.",
     after_long_help = "See docs/START.md in the repo for a plain-English map of everyday commands."
 )]
 struct Cli {
@@ -437,6 +437,10 @@ enum Cmd {
         input: PathBuf,
         #[arg(short, long)]
         output: PathBuf,
+        /// Replace OUTPUT if it is already there. Without it Sigil refuses and writes
+        /// nothing (exit 1). The input itself is never replaced, not even with --force.
+        #[arg(short = 'f', long)]
+        force: bool,
         /// With `-` input: the name stored inside the Sigil (default `stdin`)
         #[arg(long = "stdin-name", value_name = "NAME")]
         stdin_name: Option<String>,
@@ -541,6 +545,11 @@ enum Cmd {
         /// Where to write; `-` streams one file's bytes to stdout
         #[arg(short, long)]
         output: PathBuf,
+        /// Replace OUTPUT (or, for a Tome, files already in the OUTPUT folder) if already
+        /// there. Without it Sigil lists them, refuses and writes nothing (exit 1). The
+        /// archive being opened is never replaced, not even with --force.
+        #[arg(short = 'f', long)]
+        force: bool,
         /// Machine-readable result on stdout (one JSON line); not with `-o -`
         #[arg(long)]
         json: bool,
@@ -666,6 +675,9 @@ enum Cmd {
         input: PathBuf,
         #[arg(short, long)]
         output: PathBuf,
+        /// Replace OUTPUT if it is already there (without it: refused, nothing written, exit 1)
+        #[arg(short = 'f', long)]
+        force: bool,
         /// Passphrase: only `-` (hidden prompt); scripts use --pass-file
         #[arg(value_parser = PassParser(true), long)]
         pass: Option<String>,
@@ -751,6 +763,9 @@ enum Cmd {
         input: PathBuf,
         #[arg(short, long, required_unless_present = "report")]
         output: Option<PathBuf>,
+        /// Replace OUTPUT if it is already there (without it: refused, nothing written, exit 1)
+        #[arg(short = 'f', long)]
+        force: bool,
         /// Channel folder: print a one-line "have / need" receiver report (fits one
         /// uplink packet) instead of rebuilding. Send it back; the sender runs
         /// `sigil deluge --channel --answer "<line>"` to send exactly what is missing.
@@ -923,6 +938,10 @@ enum Cmd {
         json: bool,
         #[arg(short, long)]
         output: PathBuf,
+        /// Replace OUTPUT and its public half if already there. Without it Sigil refuses and
+        /// writes nothing (exit 1), so an existing key is never lost by accident.
+        #[arg(short = 'f', long)]
+        force: bool,
         /// Also write public half here (default: <output>.pub)
         #[arg(long = "pub-out")]
         pub_out: Option<PathBuf>,
@@ -3768,7 +3787,8 @@ fn open_failure(input: &Path, e: Box<dyn std::error::Error>) -> Box<dyn std::err
     let not_damage = msg.contains(sigil::repair_ctl::STOPPED)
         || msg.contains("repair skipped:")
         || msg.contains("(os error")
-        || msg.contains("already exists");
+        || msg.contains("already exists")
+        || sigil::out_guard::is_refusal(&msg);
     if not_damage {
         return e;
     }
@@ -3879,6 +3899,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             input,
             output,
             stdin_name,
+            force,
             json: _,
             mode,
             pass,
@@ -3908,6 +3929,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         } => {
             // wards first: a refused literal ward password must stop before stdin is staged
             let wards = parse_wards(&ward, &ward_file, true)?;
+            // Refuse an existing output (or the input itself) before reading stdin or asking
+            // for a passphrase; the Sigil is written to a private work path, then placed.
+            let mut outs = sigil::out_guard::Outputs::new(&[&input], force);
+            let work_out = match pieces {
+                Some(_) => output.clone(),
+                None => outs.add_outside(&output, input.is_dir().then_some(input.as_path()))?,
+            };
             let stage = StdinStage::from_input(&input, &output, stdin_name.as_deref())?;
             let input = stage.as_ref().map(|s| s.file.clone()).unwrap_or(input);
             let pass = pass.or(pass_file);
@@ -3959,7 +3987,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 let name = input.file_name().and_then(|s| s.to_str()).unwrap_or("file");
                 let orig = sigil::seal_file_classic(
                     &input,
-                    &output,
+                    &work_out,
                     mode.into(),
                     pass.as_deref(),
                     name,
@@ -3971,6 +3999,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     &recipients,
                     &seal_opts,
                 )?;
+                outs.place()?;
                 say!(
                     "inscribed {} bytes → {} (mds {}{})",
                     orig,
@@ -4015,7 +4044,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 let (n, orig) = if old_layout {
                     sigil::inscribe_dir_old_layout(
                         &input,
-                        &output,
+                        &work_out,
                         mode.into(),
                         pass.as_deref(),
                         cov,
@@ -4029,7 +4058,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     sigil::inscribe_dir_protected(
                         &input,
-                        &output,
+                        &work_out,
                         mode.into(),
                         pass.as_deref(),
                         cov,
@@ -4041,6 +4070,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         tree_opts,
                     )?
                 };
+                outs.place()?;
                 say!(
                     "folder {n} files, {orig} bytes → {}{}{}",
                     output.display(),
@@ -4127,7 +4157,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 let name = input.file_name().and_then(|s| s.to_str()).unwrap_or("file");
                 let orig = sigil::seal_file_classic(
                     &input,
-                    &output,
+                    &work_out,
                     mode.into(),
                     pass.as_deref(),
                     name,
@@ -4139,6 +4169,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     &recipients,
                     &seal_opts,
                 )?;
+                outs.place()?;
                 say!(
                     "inscribed {} bytes → {} (encrypt-to {} recipient{})",
                     orig,
@@ -4156,7 +4187,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 let (orig, stars, work) = inscribe_path_to(
                     &input,
-                    &output,
+                    &work_out,
                     mode.into(),
                     pass.as_deref(),
                     cov,
@@ -4168,6 +4199,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     cdc.map(Into::into),
                     &recipients,
                 )?;
+                outs.place()?;
                 if work {
                     say!(
                         "work pack {stars} stars, {orig} bytes → {}{}",
@@ -4199,6 +4231,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Cmd::Unseal {
             input,
             output,
+            force,
             json,
             pass,
             pass_file,
@@ -4251,7 +4284,18 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     return Err("-o - streams one file only (not a Tome, constellation, --only, --repair or --mds)".into());
                 }
             }
-            let attempt = |pass: Option<&str>| -> Result<(), Box<dyn std::error::Error>> {
+            // A single-file output is written to a private work path and placed after it
+            // opened in full; a Tome checks each file it would place (see Staging).
+            let dir_out = to_stdout || is_dir_pack(&input) || is_constellation_input(&input);
+            let mut outs = sigil::out_guard::Outputs::new(&[&input], force);
+            let target = if dir_out {
+                sigil::out_guard::refuse_input(&output, &[&input])?;
+                output.clone()
+            } else {
+                outs.add(&output)?
+            };
+            // Returns the line to print once the output is in place.
+            let attempt = |pass: Option<&str>| -> Result<String, Box<dyn std::error::Error>> {
                 if to_stdout {
                     let n = unseal_to_stdout(
                         &input,
@@ -4262,8 +4306,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         from_mb,
                         to_mb,
                     )?;
-                    say!("de-scribed {n} bytes → stdout");
-                    return Ok(());
+                    return Ok(format!("de-scribed {n} bytes → stdout"));
                 }
                 if repair {
                     if mds_be.name() != "vandermonde"
@@ -4285,12 +4328,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     if repaired {
                         eprintln!("warning: --repair corrected damage in memory (Merkle + true name checked); the Sigil on disk is still damaged — to keep a healthy copy, run: {}", sigil::mend_out::mend_command(&input));
                     }
-                    let mut tmp = output.as_os_str().to_os_string();
-                    tmp.push(".unseal-part");
-                    let tmp = PathBuf::from(tmp);
-                    fs::write(&tmp, &plain)?;
-                    fs::rename(&tmp, &output)?;
-                    say!(
+                    fs::write(&target, &plain)?;
+                    return Ok(format!(
                         "de-scribed {} bytes → {}{}",
                         plain.len(),
                         output.display(),
@@ -4299,8 +4338,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         } else {
                             ""
                         }
-                    );
-                    return Ok(());
+                    ));
                 }
                 if mds_be.name() != "vandermonde" {
                     if star.is_some()
@@ -4315,13 +4353,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     let plain =
                         unseal_ex_mds_keys(&data, pass, &companions, &*mds_be, &identities)?;
                     let n = plain.len();
-                    fs::write(&output, &plain)?;
-                    say!(
+                    fs::write(&target, &plain)?;
+                    return Ok(format!(
                         "de-scribed {n} bytes → {} (mds {})",
                         output.display(),
                         mds_be.name()
-                    );
-                    return Ok(());
+                    ));
                 }
                 if star.is_some() || from_mb.is_some() || to_mb.is_some() {
                     let (head, _) = sigil::index_pack(&input)?;
@@ -4340,17 +4377,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     };
                     let (n, stars) = unseal_range_keys(
                         &input,
-                        &output,
+                        &target,
                         pass,
                         &companions,
                         from,
                         to,
                         &identities,
                     )?;
-                    say!(
+                    Ok(format!(
                         "de-scribed {stars} slices ({n} bytes) → {}",
                         output.display()
-                    );
+                    ))
                 } else if is_dir_pack(&input) {
                     let (n, note) = sigil::unseal_dir_only_keys_opts(
                         &input,
@@ -4360,12 +4397,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         &only,
                         &wards,
                         &identities,
-                        sigil::details::RestoreOpts { exact_modes },
+                        sigil::details::RestoreOpts {
+                            exact_modes,
+                            replace: force,
+                        },
                     )?;
                     if let Some(note) = note {
                         eprintln!("note: {note}");
                     }
-                    say!("de-scribed {n} files → {}", output.display());
+                    Ok(format!("de-scribed {n} files → {}", output.display()))
                 } else if is_constellation_input(&input) {
                     let n = sigil::unseal_constellation_keys(
                         &input,
@@ -4375,15 +4415,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         &only,
                         &identities,
                     )?;
-                    say!("de-scribed {n} files → {}", output.display());
+                    Ok(format!("de-scribed {n} files → {}", output.display()))
                 } else {
                     if !only.is_empty() {
                         return Err("--only is for a Tome; this is a single file.".into());
                     }
-                    let n = unseal_path_keys(&input, &output, pass, &companions, &identities)?;
-                    say!("de-scribed {n} bytes → {}", output.display());
+                    let n = unseal_path_keys(&input, &target, pass, &companions, &identities)?;
+                    Ok(format!("de-scribed {n} bytes → {}", output.display()))
                 }
-                Ok(())
             };
             let res = match attempt(pass.as_deref()) {
                 // Encrypted and no key given: ask on the terminal (hidden) instead of failing.
@@ -4398,7 +4437,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 r => r,
             };
-            res.map_err(|e| open_failure(&input, e))?;
+            let line = res.map_err(|e| open_failure(&input, e))?;
+            if !dir_out {
+                outs.place()?;
+            }
+            say!("{line}");
         }
         Cmd::Verify {
             input,
@@ -4458,6 +4501,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Cmd::SealFolderNames {
             input,
             output,
+            force,
             pass,
             pass_file,
             talisman,
@@ -4467,12 +4511,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             allow_new_key,
             json,
         } => {
+            let mut outs = sigil::out_guard::Outputs::new(&[&input], force);
+            let work_out = outs.add(&output)?;
             let pass = resolve_pass(pass.or(pass_file), talisman)?;
             let recipients = load_recipients(&to)?;
             let identities = load_identities(&identity)?;
             let r = sigil::seal_dir_names(
                 &input,
-                &output,
+                &work_out,
                 mode.into(),
                 pass.as_deref(),
                 &recipients,
@@ -4480,6 +4526,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 &identities,
                 allow_new_key,
             )?;
+            outs.place()?;
             if json {
                 json_extra(&format!(
                     ",\"files\":{},\"out_bytes\":{}",
@@ -4655,6 +4702,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Cmd::Gather {
             input,
             output,
+            force,
             open,
             pass,
             pass_file,
@@ -4669,6 +4717,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             let output = output.ok_or("gather needs -o")?;
+            sigil::out_guard::check(&output, &[&input], force)?;
             if watch {
                 say!(
                     "watching {}. Rebuilds when enough parts arrive, then writes {VESSEL} so the sender stops.",
@@ -4694,10 +4743,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             };
                             if open {
                                 let plain = unseal_ex(&sg1, pass.as_deref(), &[])?;
-                                fs::write(&output, plain)?;
+                                write_guarded(&output, &plain, &[&input], force)?;
                                 say!("enough ({have} ≥ {k}). De-scribed → {}", output.display());
                             } else {
-                                fs::write(&output, sg1)?;
+                                write_guarded(&output, &sg1, &[&input], force)?;
                                 say!("enough ({have} ≥ {k}). Gathered → {}", output.display());
                             }
                             write_vessel(&input, have, k)?;
@@ -4773,10 +4822,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             None => e.into(),
                         }
                     })?;
-                    fs::write(&output, plain)?;
+                    write_guarded(&output, &plain, &[&input], force)?;
                     say!("gathered and de-scribed → {}", output.display());
                 } else {
-                    fs::write(&output, sg1)?;
+                    write_guarded(&output, &sg1, &[&input], force)?;
                     say!("gathered Sigil → {}", output.display());
                 }
             }
@@ -5294,6 +5343,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Keygen {
             output,
+            force,
             pub_out,
             legacy,
             ecc: _,
@@ -5304,8 +5354,27 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             pass_file,
             json: _,
         } => {
+            // Never lose a key by accident: refuse existing files before generating, write
+            // to private work paths, then place the public half and the key.
+            let pub_dest = pub_out.clone().unwrap_or_else(|| {
+                let mut p = output.as_os_str().to_os_string();
+                p.push(".pub");
+                PathBuf::from(p)
+            });
+            if !legacy && pub_dest == output {
+                return Err("--pub-out must differ from -o (the key file)".into());
+            }
+            let mut outs = sigil::out_guard::Outputs::new(&[], force);
+            let pub_work = if legacy {
+                None
+            } else {
+                Some(outs.add(&pub_dest)?)
+            };
+            let key_work = outs.add(&output)?;
             if let Some(pw) = pass.or(pass_file).map(zeroize::Zeroizing::new) {
-                let pk = sigil::keygen_ecc_with_pass(&output, pub_out.as_deref(), pw.as_bytes())?;
+                let pk =
+                    sigil::keygen_ecc_with_pass(&key_work, pub_work.as_deref(), pw.as_bytes())?;
+                outs.place()?;
                 let pub_path = pub_out.unwrap_or_else(|| {
                     let mut p = output.as_os_str().to_os_string();
                     p.push(".pub");
@@ -5335,13 +5404,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 let id = Identity::generate()?;
                 let mut auth = sigil::passkey::default_authenticator()?;
                 let w = sigil::passkey::Wrapped::protect(&id, auth.as_mut(), &rp_id, !no_uv)?;
-                w.write(&output)?;
-                let pub_path = pub_out.unwrap_or_else(|| {
-                    let mut p = output.as_os_str().to_os_string();
-                    p.push(".pub");
-                    PathBuf::from(p)
-                });
-                w.public.write(&pub_path)?;
+                w.write(&key_work)?;
+                let pub_path = pub_dest;
+                w.public.write(pub_work.as_deref().unwrap_or(&pub_path))?;
+                outs.place()?;
                 json_extra(&format!(
                     ",\"public\":{},\"x25519\":\"{}\",\"passkey\":true",
                     jq(&pub_path.to_string_lossy()),
@@ -5367,7 +5433,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     output.display()
                 );
             } else if legacy {
-                let pk = keygen_legacy(&output)?;
+                let pk = keygen_legacy(&key_work)?;
+                outs.place()?;
                 say!(
                     "legacy attest key → {}  public {}",
                     output.display(),
@@ -5375,7 +5442,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 );
                 say!("same file is a Talisman: --talisman {}", output.display());
             } else {
-                let pk = keygen_ecc(&output, pub_out.as_deref())?;
+                let pk = keygen_ecc(&key_work, pub_work.as_deref())?;
+                outs.place()?;
                 let pub_path = pub_out.unwrap_or_else(|| {
                     let mut p = output.as_os_str().to_os_string();
                     p.push(".pub");
@@ -5822,6 +5890,21 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
             print!("{report}");
         }
     }
+    Ok(())
+}
+
+/// Write `bytes` to `output` through the output guard: refused when `output` is already
+/// there (unless `force`) or is one of `inputs`; written to a private work path, then placed.
+fn write_guarded(
+    output: &Path,
+    bytes: &[u8],
+    inputs: &[&Path],
+    force: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut outs = sigil::out_guard::Outputs::new(inputs, force);
+    let work = outs.add(output)?;
+    fs::write(&work, bytes)?;
+    outs.place()?;
     Ok(())
 }
 
