@@ -5992,7 +5992,12 @@ fn default_unseal_output(input: &Path) -> Result<PathBuf, Box<dyn std::error::Er
         .and_then(|n| n.strip_suffix(".sg1"))
         .filter(|n| plain_visible_name(n))
         .map(str::to_string);
-    let chosen = if input.is_file() && !is_dir_pack(input) {
+    // Reading the stored name loads a single-seal file whole: only do that for a size a
+    // single seal can have (a large file is a work pack, whose name is read from its head).
+    const NAME_READ_MAX: u64 = 64 * 1024 * 1024;
+    let small_or_pack =
+        fs::metadata(input).is_ok_and(|m| m.len() <= NAME_READ_MAX) || sigil::is_work_pack(input);
+    let chosen = if input.is_file() && small_or_pack && !is_dir_pack(input) {
         let stored = sigil::suggested_output_name(input);
         if plain_visible_name(&stored) && stored != "payload.bin" && stored != "recovered.bin" {
             Some(stored)
