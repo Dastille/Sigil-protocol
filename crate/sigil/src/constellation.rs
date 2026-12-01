@@ -1612,6 +1612,21 @@ pub(crate) fn with_extracted_atlas<T>(
 /// into a scratch folder (stars copied as-is) and then removed.
 pub fn fill_star_peeks(input: &Path, sky: &mut crate::identify::SkyFacts) {
     const ATLAS_PEEK_MAX: u64 = 64 * 1024 * 1024;
+    // However many stars the list has, at most this many are opened, and at most this many
+    // bytes of them in all (each star is also capped by `peek_star_tome`).
+    const PEEKS_MAX: usize = 64;
+    const PEEK_BYTES_MAX: u64 = 256 << 20;
+    let mut opened = 0usize;
+    let mut spent = 0u64;
+    let mut within_budget = |path: &Path| -> bool {
+        let len = fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX);
+        if opened >= PEEKS_MAX || spent.saturating_add(len) > PEEK_BYTES_MAX {
+            return false;
+        }
+        opened += 1;
+        spent += len;
+        true
+    };
     sky.peeks = vec![None; sky.stars.len()];
     let names: Vec<(usize, String)> = sky
         .stars
@@ -1635,7 +1650,9 @@ pub fn fill_star_peeks(input: &Path, sky: &mut crate::identify::SkyFacts) {
         let _ = with_extracted_atlas(input, |dir| {
             for (i, name) in &names {
                 if let Ok(path) = member_star_path(dir, name, None, &[]) {
-                    sky.peeks[*i] = crate::folder::peek_star_tome(&path);
+                    if within_budget(&path) {
+                        sky.peeks[*i] = crate::folder::peek_star_tome(&path);
+                    }
                 }
             }
             Ok(())
@@ -1644,7 +1661,9 @@ pub fn fill_star_peeks(input: &Path, sky: &mut crate::identify::SkyFacts) {
     }
     for (i, name) in names {
         if let Ok(path) = member_star_path(input, &name, None, &[]) {
-            sky.peeks[i] = crate::folder::peek_star_tome(&path);
+            if within_budget(&path) {
+                sky.peeks[i] = crate::folder::peek_star_tome(&path);
+            }
         }
     }
 }
