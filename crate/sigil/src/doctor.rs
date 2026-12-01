@@ -505,6 +505,7 @@ fn add_gc_findings(rep: &mut DoctorReport, g: &gc::GcReport, root: &Path) {
 
 /// Check the vault or constellation at `path`.
 pub fn doctor(path: &Path, opts: &DoctorOpts<'_>) -> Result<DoctorReport> {
+    crate::shared::refuse_if_shared(path, "sigil doctor")?;
     let mut fixed = Vec::new();
     let mut path = path.to_path_buf();
     if opts.fix {

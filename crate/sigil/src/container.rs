@@ -499,6 +499,7 @@ fn copy_verified(src: &Path, dest: &Path) -> Result<()> {
 /// SHA-256 fingerprints compared, the staging folder renamed into place, and only then
 /// are the old files removed. Any failure before the rename leaves the original untouched.
 pub fn tidy(path: &Path, opts: &TidyOpts<'_>) -> Result<TidyReport> {
+    crate::shared::refuse_if_shared(path, "sigil tidy")?;
     let path = path.components().as_path().to_path_buf();
     // Already a container?
     for cand in [path.clone(), with_suffix(&path)] {

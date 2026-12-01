@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Vaults
+
+- New opt-in shared-file layout for folder vaults: `sigil vault track --shared FOLDER`
+  stores each distinct file once and shares it between versions, with one extra repair
+  piece per stored file (for example 12 of 17). On a measured 8-version folder history the vault was
+  83.5% smaller than the default layout. Reads check every fingerprint first and write
+  nothing if any check fails. Unlocked folders and Reflection only for now; commands that
+  do not support it yet refuse it. Codex layout 2 (additive): earlier versions of sigil refuse it
+  with "upgrade sigil". Existing vaults and `.sg1` files are unchanged.
+  [docs/SHARED-VAULT.md](docs/SHARED-VAULT.md).
+- `sigil vault export [--version N] -o FILE.sg1 PATH` writes one version as a standalone
+  Tome, from either layout. It never overwrites.
+
 ### Safety
 
 - No command writes over a file that is already there unless you add `--force` (`-f`).

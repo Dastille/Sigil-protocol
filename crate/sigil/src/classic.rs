@@ -1448,7 +1448,7 @@ pub(crate) fn seal(
     let mut nonce = [0u8; 12];
     if !use_to {
         let len = std::fs::metadata(input).map_err(io)?.len();
-        let (k, n) = crate::choose_kn(mode, len, piece_bytes, shards);
+        let (k, n) = crate::choose_kn_extra(mode, len, piece_bytes, shards, opts.extra_repair);
         crate::getrandom(&mut salt)?;
         crate::getrandom(&mut nonce)?;
         let ip = read_input(input, None, output)?;
@@ -1523,7 +1523,7 @@ pub(crate) fn seal(
     let inner = privacy::write_inner(&meta);
     let total = inner.len() as u64 + body_len + meta.pad_len;
     usize::try_from(meta.pad_len).map_err(|_| msg("padding too large"))?;
-    let (k, n) = crate::choose_kn(mode, total, piece_bytes, shards);
+    let (k, n) = crate::choose_kn_extra(mode, total, piece_bytes, shards, opts.extra_repair);
     let mut flags = mode.flag() | 2;
     if graph {
         flags |= 1 << 4;

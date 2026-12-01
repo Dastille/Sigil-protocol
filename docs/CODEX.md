@@ -12,7 +12,9 @@ This page describes the on-disk layout. The on-disk manifest file is still named
 format, not the name you use in conversation. Older pages called this layout a
 "container".
 
-Status: on-disk layout version **1**, shipped. Approved 2026-10-10 as the tidy `name.sigil/` track,
+Status: on-disk layout version **1**, shipped. Version **2** is used only by the opt-in
+shared-file vault layout (`layout=shared`), described in
+[SHARED-VAULT.md](SHARED-VAULT.md); everything on this page is unchanged by it. Approved 2026-10-10 as the tidy `name.sigil/` track,
 ahead of the segment-log mode.
 
 Goal: after years of use a folder holds **one `name.sigil/` per thing** — not a pile of

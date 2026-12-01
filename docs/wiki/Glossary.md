@@ -32,6 +32,7 @@
 | **INDEX / root** | The log's list of entries, and the single fingerprint of the whole list at one moment. |
 | **Signed** | A key you hold vouches for each change to a log, so tampering is detectable. |
 | **Vault / constellation** | Versions of one live file; a named list of Sigils. |
+| **Shared-file vault** | A folder vault (`vault track --shared`) that stores each distinct file once and shares it between versions. Codex layout 2. See `docs/SHARED-VAULT.md`. |
 | **Checksum (CRC-32)** | A small check number per piece that shows whether that piece changed. |
 | **Hash / fingerprint (SHA-256)** | A 32-byte value computed from data; any change to the data changes it. |
 | **True name** | The SHA-256 fingerprint of the original file. |

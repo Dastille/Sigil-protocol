@@ -100,6 +100,7 @@ pub mod rs_bench {
 }
 mod race;
 mod salvage;
+pub mod shared;
 mod show;
 mod soft_ratchet;
 mod staging;
@@ -201,12 +202,12 @@ pub use tome_guard::{
 pub use vault::tip_seal_path as vault_tip_seal_path;
 pub use vault::{
     cold_here as vault_cold_here, commit_ex as vault_commit_ex,
-    commit_from_export_ex as vault_commit_from_export_ex,
+    commit_from_export_ex as vault_commit_from_export_ex, export as vault_export,
     format_recipients as vault_format_recipients, get_recipients as vault_get_recipients,
     remove_version as vault_remove_version, restore_ex as vault_restore_ex,
     set_recipients as vault_set_recipients, track_ex as vault_track_ex,
-    tree_digest as vault_tree_digest, ChartKind as VaultChartKind,
-    RemoveVersionReport as VaultRemoveVersionReport,
+    track_shared as vault_track_shared, tree_digest as vault_tree_digest,
+    ChartKind as VaultChartKind, RemoveVersionReport as VaultRemoveVersionReport,
 };
 pub use vault::{
     commit as vault_commit, commit_from_export as vault_commit_from_export,
@@ -289,6 +290,22 @@ pub fn choose_kn(mode: Mode, len: u64, piece_bytes: u32, shards: Option<u8>) -> 
             (3 * n / 4, n)
         }
     }
+}
+
+/// [`choose_kn`] plus `extra` repair pieces (`k` unchanged, `n` grows, capped at 255).
+/// Glyph has no repair pieces, so `extra` is ignored there.
+pub fn choose_kn_extra(
+    mode: Mode,
+    len: u64,
+    piece_bytes: u32,
+    shards: Option<u8>,
+    extra: u8,
+) -> (usize, usize) {
+    let (k, n) = choose_kn(mode, len, piece_bytes, shards);
+    if matches!(mode, Mode::Glyph) {
+        return (k, n);
+    }
+    (k, n.saturating_add(usize::from(extra)).min(255))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -675,6 +692,7 @@ pub fn seal_kn_mds_to_opts(
             shards,
             piece_bytes,
             mds_be,
+            opts.extra_repair,
         );
     }
     let digest = sha256(data);
@@ -709,7 +727,13 @@ pub fn seal_kn_mds_to_opts(
     let pad = usize::try_from(meta.pad_len).map_err(|_| Error::Msg("padding too large".into()))?;
     inner.resize(inner.len() + pad, 0);
     // Part counts follow the ciphertext length (what is visible anyway), not the plain size.
-    let (k, n) = choose_kn(mode, inner.len() as u64, piece_bytes, shards);
+    let (k, n) = choose_kn_extra(
+        mode,
+        inner.len() as u64,
+        piece_bytes,
+        shards,
+        opts.extra_repair,
+    );
     let mut flags = mode.flag() | 2;
     if graph {
         flags |= 1 << 4;
@@ -906,8 +930,9 @@ fn seal_plain(
     shards: Option<u8>,
     piece_bytes: u32,
     mds_be: &dyn mds::MdsBackend,
+    extra_repair: u8,
 ) -> Result<Vec<u8>> {
-    let (k, n) = choose_kn(mode, data.len() as u64, piece_bytes, shards);
+    let (k, n) = choose_kn_extra(mode, data.len() as u64, piece_bytes, shards, extra_repair);
     let digest = sha256(data);
     let mut salt = [0u8; 16];
     let mut nonce = [0u8; 12];

@@ -105,6 +105,10 @@ pub struct SealOpts {
     /// Large-file packs: total original size of the whole pack, recorded inside
     /// the first chunk's ciphertext (0 = not a pack's first chunk).
     pub group_total: u64,
+    /// Extra repair pieces on top of the mode's usual count (0 = the usual geometry,
+    /// byte-identical to a seal made without this option). The shared-file vault layout
+    /// sets 1 for its stored items; `k` stays the same, so any sigil reads the result.
+    pub extra_repair: u8,
 }
 
 /// What the private label says, available only after unlock.

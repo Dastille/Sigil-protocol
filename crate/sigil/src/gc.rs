@@ -329,6 +329,7 @@ pub(crate) fn resolve_target(path: &Path) -> Result<Target> {
 
 /// Garbage-collect the vault or constellation at `path`.
 pub fn gc(path: &Path, opts: &GcOpts<'_>) -> Result<GcReport> {
+    crate::shared::refuse_if_shared(path, "sigil gc")?;
     match resolve_target(path).map_err(|_| {
         err(format!(
             "nothing to gc at {} (not a tracked vault, nor a constellation or Codex)",
