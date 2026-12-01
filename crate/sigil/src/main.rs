@@ -1455,9 +1455,8 @@ enum VaultCmd {
         /// (repeatable; first line, owner-only permissions). Keeps it off the command line.
         #[arg(long = "ward-file", value_name = "PATH=PWFILE")]
         ward_file: Vec<String>,
-        /// Discard unsaved edits. Without it a folder vault refuses when the live folder has
-        /// edits that match no saved version, and a single-file vault saves the live file as
-        /// a new version first (and says so) before restoring
+        /// Discard unsaved edits. Without it, a live file or folder whose contents match no
+        /// saved version is first saved as a new version (and the output says which one)
         #[arg(long)]
         force: bool,
     },

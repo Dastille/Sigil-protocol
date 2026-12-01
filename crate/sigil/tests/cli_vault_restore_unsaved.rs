@@ -1,5 +1,5 @@
-//! CLI: `sigil vault restore` on a single-file vault never throws away unsaved edits.
-//! When the live file matches no saved version, the edits are saved as a new version
+//! CLI: `sigil vault restore` never throws away unsaved edits, in a single-file or a
+//! folder vault. When the live file (or folder) matches no saved version, the edits are saved as a new version
 //! first and the output says so; `--force` discards them on purpose. Reproduces the
 //! usability-review case (draft three, never committed, lost by `restore --version 1`).
 mod common;
@@ -126,4 +126,156 @@ fn locked_vault_saves_edits_under_the_same_passphrase() {
     // The saved version is locked like the others.
     let seal = fs::read(d.join("s.txt.sigil/versions/v2.sg1")).expect("read seal");
     assert!(!seal.windows(10).any(|w| w == b"secret two"));
+}
+
+fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut v = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(p) = stack.pop() {
+        for e in fs::read_dir(&p).expect("read dir") {
+            let e = e.expect("entry");
+            let path = e.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let rel = path.strip_prefix(dir).expect("rel");
+                v.push((
+                    rel.to_string_lossy().into_owned(),
+                    fs::read(&path).expect("read"),
+                ));
+            }
+        }
+    }
+    v.sort();
+    v
+}
+
+#[test]
+fn folder_restore_saves_unsaved_edits_first() {
+    let d = common::scratch("vault-unsaved-folder");
+    fs::create_dir_all(d.join("notes/sub")).expect("mkdir");
+    fs::write(d.join("notes/a.txt"), b"a one\n").expect("write");
+    fs::write(d.join("notes/sub/b.txt"), b"b one\n").expect("write");
+    ok(&d, &["vault", "track", "notes"]);
+    let v1 = tree(&d.join("notes"));
+    fs::write(d.join("notes/a.txt"), b"a two\n").expect("write");
+    ok(&d, &["vault", "commit", "notes"]);
+    // Unsaved: an edit, a new file and a deleted file.
+    fs::write(d.join("notes/a.txt"), b"a three UNSAVED\n").expect("write");
+    fs::write(d.join("notes/new.txt"), b"brand new\n").expect("write");
+    fs::remove_file(d.join("notes/sub/b.txt")).expect("rm");
+    let edits = tree(&d.join("notes"));
+
+    let t = ok(&d, &["vault", "restore", "--version", "1", "notes"]);
+    assert!(t.contains("unsaved edits: saved them first as v3"), "{t}");
+    assert_eq!(tree(&d.join("notes")), v1);
+    assert_eq!(versions(&d, "notes"), 3);
+
+    let t = ok(&d, &["vault", "restore", "--version", "3", "notes"]);
+    assert!(!t.contains("saved them first"), "matched v1: {t}");
+    assert_eq!(tree(&d.join("notes")), edits);
+    assert_eq!(versions(&d, "notes"), 3);
+
+    // --force discards edits on purpose; no version is added.
+    fs::write(d.join("notes/a.txt"), b"scratch\n").expect("write");
+    let o = sigil(
+        &d,
+        &[
+            "vault",
+            "restore",
+            "--json",
+            "--force",
+            "--version",
+            "1",
+            "notes",
+        ],
+    );
+    assert!(o.status.success());
+    assert!(String::from_utf8_lossy(&o.stdout).contains("\"saved_first\":null"));
+    assert_eq!(tree(&d.join("notes")), v1);
+    assert_eq!(versions(&d, "notes"), 3);
+}
+
+#[test]
+fn locked_folder_vault_saves_edits_locked_and_only_with_the_key() {
+    let d = common::scratch("vault-unsaved-folder-locked");
+    fs::create_dir_all(d.join("box")).expect("mkdir");
+    fs::write(d.join("box/s.txt"), b"secret one\n").expect("write");
+    ok(&d, &["vault", "track", "box", "--pass", "house"]);
+    fs::write(d.join("box/s.txt"), b"secret two, unsaved\n").expect("write");
+    // Without the passphrase the version does not open: nothing saved, nothing restored.
+    let o = sigil(&d, &["vault", "restore", "--version", "1", "box"]);
+    assert!(!o.status.success());
+    assert_eq!(
+        fs::read(d.join("box/s.txt")).expect("read"),
+        b"secret two, unsaved\n"
+    );
+    assert_eq!(versions(&d, "box"), 1);
+    let t = ok(
+        &d,
+        &[
+            "vault",
+            "restore",
+            "--pass",
+            "house",
+            "--version",
+            "1",
+            "box",
+        ],
+    );
+    assert!(t.contains("saved them first as v2"), "{t}");
+    assert_eq!(
+        fs::read(d.join("box/s.txt")).expect("read"),
+        b"secret one\n"
+    );
+    // The saved version is locked like the others.
+    let seal = fs::read(d.join("box.sigil/versions/v2.sg1")).expect("read seal");
+    assert!(!seal.windows(10).any(|w| w == b"secret two"));
+    ok(
+        &d,
+        &[
+            "vault",
+            "restore",
+            "--pass",
+            "house",
+            "--version",
+            "2",
+            "box",
+        ],
+    );
+    assert_eq!(
+        fs::read(d.join("box/s.txt")).expect("read"),
+        b"secret two, unsaved\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn folder_edits_that_cannot_be_saved_block_the_restore() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = common::scratch("vault-unsaved-folder-ro");
+    fs::create_dir_all(d.join("docs")).expect("mkdir");
+    fs::write(d.join("docs/a.txt"), b"one\n").expect("write");
+    ok(&d, &["vault", "track", "docs"]);
+    fs::write(d.join("docs/a.txt"), b"two, unsaved\n").expect("write");
+    let versions_dir = d.join("docs.sigil/versions");
+    let before = fs::metadata(&versions_dir).expect("meta").permissions();
+    fs::set_permissions(&versions_dir, fs::Permissions::from_mode(0o500)).expect("chmod");
+    let o = sigil(&d, &["vault", "restore", "--version", "1", "docs"]);
+    fs::set_permissions(&versions_dir, before).expect("chmod back");
+    let t = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(!o.status.success(), "{t}");
+    assert!(
+        t.contains("could not be saved as a new version first"),
+        "{t}"
+    );
+    assert!(t.contains("nothing was restored"), "{t}");
+    assert_eq!(
+        fs::read(d.join("docs/a.txt")).expect("read"),
+        b"two, unsaved\n"
+    );
 }
