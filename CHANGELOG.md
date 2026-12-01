@@ -39,6 +39,12 @@
 
 ### Messages
 
+- `verify --read-data` (and `--read-data-subset`) no longer prints `Status: healthy` before
+  the deep read has run. The deep read now runs first, and the summary's status (and
+  `--json` `about.status`) says what it found: `healthy; deep read opened N of M part(s)
+  to their original bytes`, or, when a part would not open, a key problem or `NOT healthy`
+  with the count. Exit codes and the `read-data` lines are unchanged. When the structure
+  check already fails, no deep read runs, as before.
 - `sigil scry` and `sigil verify` start with a plain summary of what the file is, read
   without a key and without asking for a passphrase. No format change; exit codes are
   unchanged.

@@ -3057,6 +3057,10 @@ fn verify_cmd(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use sigil::recovery::ProbeBudget;
     about_non_archive(&input);
+    // With --read-data the deep read runs before the verdict is printed (only when the
+    // structure check says the copy opens as it is), so the "What it is" status and
+    // `--json` `about.status` describe the deep read too, never "healthy" ahead of it.
+    let mut deep: Option<DeepRead> = None;
     if is_constellation_input(&input) {
         // A locked card opens with the same key the deep read uses.
         let key = resolve_pass(pass.clone(), talisman.clone())?;
@@ -3078,6 +3082,17 @@ fn verify_cmd(
             Some(why) => format!("{text}\nNOT recoverable: {why}"),
             None => text,
         };
+        if condition.opens_as_is() {
+            deep = deep_read_first(
+                &input,
+                &pass,
+                &talisman,
+                &identity,
+                subset,
+                subset_offset,
+                wards,
+            )?;
+        }
         scry_verdict(
             &input,
             text,
@@ -3102,11 +3117,11 @@ fn verify_cmd(
             2,
         ));
     } else if is_dir_pack(&input) {
-        let pass = resolve_pass(pass.clone(), talisman.clone())?;
+        let key = resolve_pass(pass.clone(), talisman.clone())?;
         let identities = load_identities(&identity)?;
         let mut budget = ProbeBudget::from_env()?;
         let (condition, tome) = sigil::recovery::assess_tome(&input, &mut budget)?;
-        let text = match sigil::scry_dir_keys(&input, pass.as_deref(), &[], &identities) {
+        let text = match sigil::scry_dir_keys(&input, key.as_deref(), &[], &identities) {
             Ok(t) => t,
             // A cut-off Tome cannot be listed; report what is known instead.
             Err(_) if tome.as_ref().is_some_and(|t| t.truncated.is_some()) => {
@@ -3134,6 +3149,17 @@ fn verify_cmd(
             text
         };
         let st = sigil::status::scry_status_assessed(&input, &condition)?;
+        if condition.opens_as_is() {
+            deep = deep_read_first(
+                &input,
+                &pass,
+                &talisman,
+                &identity,
+                subset,
+                subset_offset,
+                wards,
+            )?;
+        }
         scry_verdict(
             &input,
             text,
@@ -3149,6 +3175,17 @@ fn verify_cmd(
         let condition = sigil::recovery::assess_path(&input, &mut budget)?;
         let text = sigil::path_report(text, &condition);
         let st = sigil::status::scry_status_assessed(&input, &condition)?;
+        if condition.opens_as_is() {
+            deep = deep_read_first(
+                &input,
+                &pass,
+                &talisman,
+                &identity,
+                subset,
+                subset_offset,
+                wards,
+            )?;
+        }
         scry_verdict(
             &input,
             text,
@@ -3159,25 +3196,8 @@ fn verify_cmd(
             Some(&input),
         )?;
     }
-    if let Some(pct) = subset {
-        let pass = resolve_pass(pass, talisman)?;
-        let identities = load_identities(&identity)?;
-        let offset = subset_offset.unwrap_or_else(sigil::readdata::rolling_offset);
-        if is_constellation_input(&input) && !wards.is_empty() {
-            return Err("--ward-file is for members of a Tome, not a constellation".into());
-        }
-        let r = if is_constellation_input(&input) {
-            sigil::readdata::read_constellation(&input, pass.as_deref(), &identities, pct, offset)?
-        } else {
-            sigil::readdata::read_data_subset_wards(
-                &input,
-                pass.as_deref(),
-                &identities,
-                wards,
-                pct,
-                offset,
-            )?
-        };
+    DEEP_READ_STATUS.with(|c| c.borrow_mut().take());
+    if let Some((pct, offset, r)) = deep {
         say!(
             "read-data {pct}%: tried {} of {} part(s), {} bytes read, {} failed",
             r.checked.len(),
@@ -3261,6 +3281,77 @@ fn verify_cmd(
         }
     }
     Ok(())
+}
+
+thread_local! {
+    /// Status line for the "What it is" summary after a `verify --read-data` deep read
+    /// (set by [`deep_read_first`], read by [`about_status`]).
+    static DEEP_READ_STATUS: std::cell::RefCell<Option<(bool, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A finished deep read: the percent asked for, the sample offset, and the receipt.
+type DeepRead = (f64, u64, sigil::readdata::ReadDataReceipt);
+
+/// `verify --read-data[-subset]`: run the deep read before the verdict is printed and
+/// record the status it earns. `None` when no deep read was asked for.
+fn deep_read_first(
+    input: &Path,
+    pass: &Option<String>,
+    talisman: &Option<PathBuf>,
+    identity: &[PathBuf],
+    subset: Option<f64>,
+    subset_offset: Option<u64>,
+    wards: &[(String, String)],
+) -> Result<Option<DeepRead>, Box<dyn std::error::Error>> {
+    let Some(pct) = subset else {
+        return Ok(None);
+    };
+    let key = resolve_pass(pass.clone(), talisman.clone())?;
+    let identities = load_identities(identity)?;
+    let offset = subset_offset.unwrap_or_else(sigil::readdata::rolling_offset);
+    if is_constellation_input(input) && !wards.is_empty() {
+        return Err("--ward-file is for members of a Tome, not a constellation".into());
+    }
+    let r = if is_constellation_input(input) {
+        sigil::readdata::read_constellation(input, key.as_deref(), &identities, pct, offset)?
+    } else {
+        sigil::readdata::read_data_subset_wards(
+            input,
+            key.as_deref(),
+            &identities,
+            wards,
+            pct,
+            offset,
+        )?
+    };
+    let status = (r.ok(), deep_read_status(&r));
+    DEEP_READ_STATUS.with(|c| *c.borrow_mut() = Some(status));
+    Ok(Some((pct, offset, r)))
+}
+
+/// The plain words a deep read adds to the summary's `Status:` line (a passing read is
+/// appended to the structure status; a failing one replaces it).
+fn deep_read_status(r: &sigil::readdata::ReadDataReceipt) -> String {
+    let (n, of) = (r.checked.len(), r.total_parts);
+    if r.ok() {
+        let skipped = if r.skipped.is_empty() {
+            String::new()
+        } else {
+            format!(", {} not read", r.skipped.len())
+        };
+        format!("deep read opened {n} of {of} part(s) to their original bytes{skipped}")
+    } else if r.key_only() {
+        format!(
+            "structure checks out, but the deep read could not open {} of {n} part(s) with the key given (a key problem, not damage)",
+            r.failed.len()
+        )
+    } else {
+        format!(
+            "NOT healthy: the deep read found {} of {n} part(s) that will not open",
+            r.failed.len()
+        )
+    }
 }
 
 /// `sigil unseal` was run without `-o`: the output name was picked by
@@ -3878,6 +3969,16 @@ fn about_status(
     target: &Path,
 ) -> String {
     let mend = sigil::mend_out::mend_command(target);
+    if condition.exit_code() == 0 {
+        if let Some((ok, deep)) = DEEP_READ_STATUS.with(|c| c.borrow().clone()) {
+            let repair = st.is_some_and(|s| s.verdict == sigil::status::Verdict::NeedsRepair);
+            return match (ok, repair) {
+                (true, true) => format!("opens as it is, but needs repair (run: {mend}); {deep}"),
+                (true, false) => format!("healthy; {deep}"),
+                (false, _) => deep,
+            };
+        }
+    }
     match condition.exit_code() {
         0 if st.is_some_and(|s| s.verdict == sigil::status::Verdict::NeedsRepair) => {
             format!("opens as it is, but needs repair (run: {mend})")
