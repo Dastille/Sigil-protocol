@@ -196,6 +196,7 @@ pub use salvage::{
 pub use show::run_showing;
 pub use tome_guard::{
     damaged_tome_head, LIST_DAMAGED as FOLDER_LIST_DAMAGED, LOST_HEAD as TOME_HEAD_LOST,
+    LOST_HEAD_LIST as TOME_HEAD_LOST_LIST,
 };
 pub use vault::tip_seal_path as vault_tip_seal_path;
 pub use vault::{
