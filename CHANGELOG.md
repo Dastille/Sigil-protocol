@@ -25,6 +25,12 @@
   restored. `--force` discards the edits, as it already did for folder vaults. The restored
   file is now written in full and renamed into place instead of written over in place; a
   live path that is a symbolic link is refused instead of written through.
+- `vault restore` on a folder vault now saves unsaved edits too, instead of refusing until
+  you ran `vault commit`. When the live folder's files match no saved version, they are
+  committed as a new version first (only after the version being restored has opened with
+  the keys given, so a locked vault's edits are saved locked), and the output says
+  `saved them first as vN`. If that save fails, nothing is restored. `--force` still
+  discards them. A live folder with no files has nothing to save.
 - `-o` is optional for `inscribe` and `unseal`. Inscribe writes `<input name>.sg1` next
   to the input (`photo.jpg` → `photo.jpg.sg1`, `album` → `album.sg1`; the whole name is kept
   so `photo.jpg` and `photo.png` never share a default). Unseal writes next to the archive

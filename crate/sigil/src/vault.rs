@@ -1600,8 +1600,8 @@ pub fn restore(
 /// Like [`restore`], with per-file `wards` and `force`.
 ///
 /// Folder restore mirrors the version into the live dir (adds / overwrites / deletes
-/// non-dot files). It refuses when the live dir has edits that match no hot version
-/// (they would be lost) unless `force`.
+/// non-dot files). When the live dir's files match no saved version, they are first
+/// committed as a new version (see [`save_unsaved_tree`]), unless `force`.
 ///
 /// Single-file restore: when the live file matches no saved version (unsaved edits), it
 /// first commits the live file as a new version (Reflection, the vault's remembered
@@ -1714,16 +1714,6 @@ fn restore_tree(
             live.display()
         )));
     }
-    if live.is_dir() && !force {
-        let d = tree_digest(live)?.0;
-        if !chart.versions.iter().any(|v| v.digest == d) {
-            return Err(crate::Error::Msg(format!(
-                "live folder {} has uncommitted edits (matches no hot version) — \
-                 `vault commit` first, or pass --force to overwrite",
-                live.display()
-            )));
-        }
-    }
     let parent = live.parent().unwrap_or_else(|| Path::new("."));
     let stage = parent.join(format!(
         ".{}.sigil-restore-{}-{}",
@@ -1734,7 +1724,7 @@ fn restore_tree(
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
-    let result = (|| -> Result<([u8; 32], u64, bool)> {
+    let result = (|| -> Result<([u8; 32], u64, bool, Option<u32>)> {
         // WORK/SGWK members heal chunk-by-chunk. Persist the healed pack only after
         // the restored tree matches the chart true-name, and atomically.
         let (_n, healed) =
@@ -1752,19 +1742,66 @@ fn restore_tree(
         } else {
             false
         };
+        // Only once the version has opened with the keys given (so a locked vault's
+        // edits are saved locked too): save edits that match no version, then replace.
+        let saved_first = if force {
+            None
+        } else {
+            save_unsaved_tree(live, chart, pass, wards)?
+        };
         sync_tree(&stage, live)?;
-        Ok((digest, size, mended))
+        Ok((digest, size, mended, saved_first))
     })();
     let _ = fs::remove_dir_all(&stage);
-    let (digest, size, mended) = result?;
+    let (digest, size, mended, saved_first) = result?;
     Ok(RestoreReport {
         version: entry.n,
         digest,
         size,
         path: live.to_path_buf(),
         mended,
-        saved_first: None,
+        saved_first,
     })
+}
+
+/// Folder vault: when the live folder's files match no saved version (unsaved edits),
+/// commit them as the next version so a restore cannot lose them, as
+/// [`save_unsaved_edits`] does for a single file (Reflection, the vault's remembered
+/// recipients, `pass` and `wards` when given). Returns that version number. If the
+/// commit fails, nothing is restored.
+fn save_unsaved_tree(
+    live: &Path,
+    chart: &Chart,
+    pass: Option<&str>,
+    wards: &[(String, String)],
+) -> Result<Option<u32>> {
+    if !live.is_dir() {
+        return Ok(None);
+    }
+    // A folder with no files (only empty folders or dotfiles, which a restore never
+    // touches) has nothing to lose.
+    let (d, _, files) = tree_digest(live)?;
+    if files == 0 || chart.versions.iter().any(|v| v.digest == d) {
+        return Ok(None);
+    }
+    let r = commit_tree(
+        live,
+        live,
+        &chart.vault_dir,
+        Mode::Reflection,
+        pass,
+        false,
+        &[],
+        wards,
+    )
+    .map_err(|e| {
+        crate::Error::Msg(format!(
+            "{} has unsaved edits and they could not be saved as a new version first ({e}); \
+             nothing was restored. Save them with `sigil vault commit`, or add --force to discard them",
+            crate::shown::name(&live.to_string_lossy())
+        ))
+    })?;
+    Ok(Some(r.version))
 }
 
 /// Single-file vault: when `live` is a file whose bytes match no saved version, commit
@@ -2984,10 +3021,26 @@ mod tests {
         assert!(live.join("local.txt").is_file());
         assert_eq!(status(&live).unwrap().drift, Drift::Changed);
 
-        // Restore refuses to eat local edits without --force.
-        let err = restore(&live, None, None, &[]).unwrap_err();
-        assert!(err.to_string().contains("uncommitted"), "{err}");
-        restore_ex(&live, None, None, &[], &[], true).unwrap();
+        // Restore never eats local edits: they are saved as v3 first, then v2 is restored.
+        let r = restore(&live, Some(2), None, &[]).unwrap();
+        assert_eq!((r.version, r.saved_first), (2, Some(3)));
+        assert_eq!(
+            tree_map(&live),
+            vec![("x.txt".into(), b"x-from-export".to_vec())]
+        );
+        let r = restore(&live, Some(3), None, &[]).unwrap();
+        assert_eq!(r.saved_first, None);
+        assert_eq!(
+            tree_map(&live),
+            vec![
+                ("local.txt".into(), b"mine".to_vec()),
+                ("x.txt".into(), b"x1".to_vec())
+            ]
+        );
+        // --force discards them on purpose.
+        fs::write(live.join("local.txt"), b"scratch").unwrap();
+        let r = restore_ex(&live, Some(2), None, &[], &[], true).unwrap();
+        assert_eq!(r.saved_first, None);
         assert_eq!(
             tree_map(&live),
             vec![("x.txt".into(), b"x-from-export".to_vec())]
