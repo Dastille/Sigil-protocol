@@ -138,6 +138,36 @@ fn parse_packet(b: &[u8]) -> std::result::Result<Parsed, String> {
     Ok(Parsed { cfg, object, pkt })
 }
 
+/// What one mana packet says about the archive it carries (keyless).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PacketInfo {
+    /// Size of the Sigil Archive the packets rebuild.
+    pub archive_len: u64,
+    /// Source symbols in all blocks: about this many packets rebuild it.
+    pub source_symbols: u64,
+    /// The packet passed its own checks.
+    pub intact: bool,
+}
+
+/// [`PacketInfo`] of the packet file at `path`, read whole only when it is at most `max` bytes.
+pub(crate) fn packet_info_path(path: &Path, max: u64) -> Option<PacketInfo> {
+    use std::io::Read;
+    let f = fs::File::open(path).ok()?;
+    if f.metadata().ok()?.len() > max {
+        return None;
+    }
+    let mut b = Vec::new();
+    f.take(max).read_to_end(&mut b).ok()?;
+    let p = parse_packet(&b).ok()?;
+    let oti = ObjectTransmissionInformation::deserialize(&p.cfg);
+    let sizes = block_sizes(&oti)?;
+    Some(PacketInfo {
+        archive_len: oti.transfer_length(),
+        source_symbols: sizes.iter().map(|&s| u64::from(s)).sum(),
+        intact: true,
+    })
+}
+
 /// What `deluge --fountain` found and wrote in the output folder.
 ///
 /// `--extra N` is a target, not an increment: each source block ends up with

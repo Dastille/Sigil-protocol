@@ -1,0 +1,516 @@
+//! CLI: `sigil scry` and `sigil verify` start with a plain "What it is" summary on stderr
+//! (type, lock, signature, repair data, features, status) for every kind of Sigil file, read
+//! without a key and without a passphrase prompt. The detailed report on stdout is unchanged,
+//! and `--json` carries the same facts as `about`. A locked archive's name and size are never
+//! shown without the key. Damaged, truncated and wrong-kind input fails closed (no panic).
+mod common;
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+fn sigil(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .current_dir(dir)
+        .args(common::pass_via_file(args))
+        .env("SIGIL_SUMMARY", "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run sigil")
+}
+
+fn ok(dir: &Path, args: &[&str]) {
+    let o = sigil(dir, args);
+    assert_eq!(o.status.code(), Some(0), "{args:?}: {}", err(&o));
+}
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+/// `scry` on `file`: checks the exit code and that every needle is in the summary (stderr).
+fn scry(dir: &Path, file: &str, code: i32, needles: &[&str]) -> Output {
+    let o = sigil(dir, &["scry", file]);
+    let e = err(&o);
+    assert_eq!(o.status.code(), Some(code), "scry {file}: {e}{}", out(&o));
+    assert!(e.contains("What it is:"), "scry {file}: no summary in: {e}");
+    for n in needles {
+        assert!(e.contains(n), "scry {file}: missing {n:?} in: {e}");
+    }
+    assert!(!e.contains("panicked"), "scry {file}: {e}");
+    o
+}
+
+/// The value of one summary row.
+fn row(o: &Output, key: &str) -> String {
+    err(o)
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix(&format!("{key}:"))
+                .map(|v| v.trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
+fn photo(d: &Path, name: &str) {
+    let mut b = b"\xff\xd8\xff\xe0 picture ".to_vec();
+    b.extend((0..20_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8));
+    fs::write(d.join(name), b).expect("write");
+}
+
+#[test]
+fn single_file_styles_are_named() {
+    let d = common::scratch("identify-styles");
+    photo(&d, "photo.jpg");
+    for (mode, file, style, repair) in [
+        (
+            "reflection",
+            "r.sg1",
+            "Reflection",
+            "any 12 of its 16 pieces",
+        ),
+        ("seal", "s.sg1", "Seal", "any 8 of its 16 pieces"),
+        (
+            "glyph",
+            "g.sg1",
+            "Glyph",
+            "none (Glyph: all 16 pieces are needed",
+        ),
+    ] {
+        ok(&d, &["inscribe", "--mode", mode, "-o", file, "photo.jpg"]);
+        let o = scry(
+            &d,
+            file,
+            0,
+            &[&format!("Sigil Archive ({style}) of photo.jpg"), "Status:"],
+        );
+        assert!(row(&o, "Repair data").contains(repair), "{}", err(&o));
+        assert_eq!(row(&o, "Locked"), "no, anyone with the file can open it");
+        assert_eq!(row(&o, "Opens without a key"), "yes");
+        assert_eq!(row(&o, "Signed"), "no (no .sig file beside it)");
+        assert_eq!(row(&o, "Status"), "healthy");
+        // The detailed report scripts read stays first on stdout, unchanged.
+        assert!(out(&o).starts_with("ok  v2"), "{}", out(&o));
+        assert!(!out(&o).contains("What it is"), "{}", out(&o));
+    }
+}
+
+#[test]
+fn locks_are_named_without_a_key_and_hide_the_name() {
+    let d = common::scratch("identify-locks");
+    photo(&d, "secretname.jpg");
+    ok(&d, &["keygen", "-o", "id.sgk"]);
+    ok(
+        &d,
+        &[
+            "inscribe",
+            "--pass",
+            "pw-one",
+            "-o",
+            "w.sg1",
+            "secretname.jpg",
+        ],
+    );
+    ok(
+        &d,
+        &[
+            "inscribe",
+            "--to",
+            "id.sgk.pub",
+            "-o",
+            "t.sg1",
+            "secretname.jpg",
+        ],
+    );
+    ok(
+        &d,
+        &[
+            "inscribe",
+            "--to",
+            "id.sgk.pub",
+            "--pass",
+            "pw-one",
+            "-o",
+            "pt.sg1",
+            "secretname.jpg",
+        ],
+    );
+    ok(
+        &d,
+        &[
+            "inscribe",
+            "--pass",
+            "pw-one",
+            "--pad",
+            "bucket",
+            "-o",
+            "p.sg1",
+            "secretname.jpg",
+        ],
+    );
+    for (file, lock) in [
+        ("w.sg1", "yes, Ward with a passphrase"),
+        ("t.sg1", "yes, Ward to identity keys (encrypt-to, 1 key)"),
+        (
+            "pt.sg1",
+            "yes, Ward: the passphrase OR an identity key opens it (encrypt-to, 1 key)",
+        ),
+        ("p.sg1", "yes, Ward with a passphrase"),
+    ] {
+        // No key given, stdin closed: it must not ask for a passphrase.
+        let o = scry(
+            &d,
+            file,
+            0,
+            &[
+                "name and size hidden inside the lock",
+                "padding: hidden inside the lock",
+            ],
+        );
+        assert!(row(&o, "Locked").starts_with(lock), "{file}: {}", err(&o));
+        assert_eq!(row(&o, "Opens without a key"), "no, the key is needed");
+        let all = format!("{}{}", out(&o), err(&o));
+        assert!(!all.contains("secretname"), "{file}: name leaked: {all}");
+        assert!(!all.to_lowercase().contains("enter passphrase"), "{all}");
+        let j = sigil(&d, &["scry", "--json", file]);
+        let js = out(&j);
+        assert!(js.contains("\"about\":{\"schema\":1,\"what\":\"archive\",\"style\":\"reflection\",\"name\":null,\"size\":null,\"name_hidden\":true,\"locked\":true"), "{js}");
+        assert!(!js.contains("secretname"), "{js}");
+    }
+    let j = out(&sigil(&d, &["scry", "--json", "pt.sg1"]));
+    assert!(
+        j.contains("\"lock\":\"passphrase-or-encrypt-to\",\"recipients\":1"),
+        "{j}"
+    );
+}
+
+#[test]
+fn older_encrypted_archive_says_its_name_is_readable() {
+    let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let d = common::scratch("identify-old");
+    fs::copy(fx.join("enc-v2/pass-v2.sg1"), d.join("old.sg1")).expect("copy");
+    let o = scry(
+        &d,
+        "old.sg1",
+        0,
+        &["older lock: name and size are readable without the key"],
+    );
+    assert!(row(&o, "Locked").starts_with("yes, Ward with a passphrase"));
+    fs::copy(fx.join("tome-v1/tome-v1-seal.sg1"), d.join("t1.sg1")).expect("copy");
+    let o = scry(&d, "t1.sg1", 0, &["Tome (folder archive), 3 files"]);
+    assert!(row(&o, "Features").contains("old layout"), "{}", err(&o));
+    assert!(
+        row(&o, "Repair data").starts_with("each file: Seal"),
+        "{}",
+        err(&o)
+    );
+}
+
+#[test]
+fn signature_is_checked_and_shown_short() {
+    let d = common::scratch("identify-signed");
+    photo(&d, "photo.jpg");
+    ok(&d, &["keygen", "-o", "id.sgk"]);
+    ok(&d, &["inscribe", "-o", "a.sg1", "photo.jpg"]);
+    ok(&d, &["sign", "--key", "id.sgk", "a.sg1"]);
+    let o = scry(&d, "a.sg1", 0, &[]);
+    let s = row(&o, "Signed");
+    assert!(
+        s.starts_with("yes, the signature matches this file; key "),
+        "{s}"
+    );
+    assert!(
+        s.contains('…') && s.contains("check that it is a key you trust"),
+        "{s}"
+    );
+    let j = out(&sigil(&d, &["scry", "--json", "a.sg1"]));
+    assert!(j.contains("\"signed\":\"valid\",\"signer\":\""), "{j}");
+    // A changed signature is reported, not trusted.
+    let mut sig = fs::read(d.join("a.sg1.sig")).expect("sig");
+    let last = sig.len() - 1;
+    sig[last] ^= 1;
+    fs::write(d.join("a.sg1.sig"), sig).expect("write");
+    let o = scry(&d, "a.sg1", 0, &[]);
+    assert!(
+        row(&o, "Signed").starts_with("signature does NOT match"),
+        "{}",
+        err(&o)
+    );
+}
+
+#[test]
+fn tome_layouts_are_named() {
+    let d = common::scratch("identify-tome");
+    fs::create_dir(d.join("album")).expect("mkdir");
+    photo(&d.join("album"), "a.jpg");
+    photo(&d.join("album"), "b.jpg");
+    ok(&d, &["inscribe", "-o", "t.sg1", "album"]);
+    ok(
+        &d,
+        &["inscribe", "--no-file-details", "-o", "nd.sg1", "album"],
+    );
+    ok(
+        &d,
+        &["inscribe", "--old-tome-layout", "-o", "old.sg1", "album"],
+    );
+    ok(
+        &d,
+        &["inscribe", "--pass", "pw-two", "-o", "w.sg1", "album"],
+    );
+    for (file, feature) in [
+        ("t.sg1", "file details kept"),
+        ("nd.sg1", "no file details"),
+        (
+            "old.sg1",
+            "old layout (folder list outside the repair data)",
+        ),
+        ("w.sg1", "Warded (file names hidden inside the lock)"),
+    ] {
+        let o = scry(&d, file, 0, &["Tome (folder archive), 2 files"]);
+        assert!(row(&o, "Features").contains(feature), "{file}: {}", err(&o));
+        assert_eq!(row(&o, "Status"), "healthy");
+    }
+    let j = out(&sigil(&d, &["scry", "--json", "t.sg1"]));
+    assert!(
+        j.contains("\"what\":\"tome\",\"style\":\"reflection\",\"name\":null"),
+        "{j}"
+    );
+    assert!(j.contains("\"tome_layout\":4,\"members\":2"), "{j}");
+    let o = scry(&d, "w.sg1", 0, &[]);
+    assert!(row(&o, "Locked").starts_with("yes, Ward with a passphrase"));
+    assert!(!err(&o).contains("a.jpg"), "{}", err(&o));
+    // A truncated Tome fails closed with the same exit code as before.
+    let t = fs::read(d.join("t.sg1")).expect("read");
+    fs::write(d.join("cut.sg1"), &t[..t.len() / 2]).expect("write");
+    let o = sigil(&d, &["scry", "cut.sg1"]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    assert!(!err(&o).contains("panicked"));
+}
+
+#[test]
+fn large_file_archive_is_named() {
+    let d = common::scratch("identify-large");
+    let b: Vec<u8> = (0..300_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 11) as u8)
+        .collect();
+    fs::write(d.join("movie.bin"), b).expect("write");
+    ok(
+        &d,
+        &["inscribe", "--chunk", "65536", "-o", "m.sg1", "movie.bin"],
+    );
+    let o = scry(
+        &d,
+        "m.sg1",
+        0,
+        &["Sigil Archive (large file, 5 parts) of movie.bin, 293.0 KiB"],
+    );
+    assert!(
+        row(&o, "Repair data").starts_with("each part: Reflection"),
+        "{}",
+        err(&o)
+    );
+    assert!(out(&o).starts_with("work"), "{}", out(&o));
+    ok(
+        &d,
+        &[
+            "inscribe",
+            "--chunk",
+            "65536",
+            "--pass",
+            "pw-3",
+            "-o",
+            "mw.sg1",
+            "movie.bin",
+        ],
+    );
+    let o = scry(&d, "mw.sg1", 0, &["name and size hidden inside the lock"]);
+    assert!(!err(&o).contains("movie.bin"), "{}", err(&o));
+}
+
+#[test]
+fn pieces_and_mana_are_named_not_called_damaged() {
+    let d = common::scratch("identify-pieces");
+    photo(&d, "photo.jpg");
+    ok(&d, &["inscribe", "-o", "a.sg1", "photo.jpg"]);
+    ok(&d, &["scatter", "-o", "pieces", "a.sg1"]);
+    let o = scry(
+        &d,
+        "pieces/piece-002.sgp",
+        0,
+        &[
+            "piece 3 of 16 of a Sigil Archive of photo.jpg",
+            "any 12 pieces rebuild it",
+            "checksum is good",
+        ],
+    );
+    assert!(!err(&o).contains("NOT recoverable"), "{}", err(&o));
+    let j = out(&sigil(&d, &["scry", "--json", "pieces/piece-002.sgp"]));
+    assert!(j.contains("\"what\":\"piece\""), "{j}");
+    assert!(
+        j.contains("\"piece\":{\"number\":3,\"total\":16,\"need\":12,\"intact\":true}"),
+        "{j}"
+    );
+    // A damaged piece: exit 1, said plainly.
+    let mut p = fs::read(d.join("pieces/piece-002.sgp")).expect("read");
+    let mid = p.len() - 10;
+    p[mid] ^= 0xff;
+    fs::write(d.join("bad.sgp"), &p).expect("write");
+    scry(&d, "bad.sgp", 1, &["this piece is damaged"]);
+    fs::write(d.join("cut.sgp"), &p[..40]).expect("write");
+    let o = sigil(&d, &["scry", "cut.sgp"]);
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+
+    ok(&d, &["deluge", "--channel", "-o", "mana", "a.sg1"]);
+    let mut names: Vec<_> = fs::read_dir(d.join("mana"))
+        .expect("ls")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".mana"))
+        .collect();
+    names.sort();
+    let first = format!("mana/{}", names[0]);
+    scry(
+        &d,
+        &first,
+        0,
+        &[
+            "one Channel mana packet of a Sigil Archive of",
+            "packets (any ones",
+        ],
+    );
+    let m = fs::read(d.join(&first)).expect("read");
+    fs::write(d.join("cut.mana"), &m[..m.len() / 2]).expect("write");
+    scry(&d, "cut.mana", 1, &["damaged or unreadable"]);
+}
+
+#[test]
+fn codex_folders_are_named_and_still_point_to_doctor() {
+    let d = common::scratch("identify-codex");
+    photo(&d, "live.jpg");
+    ok(&d, &["vault", "track", "live.jpg"]);
+    let o = scry(
+        &d,
+        "live.jpg.sigil",
+        1,
+        &["Codex: vault of a file \"live.jpg\", 1 version"],
+    );
+    assert!(
+        err(&o).contains("This folder is a Codex. Check it with: sigil doctor"),
+        "{}",
+        err(&o)
+    );
+    ok(&d, &["log", "init", "book"]);
+    ok(&d, &["log", "append", "book.sigil", "live.jpg"]);
+    let o = scry(
+        &d,
+        "book.sigil",
+        1,
+        &["Codex: segment log \"book\", 1 entry"],
+    );
+    assert_eq!(row(&o, "Signed"), "no (unsigned log)");
+    ok(&d, &["constellation", "add", "sky.sigil", "live.jpg"]);
+    let o = scry(
+        &d,
+        "sky.sigil",
+        0,
+        &["Codex: constellation \"sky\", 1 file"],
+    );
+    assert_eq!(row(&o, "Status"), "healthy");
+}
+
+#[test]
+fn damaged_and_wrong_kind_input_fails_closed() {
+    let d = common::scratch("identify-damaged");
+    photo(&d, "photo.jpg");
+    ok(&d, &["inscribe", "-o", "a.sg1", "photo.jpg"]);
+    ok(
+        &d,
+        &["inscribe", "--pass", "pw-4", "-o", "w.sg1", "photo.jpg"],
+    );
+    let a = fs::read(d.join("a.sg1")).expect("read");
+    fs::write(d.join("cut.sg1"), &a[..a.len() / 3]).expect("write");
+    let o = scry(&d, "cut.sg1", 2, &[]);
+    assert_eq!(row(&o, "Status"), "NOT recoverable from this copy alone");
+    let w = fs::read(d.join("w.sg1")).expect("read");
+    fs::write(d.join("wcut.sg1"), &w[..w.len() / 2]).expect("write");
+    let o = scry(&d, "wcut.sg1", 2, &["name and size hidden inside the lock"]);
+    assert!(row(&o, "Locked").starts_with("yes, Ward"));
+    // Not a Sigil file at all: the plain message, no summary, same exit code.
+    fs::write(d.join("notes.txt"), b"just text\n").expect("write");
+    let o = sigil(&d, &["scry", "notes.txt"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(!err(&o).contains("What it is"), "{}", err(&o));
+    // Hostile headers for every family never panic or hang.
+    for magic in [&b"SGPC"[..], b"SGFT", b"SGDR", b"SGWK", b"SGIL", b"ATLS"] {
+        for tail in [0usize, 3, 200, 5000] {
+            let mut b = magic.to_vec();
+            b.extend((0..tail).map(|i| (i * 37 + 11) as u8));
+            fs::write(d.join("h.bin"), &b).expect("write");
+            let o = sigil(&d, &["scry", "h.bin"]);
+            assert_ne!(o.status.code(), Some(101), "{magic:?}/{tail}: {}", err(&o));
+            assert!(!err(&o).contains("panicked"), "{}", err(&o));
+        }
+    }
+}
+
+#[test]
+fn verify_shows_the_same_summary() {
+    let d = common::scratch("identify-verify");
+    photo(&d, "photo.jpg");
+    ok(
+        &d,
+        &["inscribe", "--mode", "seal", "-o", "a.sg1", "photo.jpg"],
+    );
+    let o = sigil(&d, &["verify", "a.sg1"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(
+        err(&o).contains("What it is:          Sigil Archive (Seal) of photo.jpg"),
+        "{}",
+        err(&o)
+    );
+    let j = out(&sigil(&d, &["verify", "--json", "a.sg1"]));
+    assert!(j.contains("\"about\":{\"schema\":1,\"what\":\"archive\",\"style\":\"seal\",\"name\":\"photo.jpg\""), "{j}");
+}
+
+#[test]
+fn scripts_without_a_terminal_see_the_old_output() {
+    let d = common::scratch("identify-quiet");
+    photo(&d, "photo.jpg");
+    ok(&d, &["inscribe", "-o", "a.sg1", "photo.jpg"]);
+    let run = |v: Option<&str>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_sigil"));
+        c.current_dir(&*d)
+            .args(["scry", "a.sg1"])
+            .stdin(Stdio::null());
+        match v {
+            Some(v) => c.env("SIGIL_SUMMARY", v),
+            None => c.env_remove("SIGIL_SUMMARY"),
+        };
+        c.output().expect("run sigil")
+    };
+    // Captured stderr is not a terminal: no summary unless SIGIL_SUMMARY=1.
+    for v in [None, Some("0")] {
+        let o = run(v);
+        assert_eq!(o.status.code(), Some(0));
+        assert!(!err(&o).contains("What it is"), "{}", err(&o));
+        assert!(out(&o).starts_with("ok  v2"), "{}", out(&o));
+    }
+    assert!(err(&run(Some("1"))).starts_with("What it is:"));
+    // --json carries the facts either way.
+    let mut c = Command::new(env!("CARGO_BIN_EXE_sigil"));
+    let o = c
+        .current_dir(&*d)
+        .args(["scry", "--json", "a.sg1"])
+        .env_remove("SIGIL_SUMMARY")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run sigil");
+    assert!(
+        out(&o).contains("\"about\":{\"schema\":1,\"what\":\"archive\""),
+        "{}",
+        out(&o)
+    );
+}

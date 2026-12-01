@@ -688,6 +688,20 @@ pub fn sgto_rewrap(block: &[u8], cek: &[u8; 32], edit: &SgtoEdit<'_>) -> Result<
     Ok((out, removed))
 }
 
+/// Which keys an SGTO block lets in, from its record kinds only (no record is opened):
+/// `(identity-key records, has a passphrase record)`. `None` for a damaged block.
+pub fn sgto_lock_kinds(block: &[u8]) -> Option<(u32, bool)> {
+    let recs = sgto_records(block).ok()?;
+    let keys = recs
+        .iter()
+        .filter(|r| r.first() == Some(&KIND_X25519))
+        .count();
+    let pass = recs
+        .iter()
+        .any(|r| matches!(r.first(), Some(&KIND_PASS) | Some(&KIND_PASS_ARGON2ID)));
+    Some((u32::try_from(keys).ok()?, pass))
+}
+
 /// True when an SGTO block wraps the CEK for at least one X25519 recipient (records beyond
 /// the single optional passphrase wrap). A passphrase-only seal also carries SGTO now.
 pub fn sgto_has_recipients(block: &[u8]) -> bool {

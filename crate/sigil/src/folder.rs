@@ -827,7 +827,7 @@ fn encode_sealed(ver: u8, count: u32, body: &[u8]) -> Vec<u8> {
 }
 
 /// Bytes before a Warded Tome's body: `SGDR | 2 | count u32 | body_len u64`.
-const SEALED_HEAD_LEN: usize = 17;
+pub(crate) const SEALED_HEAD_LEN: usize = 17;
 
 /// The 17 bytes in front of a Warded Tome's body of `body_len` bytes.
 fn encode_sealed_head(ver: u8, count: u32, body_len: u64) -> [u8; SEALED_HEAD_LEN] {

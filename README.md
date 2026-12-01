@@ -149,6 +149,48 @@ Your repaired copy is rot.mended.sg1 (no -o given, so Sigil picked a new name ne
 To double-check the repaired copy: sigil verify rot.mended.sg1
 ```
 
+#### What is this file?
+
+When you run `scry` or `verify` yourself (in a terminal), the first lines say plainly what
+the file is. No key is needed and no passphrase is asked for:
+
+```
+$ sigil scry photo.jpg.sg1
+What it is:          Sigil Archive (Reflection) of photo.jpg, 2.9 MiB
+Locked:              no, anyone with the file can open it
+Opens without a key: yes
+Repair data:         Reflection: any 12 of its 16 pieces rebuild it (4 spare, so it survives losing about 25%)
+Signed:              no (no .sig file beside it)
+Features:            compressed; spare label copies (Keystone); a label copy in every piece (Ember)
+Status:              healthy
+
+ok  v2  live=16/16 need=12 merkle=closed keystone=intact orig=3000000 entropy=8000 name=photo.jpg
+attestation: none (no .sig beside this file)
+```
+
+A locked archive keeps its name and size inside the lock, so the summary says so instead
+of showing them:
+
+```
+What it is:          Sigil Archive (Reflection); name and size hidden inside the lock
+Locked:              yes, Ward: the passphrase OR an identity key opens it (encrypt-to, 1 key)
+Opens without a key: no, the key is needed
+```
+
+Other kinds are named the same way: `Sigil Archive (large file, 3 parts) of video.mp4`,
+`Tome (folder archive), 2 files` with its layout and whether file details are kept,
+`Codex: vault of a file "notes.txt", 4 versions`, `Codex: segment log "daily", 12 entries`,
+`piece 3 of 16 of a Sigil Archive of photo.jpg; any 12 pieces rebuild it with sigil gather`,
+and `one Channel mana packet of a Sigil Archive of 3.8 MiB`. A signed archive shows
+`Signed: yes, the signature matches this file; key 3f9c2a1b…8e7d6c5b`; the signature is
+checked, but whether that key belongs to someone you trust is for you to decide.
+
+The summary goes to stderr and only when stderr is a terminal, so scripts see the same
+output as before; `SIGIL_SUMMARY=1` always prints it and `SIGIL_SUMMARY=0` never does.
+`--json` always includes the same facts as an `about` object (`what`, `style`, `name`,
+`size`, `name_hidden`, `locked`, `lock`, `recipients`, `pieces`, `signed`, `signer`,
+`features`, `status`).
+
 `sigil --version` prints the version and the git commit it was built from, e.g.
 `sigil 0.9.0 (commit 1a2b3c4)` (`-dirty` after the SHA if the checkout had
 uncommitted changes, `unknown` when built without git, e.g. from a source tarball).

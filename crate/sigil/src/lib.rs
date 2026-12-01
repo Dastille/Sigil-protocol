@@ -28,6 +28,7 @@ pub mod fountain_loss;
 pub mod gc;
 mod gf;
 mod header;
+pub mod identify;
 pub mod input_check;
 mod keys;
 mod kit;
