@@ -6,7 +6,7 @@
 
 - New opt-in shared-file layout for folder vaults: `sigil vault track --shared FOLDER`
   stores each distinct file once and shares it between versions, with one extra repair
-  piece per stored file (12 of 17). On a measured 8-version folder history the vault was
+  piece per stored file (for example 12 of 17). On a measured 8-version folder history the vault was
   83.5% smaller than the default layout. Reads check every fingerprint first and write
   nothing if any check fails. Unlocked folders and Reflection only for now; commands that
   do not support it yet refuse it. Codex layout 2 (additive): earlier versions of sigil refuse it

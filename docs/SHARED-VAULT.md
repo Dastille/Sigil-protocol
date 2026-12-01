@@ -67,11 +67,11 @@ photos.sigil/                    the vault Codex
 ## One extra repair piece per item
 
 One stored item can be used by many versions, so losing it would harm all of them. Every
-item therefore carries one extra repair piece: any 12 of 17 pieces rebuild it, instead
-of 12 of 16. The measurement in [CHUNK-SHARING.md](CHUNK-SHARING.md#results) shows that
+item therefore carries one more repair piece than a normal seal of the same size: for
+example any 12 of 17 pieces rebuild it, instead of 12 of 16. The measurement in [CHUNK-SHARING.md](CHUNK-SHARING.md#results) shows that
 one extra piece keeps the expected harm of a shared item no higher than that of an
-unshared one for up to 8 uses at a 1% loss chance per piece. The cost is about 6% more
-space per item. Version lists are used by one version only and keep the normal 12 of
+unshared one for up to 8 uses at a 1% loss chance per piece. The cost is at most about 6% more
+space per item (less for large files, which already have more pieces). Version lists are used by one version only and keep the normal 12 of
 16. Test `items_carry_one_extra_piece` checks the geometry and that every item opens
 with the standard reader.
 
@@ -85,8 +85,11 @@ touched. If any check fails, nothing is written and the command says which file 
   some other file placed under that name is refused (test `swapped_item_fails_closed`).
 * The rebuilt folder must match the version's folder fingerprint before it replaces the
   live folder.
-* Small damage is repaired from the repair pieces and the repaired copy is stored back,
-  but only after its fingerprint check passes (test `bit_flip_is_repaired`). Damage
+* Small damage is repaired from the repair pieces. For files up to 64 MiB the repaired
+  copy is also stored back, but only after its fingerprint check passes (test
+  `bit_flip_is_repaired`). Larger files are read a window at a time, so memory use
+  stays small, and are repaired on the way out with the same checks (test
+  `large_items_stream_with_checks`); their stored copy is left as it is. Damage
   beyond repair, a cut-off file, a missing file, a swapped list or a wrong fingerprint
   is refused (tests `heavy_damage_fails_closed`, `truncation_fails_closed`,
   `missing_item_fails_closed`, `swapped_list_fails_closed`,

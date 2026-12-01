@@ -26,7 +26,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -183,6 +183,31 @@ fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&part);
     }
     res
+}
+
+/// Move the finished file `part` to `out` without ever replacing a file at `out`: a hard
+/// link fails when `out` exists. Where hard links are not available (some USB file
+/// systems) it checks and renames, which leaves a very small window.
+pub(crate) fn place_new(part: &Path, out: &Path) -> Result<()> {
+    let taken = || {
+        err(format!(
+            "{} appeared meanwhile; nothing was written",
+            shown(out)
+        ))
+    };
+    match fs::hard_link(part, out) {
+        Ok(()) => {
+            let _ = fs::remove_file(part);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(taken()),
+        Err(_) => {
+            if out.exists() {
+                return Err(taken());
+            }
+            fs::rename(part, out).map_err(io)
+        }
+    }
 }
 
 // ---------------------------------------------------------------- detection
@@ -537,9 +562,6 @@ fn list_path(dir: &Path, n: u32) -> PathBuf {
     dir.join(LISTS_DIR).join(format!("v{n}.sg1"))
 }
 
-/// Open a sealed object read from the Codex: unseal, and when it is damaged, mend it in
-/// memory and keep the healed copy (written in one step) only if it opens. Returns the
-/// plain bytes and whether it was mended.
 /// Open a sealed object. A torn or damaged one is mended in memory; the healed bytes are
 /// returned so the caller can store them only after its own fingerprint check passes.
 fn open_sealed(raw: Vec<u8>) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
@@ -665,6 +687,72 @@ fn seal_item(src: &Path, dest: &Path, digest: &[u8; 32], size: u64) -> Result<()
     fs::rename(&part, dest).map_err(io)?;
     drop(guard);
     Ok(())
+}
+
+/// Items up to this size are opened in memory, so a repaired copy can be stored back.
+/// Larger ones are streamed to the output a bounded window at a time.
+const IN_MEMORY_MAX: u64 = 64 << 20;
+
+/// Writer that hashes and counts what passes through it.
+struct Hashing<'a, W: Write> {
+    inner: &'a mut W,
+    hash: sha2::Sha256,
+    len: u64,
+}
+
+impl<W: Write> Write for Hashing<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        sha2::Digest::update(&mut self.hash, &buf[..n]);
+        self.len += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Stream the item for `digest` into `out` (a fresh file in the stage), checking its
+/// size and fingerprint. `Ok(false)`: the stored copy needs the in-memory repair path.
+/// A failed check is an error; the stage is thrown away, so nothing reaches the live
+/// folder or an export.
+fn stream_item<W: Write>(
+    dir: &Path,
+    digest: &[u8; 32],
+    size: u64,
+    rel: &str,
+    out: &mut W,
+    scratch: &Path,
+) -> Result<bool> {
+    let p = item_path(dir, digest);
+    let missing = |e: String| {
+        err(format!(
+            "stored copy of {rel} is missing or unreadable ({e}); nothing was written"
+        ))
+    };
+    let meta = fs::symlink_metadata(&p).map_err(|e| missing(e.to_string()))?;
+    if !meta.file_type().is_file() {
+        return Err(missing("not a regular file".into()));
+    }
+    if meta.len() > item_cap(size) {
+        return Err(missing("larger than its limit".into()));
+    }
+    let mut w = Hashing {
+        inner: out,
+        hash: <sha2::Sha256 as sha2::Digest>::new(),
+        len: 0,
+    };
+    match crate::unseal_file_classic_verified(&p, &mut w, None, &[], &[], scratch) {
+        Ok(Some(_)) => {}
+        Ok(None) | Err(_) => return Ok(false),
+    }
+    let got: [u8; 32] = sha2::Digest::finalize(w.hash).into();
+    if w.len != size || got != *digest {
+        return Err(err(format!(
+            "stored copy of {rel} does not match its fingerprint; nothing was written"
+        )));
+    }
+    Ok(true)
 }
 
 /// Read, check and return the bytes of the item for `digest`. A damaged item within its
@@ -921,14 +1009,18 @@ fn build_tree(dir: &Path, v: &SharedVersion, stage: &Path) -> Result<usize> {
                     fs::copy(first, &out).map_err(io)?;
                     continue;
                 }
-                let (bytes, m) = fetch_item(dir, digest, *size, rel)?;
-                mended += usize::from(m);
                 let mut f = fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .open(&out)
                     .map_err(io)?;
-                f.write_all(&bytes).map_err(io)?;
+                if *size <= IN_MEMORY_MAX || !stream_item(dir, digest, *size, rel, &mut f, stage)? {
+                    let (bytes, m) = fetch_item(dir, digest, *size, rel)?;
+                    mended += usize::from(m);
+                    f.set_len(0).map_err(io)?;
+                    f.seek(std::io::SeekFrom::Start(0)).map_err(io)?;
+                    f.write_all(&bytes).map_err(io)?;
+                }
                 written.insert(*digest, out);
             }
         }
@@ -1093,13 +1185,7 @@ pub fn export(path: &Path, version_n: Option<u32>, out: &Path) -> Result<ExportR
             &[],
             &[],
         )?;
-        if out.exists() {
-            return Err(err(format!(
-                "{} appeared meanwhile; nothing was written",
-                shown(out)
-            )));
-        }
-        fs::rename(&part, out).map_err(io)
+        place_new(&part, out)
     })();
     let _ = fs::remove_dir_all(&stage);
     if res.is_err() {

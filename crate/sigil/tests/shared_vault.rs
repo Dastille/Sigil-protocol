@@ -450,6 +450,11 @@ fn unsupported_commands_refuse() {
     )
     .unwrap_err();
     assert!(e.to_string().contains("cannot be locked"), "{e}");
+    let live = t.path().join("album");
+    let e = sigil::vault_set_recipients(&live, &[]).unwrap_err();
+    assert!(e.to_string().contains("not available"), "{e}");
+    let e = sigil::vault_remove_version(&live, 1, None, false, false).unwrap_err();
+    assert!(e.to_string().contains("not available"), "{e}");
     // A single file cannot be a shared-file vault.
     fs::write(t.path().join("single.txt"), b"x").unwrap();
     let o = fails(t.path(), &["vault", "track", "--shared", "single.txt"]);
@@ -517,4 +522,35 @@ fn shared_uses_less_space_than_default() {
     let da = bytes_under(&container::with_suffix(&la));
     let db = bytes_under(&container::with_suffix(&lb));
     assert!(db * 3 < da, "shared {db} bytes vs default {da} bytes");
+}
+
+/// Files above 64 MiB are streamed from their stored copy (bounded memory) with the same
+/// size and fingerprint checks; damage within the repair budget is repaired on the way,
+/// and a swapped large item is refused.
+#[test]
+fn large_items_stream_with_checks() {
+    let t = common::scratch("sv-large");
+    let live = t.path().join("big");
+    fs::create_dir_all(&live).unwrap();
+    let big = noise(7, (64 << 20) + 4096);
+    fs::write(live.join("big.bin"), &big).unwrap();
+    fs::write(live.join("small.txt"), b"small\n").unwrap();
+    let codex = container::with_suffix(&live);
+    sigil::vault_track_shared(&live, Mode::Reflection, None, &[], &[]).unwrap();
+    let d1 = digest(&live);
+    let p = item_for(&codex, &big);
+    // Damage within budget: repaired on the way out.
+    let mut raw = fs::read(&p).unwrap();
+    for b in &mut raw[sigil::HEADER_SIZE + 1_000_000..sigil::HEADER_SIZE + 1_000_064] {
+        *b ^= 0xff;
+    }
+    fs::write(&p, &raw).unwrap();
+    fs::remove_dir_all(&live).unwrap();
+    sigil::vault_restore_ex(&live, Some(1), None, &[], &[], false).unwrap();
+    assert_eq!(digest(&live), d1);
+    // Swapped: a valid seal of other content under the large item's name.
+    let small = item_for(&codex, b"small\n");
+    fs::copy(&small, &p).unwrap();
+    fs::write(live.join("small.txt"), b"edit\n").unwrap();
+    restore_must_fail(&live, &codex, 1, "big.bin");
 }

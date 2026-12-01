@@ -811,7 +811,7 @@ the reason. When there are enough packets, `--partial` changes nothing.
 **Shared-file vaults.** `sigil vault track --shared FOLDER` starts a folder vault that
 stores each distinct file once and shares it between versions, instead of a whole Tome
 per version. On a measured 8-version history it was 83.5% smaller. Each stored file gets
-one extra repair piece (12 of 17), because one damaged copy would affect every version
+one extra repair piece (for example 12 of 17), because one damaged copy would affect every version
 that uses it. `sigil vault export -o FILE.sg1 FOLDER` writes any version, in either
 layout, as a standalone Tome. It is opt-in and unlocked only for now; existing vaults are
 unchanged. Details and limits: [docs/SHARED-VAULT.md](docs/SHARED-VAULT.md).

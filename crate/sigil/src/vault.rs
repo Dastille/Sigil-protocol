@@ -2242,7 +2242,7 @@ pub fn export(
     let part = crate::folder::scratch_beside(out, "part");
     let res = fs::copy(&seal, &part)
         .map_err(|e| crate::Error::Msg(format!("copy v{}: {e}", entry.n)))
-        .and_then(|_| fs::rename(&part, out).map_err(|e| crate::Error::Msg(e.to_string())));
+        .and_then(|_| crate::shared::place_new(&part, out));
     if res.is_err() {
         let _ = fs::remove_file(&part);
     }
