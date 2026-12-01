@@ -18,6 +18,13 @@
   moved into place only when complete. Without `--force` the move fails if the name was
   taken meanwhile, so a file that appears while Sigil runs is not replaced either. No format
   change.
+- `vault restore` on a single file no longer throws away unsaved edits. When the live file
+  matches no saved version, it is first committed as a new version (Reflection, the vault's
+  remembered recipients, and the passphrase given to restore), and the output says
+  `saved them first as vN`; `--json` adds `"saved_first"`. If that save fails, nothing is
+  restored. `--force` discards the edits, as it already did for folder vaults. The restored
+  file is now written in full and renamed into place instead of written over in place; a
+  live path that is a symbolic link is refused instead of written through.
 - Not covered yet: `sign` (rewrites `file.sg1.sig`), `deluge` and `scatter` (add pieces to a
   folder), `unseal --salvage` and constellation restores keep their earlier behaviour.
 
