@@ -24,7 +24,7 @@
 //! Without a UTF-8 locale (or with `SIGIL_ASCII=1`) the frame is plain ASCII.
 //! Stored names are shown escaped ([`crate::shown::name`]), so they cannot style the card.
 
-use crate::identify::{About, Label, Lock, Signed, TomePeek, Tone, What};
+use crate::identify::{About, Label, Lock, Signed, StarPeek, TomePeek, Tone, What};
 use std::collections::BTreeMap;
 
 /// Narrowest and widest card, in terminal columns.
@@ -2171,9 +2171,8 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
                     for (i, (kind, name, size)) in shown.iter().enumerate() {
                         let last = i + 1 == shown.len() && sky.stars.len() <= SHOW;
                         let branch = if last { y.last } else { y.tee };
-                        let peek = sky.peeks.get(i).and_then(|p| p.as_ref());
                         let star_name = crate::shown::name(name);
-                        if let Some(p) = peek {
+                        if let Some(StarPeek::Tome(p)) = sky.peeks.get(i) {
                             let bar = y.v_pad();
                             let child = if last { "   ".to_string() } else { bar };
                             let trail = vec![star_name];
@@ -2181,6 +2180,7 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
                             continue;
                         }
                         let missing = kind == "MISSING";
+                        let capped = matches!(sky.peeks.get(i), Some(StarPeek::Capped));
                         let bytes = size
                             .strip_suffix(" bytes")
                             .and_then(|b| b.parse::<u64>().ok());
@@ -2189,7 +2189,13 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
                             "MISSING" => "file",
                             _ => "file",
                         };
-                        let note = if missing { "(missing)" } else { "" };
+                        let note = if missing {
+                            "(missing)"
+                        } else if capped {
+                            "(list not opened)"
+                        } else {
+                            ""
+                        };
                         tree_line(
                             &mut out,
                             st,
@@ -2210,11 +2216,23 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
                         let mut ln = Ln::new();
                         ln.pad_to(LEFT);
                         ln.add(st, FRAME, y.last);
-                        ln.add(
-                            st,
-                            DIM,
-                            &format!(" {} {} more", y.ell, sky.stars.len() - SHOW),
-                        );
+                        let more = sky.stars.len() - SHOW;
+                        let capped = sky
+                            .peeks
+                            .iter()
+                            .filter(|p| matches!(p, StarPeek::Capped))
+                            .count();
+                        let tail = if capped == 0 {
+                            format!(" {} {} more", y.ell, more)
+                        } else {
+                            format!(
+                                " {} {} more · {} not opened",
+                                y.ell,
+                                more,
+                                count(capped as u64, "list", "lists")
+                            )
+                        };
+                        ln.add(st, DIM, &tail);
                         out.push(ln);
                     }
                 }
@@ -3164,7 +3182,7 @@ mod tests {
         sky.sky = Some(crate::identify::SkyFacts {
             title: "trips".into(),
             stars: vec![("star".into(), "summer.sg1".into(), "1000 bytes".into())],
-            peeks: vec![Some(crate::identify::TomePeek {
+            peeks: vec![StarPeek::Tome(crate::identify::TomePeek {
                 files: vec![
                     ("beach.jpg".into(), 100),
                     ("pier.jpg".into(), 200),
@@ -3293,7 +3311,7 @@ mod tests {
                 ("star".into(), "summer.sg1".into(), "1000 bytes".into()),
                 ("star".into(), "readme.txt".into(), "20 bytes".into()),
             ],
-            peeks: vec![None, None],
+            peeks: vec![StarPeek::None, StarPeek::None],
             total: 2,
             unique: 2,
         });
@@ -3406,7 +3424,7 @@ mod tests {
                 ("star".into(), "summer.sg1".into(), "1000 bytes".into()),
                 ("star".into(), "winter.sg1".into(), "2000 bytes".into()),
             ],
-            peeks: vec![None, None],
+            peeks: vec![StarPeek::None, StarPeek::None],
             total: 2,
             unique: 2,
         });
@@ -3452,5 +3470,56 @@ mod tests {
             "{head:?}"
         );
         assert!(s.contains("\x1b[1;38;2;51;162;110mArchive\x1b[0m"), "{s:?}");
+    }
+
+    #[test]
+    fn minimal_capped_star_is_marked_and_its_tree_is_not_drawn() {
+        let peek = crate::identify::TomePeek {
+            files: vec![("notes.txt".into(), 20)],
+            empty: vec![],
+            members: 1,
+            hidden: false,
+        };
+        let mut a = about(What::Constellation, Some(label(8, 16, Lock::None)));
+        a.sky = Some(crate::identify::SkyFacts {
+            title: "mixed".into(),
+            stars: vec![
+                ("star".into(), "summer.sg1".into(), "1000 bytes".into()),
+                ("star".into(), "winter.sg1".into(), "2000 bytes".into()),
+                ("star".into(), "readme.txt".into(), "12 bytes".into()),
+            ],
+            peeks: vec![StarPeek::Tome(peek), StarPeek::Capped, StarPeek::None],
+            total: 3,
+            unique: 3,
+        });
+        let s = strip(&minimal(&a, &plain(80, true), Some("mixed.sigil")));
+        assert!(s.contains("summer.sg1") && s.contains("notes.txt"), "{s}");
+        assert!(
+            s.contains("winter.sg1") && s.contains("(list not opened)"),
+            "{s}"
+        );
+        // The unopened star is not guessed at: no inner tree, and a plain file stays unmarked.
+        let winter = s.lines().find(|l| l.contains("winter.sg1")).unwrap_or("");
+        assert!(
+            winter.contains("(list not opened)") && !winter.contains("notes.txt"),
+            "{winter}\n{s}"
+        );
+        let readme = s.lines().find(|l| l.contains("readme.txt")).unwrap_or("");
+        assert!(!readme.contains("list not opened"), "{readme}\n{s}");
+        assert_eq!(s.matches("list not opened").count(), 1, "{s}");
+
+        // When the cap falls past the six stars the card lists, the leftover line says so.
+        let mut many = a.clone();
+        let sky = many.sky.as_mut().unwrap();
+        sky.stars = (1..=8)
+            .map(|i| ("star".into(), format!("s{i}.sg1"), "100 bytes".into()))
+            .collect();
+        sky.peeks = vec![StarPeek::None; 7];
+        sky.peeks.push(StarPeek::Capped);
+        sky.total = 8;
+        sky.unique = 8;
+        let s = strip(&minimal(&many, &plain(80, true), Some("mixed.sigil")));
+        assert!(s.contains("… 2 more · 1 list not opened"), "{s}");
+        assert!(!s.contains("s8.sg1"), "{s}");
     }
 }
