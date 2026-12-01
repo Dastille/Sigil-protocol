@@ -141,6 +141,13 @@
   Tested on plain and Warded Tomes in the default layout, with a one-seal or a chunked
   body, and on a plain `--no-file-details` Tome. Ordinary single archives with a damaged front open as before. Restoring the
   folder from such a copy is not done yet. No format change.
+- The same now holds for an older-layout Tome (`--old-tome-layout`, v1) whose first bytes
+  are lost. Before, `scry` found the first surviving member and said "needs repair", and
+  `unseal` and `mend` would have returned that one file instead of the folder. Now it is
+  refused as "Tome head lost" too, and the `--no-file-details` case has its own test. A
+  v1 Tome of a single file whose file name or member length (in front of the member) is
+  also lost cannot be told apart from one archive behind damaged bytes; it opens as that one file, with its stored
+  name and bytes.
 
 ### Measurements
 
