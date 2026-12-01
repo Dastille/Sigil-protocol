@@ -880,7 +880,8 @@ pub fn track_ex(
 ) -> Result<TrackReport> {
     if crate::shared::detect(live).is_some() {
         return Err(crate::Error::Msg(
-            "already tracked as a shared-file vault. Use `sigil vault commit` for a new version.".into(),
+            "already tracked as a shared-file vault. Use `sigil vault commit` for a new version."
+                .into(),
         ));
     }
     if live.is_dir() {
@@ -2158,7 +2159,8 @@ pub fn maybe_prune_after_commit(
     if crate::shared::detect(path).is_some() {
         if keep_override.is_some() || cold.is_some() || force_drop {
             return Err(crate::Error::Msg(
-                "--keep, --cold and --force-drop are not available for a shared-file vault yet".into(),
+                "--keep, --cold and --force-drop are not available for a shared-file vault yet"
+                    .into(),
             ));
         }
         return Ok(None);
@@ -2213,7 +2215,11 @@ pub fn track_shared(
 /// Write one version (default: tip) as a standalone `.sg1` at `out`, which opens without
 /// the vault. Default layout: a byte copy of that version's seal. Shared-file layout: a
 /// new Tome built from the checked items. Never overwrites `out`.
-pub fn export(path: &Path, version: Option<u32>, out: &Path) -> Result<crate::shared::ExportReport> {
+pub fn export(
+    path: &Path,
+    version: Option<u32>,
+    out: &Path,
+) -> Result<crate::shared::ExportReport> {
     if crate::shared::detect(path).is_some() {
         return crate::shared::export(path, version, out);
     }

@@ -98,8 +98,8 @@ pub mod rs_bench {
 }
 mod race;
 mod salvage;
-mod show;
 pub mod shared;
+mod show;
 mod soft_ratchet;
 mod staging;
 mod tome_guard;
@@ -195,14 +195,13 @@ pub use tome_guard::{
 };
 pub use vault::tip_seal_path as vault_tip_seal_path;
 pub use vault::{
-    cold_here as vault_cold_here, commit_ex as vault_commit_ex, export as vault_export,
-    track_shared as vault_track_shared,
-    commit_from_export_ex as vault_commit_from_export_ex,
+    cold_here as vault_cold_here, commit_ex as vault_commit_ex,
+    commit_from_export_ex as vault_commit_from_export_ex, export as vault_export,
     format_recipients as vault_format_recipients, get_recipients as vault_get_recipients,
     remove_version as vault_remove_version, restore_ex as vault_restore_ex,
     set_recipients as vault_set_recipients, track_ex as vault_track_ex,
-    tree_digest as vault_tree_digest, ChartKind as VaultChartKind,
-    RemoveVersionReport as VaultRemoveVersionReport,
+    track_shared as vault_track_shared, tree_digest as vault_tree_digest,
+    ChartKind as VaultChartKind, RemoveVersionReport as VaultRemoveVersionReport,
 };
 pub use vault::{
     commit as vault_commit, commit_from_export as vault_commit_from_export,
@@ -722,7 +721,13 @@ pub fn seal_kn_mds_to_opts(
     let pad = usize::try_from(meta.pad_len).map_err(|_| Error::Msg("padding too large".into()))?;
     inner.resize(inner.len() + pad, 0);
     // Part counts follow the ciphertext length (what is visible anyway), not the plain size.
-    let (k, n) = choose_kn_extra(mode, inner.len() as u64, piece_bytes, shards, opts.extra_repair);
+    let (k, n) = choose_kn_extra(
+        mode,
+        inner.len() as u64,
+        piece_bytes,
+        shards,
+        opts.extra_repair,
+    );
     let mut flags = mode.flag() | 2;
     if graph {
         flags |= 1 << 4;

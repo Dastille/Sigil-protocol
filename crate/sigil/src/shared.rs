@@ -32,7 +32,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::details::FileDetail;
 use crate::vault::{
-    ChartKind, Chart, CommitReport, Drift, RestoreReport, RetentionPolicy, StatusReport,
+    Chart, ChartKind, CommitReport, Drift, RestoreReport, RetentionPolicy, StatusReport,
     TrackReport, VersionEntry,
 };
 use crate::{hex32, sha256, sha256_path, Mode, Result};
@@ -139,8 +139,7 @@ pub struct ExportReport {
 
 /// Read a regular file (never a link or device) of at most `cap` bytes.
 fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| err(format!("{}: {e}", shown(path))))?;
+    let meta = fs::symlink_metadata(path).map_err(|e| err(format!("{}: {e}", shown(path))))?;
     if !meta.file_type().is_file() {
         return Err(err(format!("{} is not a regular file", shown(path))));
     }
@@ -154,9 +153,14 @@ fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>> {
     let f = fs::File::open(path).map_err(io)?;
     let mut out = Vec::new();
     // The file may grow after the size check: read at most cap + 1 bytes.
-    f.take(cap.saturating_add(1)).read_to_end(&mut out).map_err(io)?;
+    f.take(cap.saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(io)?;
     if out.len() as u64 > cap {
-        return Err(err(format!("{} grew past its limit while being read", shown(path))));
+        return Err(err(format!(
+            "{} grew past its limit while being read",
+            shown(path)
+        )));
     }
     Ok(out)
 }
@@ -185,8 +189,10 @@ fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<()> {
 
 /// True when `dir` holds a shared-file vault manifest.
 pub fn is_shared_codex(dir: &Path) -> bool {
-    let Ok(raw) = read_capped(&dir.join(crate::container::CONTAINER_FILE), MAX_MANIFEST_BYTES)
-    else {
+    let Ok(raw) = read_capped(
+        &dir.join(crate::container::CONTAINER_FILE),
+        MAX_MANIFEST_BYTES,
+    ) else {
         return false;
     };
     let Ok(text) = String::from_utf8(raw) else {
@@ -209,7 +215,9 @@ pub fn is_shared_codex(dir: &Path) -> bool {
             }
         }
     }
-    version == Some(CONTAINER_VERSION) && kind.as_deref() == Some("vault") && layout.as_deref() == Some(LAYOUT)
+    version == Some(CONTAINER_VERSION)
+        && kind.as_deref() == Some("vault")
+        && layout.as_deref() == Some(LAYOUT)
 }
 
 /// The live folder and Codex for `path` (the live folder or its `name.sigil/`), when it is a
@@ -277,7 +285,8 @@ fn modes_digest_of(entries: &[Entry]) -> [u8; 32] {
 
 fn parse_hex32(s: &str) -> Result<[u8; 32]> {
     let v = hex::decode(s).map_err(|_| err("SHARED chart: bad digest"))?;
-    v.try_into().map_err(|_| err("SHARED chart: bad digest length"))
+    v.try_into()
+        .map_err(|_| err("SHARED chart: bad digest length"))
 }
 
 fn render_chart(c: &SharedChart) -> String {
@@ -300,9 +309,13 @@ fn render_chart(c: &SharedChart) -> String {
 /// Parse a `SHARED` chart. Unknown `key=value` lines are ignored (additive); anything else
 /// that is not understood is refused.
 fn parse_chart(text: &str, live: &Path, dir: &Path) -> Result<SharedChart> {
-    let mut lines = text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#'));
+    let mut lines = text
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'));
     if lines.next().map(str::trim) != Some(CHART_MAGIC) {
-        return Err(err("SHARED chart: missing sigil-shared-vault=1 (not a shared-file vault chart)"));
+        return Err(err(
+            "SHARED chart: missing sigil-shared-vault=1 (not a shared-file vault chart)",
+        ));
     }
     let mut tip = None;
     let mut versions: Vec<SharedVersion> = Vec::new();
@@ -310,16 +323,24 @@ fn parse_chart(text: &str, live: &Path, dir: &Path) -> Result<SharedChart> {
     for line in lines {
         if let Some(rest) = line.strip_prefix("v ") {
             if versions.len() >= MAX_VERSIONS {
-                return Err(err(format!("SHARED chart lists more than {MAX_VERSIONS} versions")));
+                return Err(err(format!(
+                    "SHARED chart lists more than {MAX_VERSIONS} versions"
+                )));
             }
             let f: Vec<&str> = rest.split(' ').collect();
             if f.len() != 7 {
                 return Err(err("SHARED chart: malformed version line"));
             }
-            let num = |s: &str| s.parse::<u64>().map_err(|_| err("SHARED chart: bad number"));
-            let n = u32::try_from(num(f[0])?).map_err(|_| err("SHARED chart: bad version number"))?;
+            let num = |s: &str| {
+                s.parse::<u64>()
+                    .map_err(|_| err("SHARED chart: bad number"))
+            };
+            let n =
+                u32::try_from(num(f[0])?).map_err(|_| err("SHARED chart: bad version number"))?;
             if n == 0 || !seen.insert(n) {
-                return Err(err("SHARED chart: version numbers must be unique and above 0"));
+                return Err(err(
+                    "SHARED chart: version numbers must be unique and above 0",
+                ));
             }
             versions.push(SharedVersion {
                 n,
@@ -331,7 +352,11 @@ fn parse_chart(text: &str, live: &Path, dir: &Path) -> Result<SharedChart> {
                 list: parse_hex32(f[6])?,
             });
         } else if let Some(t) = line.strip_prefix("tip=") {
-            tip = Some(t.trim().parse::<u32>().map_err(|_| err("SHARED chart: bad tip"))?);
+            tip = Some(
+                t.trim()
+                    .parse::<u32>()
+                    .map_err(|_| err("SHARED chart: bad tip"))?,
+            );
         } else if line.contains('=') {
             continue;
         } else {
@@ -340,7 +365,9 @@ fn parse_chart(text: &str, live: &Path, dir: &Path) -> Result<SharedChart> {
     }
     let tip = tip.ok_or_else(|| err("SHARED chart: missing tip="))?;
     if !versions.iter().any(|v| v.n == tip) {
-        return Err(err("SHARED chart: the tip is not one of the listed versions"));
+        return Err(err(
+            "SHARED chart: the tip is not one of the listed versions",
+        ));
     }
     Ok(SharedChart {
         live: live.to_path_buf(),
@@ -352,9 +379,8 @@ fn parse_chart(text: &str, live: &Path, dir: &Path) -> Result<SharedChart> {
 
 /// Load the chart of the shared-file vault at `path` (live folder or Codex).
 pub fn load(path: &Path) -> Result<SharedChart> {
-    let (live, dir) = detect(path).ok_or_else(|| {
-        err(format!("{} is not a shared-file vault", shown(path)))
-    })?;
+    let (live, dir) =
+        detect(path).ok_or_else(|| err(format!("{} is not a shared-file vault", shown(path))))?;
     load_at(&live, &dir)
 }
 
@@ -364,7 +390,7 @@ fn load_at(live: &Path, dir: &Path) -> Result<SharedChart> {
     parse_chart(&text, live, dir)
 }
 
-fn version<'a>(c: &'a SharedChart, n: Option<u32>) -> Result<&'a SharedVersion> {
+fn version(c: &SharedChart, n: Option<u32>) -> Result<&SharedVersion> {
     let n = n.unwrap_or(c.tip);
     c.versions
         .iter()
@@ -454,7 +480,9 @@ fn parse_list(text: &str) -> Result<Vec<Entry>> {
             continue;
         }
         if out.len() >= MAX_ENTRIES {
-            return Err(err(format!("version list has more than {MAX_ENTRIES} entries")));
+            return Err(err(format!(
+                "version list has more than {MAX_ENTRIES} entries"
+            )));
         }
         let mode = |s: &str| u32::from_str_radix(s, 8).map_err(|_| bad());
         let secs = |s: &str| s.parse::<i64>().map_err(|_| bad());
@@ -512,20 +540,32 @@ fn list_path(dir: &Path, n: u32) -> PathBuf {
 /// Open a sealed object read from the Codex: unseal, and when it is damaged, mend it in
 /// memory and keep the healed copy (written in one step) only if it opens. Returns the
 /// plain bytes and whether it was mended.
-fn open_sealed(path: &Path, raw: Vec<u8>) -> Result<(Vec<u8>, bool)> {
+/// Open a sealed object. A torn or damaged one is mended in memory; the healed bytes are
+/// returned so the caller can store them only after its own fingerprint check passes.
+fn open_sealed(raw: Vec<u8>) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
     match crate::unseal_ex_keys(&raw, None, &[], &[]) {
-        Ok(plain) if !crate::work::star_torn(&raw) => Ok((plain, false)),
+        Ok(plain) if !crate::work::star_torn(&raw) => Ok((plain, None)),
         opened => match crate::pieces::mend_bytes(&raw) {
             Ok(healed) => {
                 let plain = crate::unseal_ex_keys(&healed, None, &[], &[])?;
-                write_atomic(path, &healed)?;
-                Ok((plain, true))
+                Ok((plain, Some(healed)))
             }
             Err(e) => match opened {
-                Ok(plain) => Ok((plain, false)),
+                Ok(plain) => Ok((plain, None)),
                 Err(_) => Err(e),
             },
         },
+    }
+}
+
+/// Store a healed copy over a damaged one, after the content passed its fingerprint check.
+fn keep_healed(path: &Path, healed: Option<Vec<u8>>) -> Result<bool> {
+    match healed {
+        Some(h) => {
+            write_atomic(path, &h)?;
+            Ok(true)
+        }
+        None => Ok(false),
     }
 }
 
@@ -533,7 +573,7 @@ fn read_list(dir: &Path, v: &SharedVersion) -> Result<(Vec<Entry>, bool)> {
     let p = list_path(dir, v.n);
     let raw = read_capped(&p, MAX_LIST_SEAL_BYTES)
         .map_err(|e| err(format!("version list for v{}: {e}", v.n)))?;
-    let (plain, mended) = open_sealed(&p, raw)
+    let (plain, healed) = open_sealed(raw)
         .map_err(|e| err(format!("version list for v{} cannot be opened: {e}", v.n)))?;
     if plain.len() > MAX_LIST_BYTES {
         return Err(err(format!("version list for v{} is too large", v.n)));
@@ -544,6 +584,7 @@ fn read_list(dir: &Path, v: &SharedVersion) -> Result<(Vec<Entry>, bool)> {
             v.n
         )));
     }
+    let mended = keep_healed(&p, healed)?;
     let text = String::from_utf8(plain).map_err(|_| err("version list is not UTF-8"))?;
     Ok((parse_list(&text)?, mended))
 }
@@ -618,7 +659,9 @@ fn seal_item(src: &Path, dest: &Path, digest: &[u8; 32], size: u64) -> Result<()
     if len != size || !item_present(&part, digest, size) {
         return Err(changed());
     }
-    fs::File::open(&part).and_then(|f| f.sync_all()).map_err(io)?;
+    fs::File::open(&part)
+        .and_then(|f| f.sync_all())
+        .map_err(io)?;
     fs::rename(&part, dest).map_err(io)?;
     drop(guard);
     Ok(())
@@ -628,15 +671,22 @@ fn seal_item(src: &Path, dest: &Path, digest: &[u8; 32], size: u64) -> Result<()
 /// repair budget is mended and the healed copy kept.
 fn fetch_item(dir: &Path, digest: &[u8; 32], size: u64, rel: &str) -> Result<(Vec<u8>, bool)> {
     let p = item_path(dir, digest);
-    let raw = read_capped(&p, item_cap(size))
-        .map_err(|e| err(format!("stored copy of {rel} is missing or unreadable ({e}); nothing was written")))?;
-    let (plain, mended) = open_sealed(&p, raw)
-        .map_err(|e| err(format!("stored copy of {rel} cannot be opened ({e}); nothing was written")))?;
+    let raw = read_capped(&p, item_cap(size)).map_err(|e| {
+        err(format!(
+            "stored copy of {rel} is missing or unreadable ({e}); nothing was written"
+        ))
+    })?;
+    let (plain, healed) = open_sealed(raw).map_err(|e| {
+        err(format!(
+            "stored copy of {rel} cannot be opened ({e}); nothing was written"
+        ))
+    })?;
     if plain.len() as u64 != size || sha256(&plain) != *digest {
         return Err(err(format!(
             "stored copy of {rel} does not match its fingerprint; nothing was written"
         )));
     }
+    let mended = keep_healed(&p, healed)?;
     Ok((plain, mended))
 }
 
@@ -646,10 +696,11 @@ fn fetch_item(dir: &Path, digest: &[u8; 32], size: u64, rel: &str) -> Result<(Ve
 /// The Codex is built in a hidden scratch folder and renamed into place at the end, so a
 /// failure leaves nothing behind.
 pub fn track(path: &Path) -> Result<TrackReport> {
-    let live = fs::canonicalize(path)
-        .map_err(|e| err(format!("{}: {e}", shown(path))))?;
+    let live = fs::canonicalize(path).map_err(|e| err(format!("{}: {e}", shown(path))))?;
     if !live.is_dir() {
-        return Err(err("a shared-file vault keeps a folder; give a folder to track"));
+        return Err(err(
+            "a shared-file vault keeps a folder; give a folder to track",
+        ));
     }
     let dir = crate::container::with_suffix(&live);
     if dir.exists() || crate::vault::legacy_vault_dir_for(&live).exists() {
@@ -672,8 +723,10 @@ pub fn track(path: &Path) -> Result<TrackReport> {
         fs::create_dir_all(stage.join(LISTS_DIR)).map_err(io)?;
         write_atomic(
             &stage.join(crate::container::CONTAINER_FILE),
-            format!("sigil-container={CONTAINER_VERSION}\nkind=vault\nname={name}\nlayout={LAYOUT}\n")
-                .as_bytes(),
+            format!(
+                "sigil-container={CONTAINER_VERSION}\nkind=vault\nname={name}\nlayout={LAYOUT}\n"
+            )
+            .as_bytes(),
         )?;
         let empty = SharedChart {
             live: live.clone(),
@@ -714,7 +767,12 @@ fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
-fn commit_into(live: &Path, dir: &Path, mut chart: SharedChart, force: bool) -> Result<CommitReport> {
+fn commit_into(
+    live: &Path,
+    dir: &Path,
+    mut chart: SharedChart,
+    force: bool,
+) -> Result<CommitReport> {
     if !live.is_dir() {
         return Err(err(format!("live folder {} is missing", shown(live))));
     }
@@ -728,14 +786,19 @@ fn commit_into(live: &Path, dir: &Path, mut chart: SharedChart, force: bool) -> 
         ));
     }
     if files.len() + empties.len() > MAX_ENTRIES {
-        return Err(err(format!("more than {MAX_ENTRIES} files and folders in one version")));
+        return Err(err(format!(
+            "more than {MAX_ENTRIES} files and folders in one version"
+        )));
     }
     let mut entries = Vec::with_capacity(files.len() + empties.len());
     let mut sources: HashMap<[u8; 32], (PathBuf, u64)> = HashMap::new();
     let mut total = 0u64;
     for (rel, p) in &files {
         if !path_ok(rel) {
-            return Err(err(format!("{} has a name a version list cannot hold", shown(p))));
+            return Err(err(format!(
+                "{} has a name a version list cannot hold",
+                shown(p)
+            )));
         }
         let meta = fs::metadata(p).map_err(io)?;
         let size = meta.len();
@@ -751,7 +814,10 @@ fn commit_into(live: &Path, dir: &Path, mut chart: SharedChart, force: bool) -> 
     }
     for (rel, p) in &empties {
         if !path_ok(rel) {
-            return Err(err(format!("{} has a name a version list cannot hold", shown(p))));
+            return Err(err(format!(
+                "{} has a name a version list cannot hold",
+                shown(p)
+            )));
         }
         let meta = fs::metadata(p).map_err(io)?;
         entries.push(Entry::Folder {
@@ -762,7 +828,9 @@ fn commit_into(live: &Path, dir: &Path, mut chart: SharedChart, force: bool) -> 
     let triples: Vec<(&str, u64, [u8; 32])> = entries
         .iter()
         .filter_map(|e| match e {
-            Entry::File { rel, size, digest, .. } => Some((rel.as_str(), *size, *digest)),
+            Entry::File {
+                rel, size, digest, ..
+            } => Some((rel.as_str(), *size, *digest)),
             Entry::Folder { .. } => None,
         })
         .collect();
@@ -790,10 +858,22 @@ fn commit_into(live: &Path, dir: &Path, mut chart: SharedChart, force: bool) -> 
         }
     }
     // 2. The version list, 3. the chart. A crash before 3 leaves only unreferenced files.
-    let next = chart.versions.iter().map(|v| v.n).max().unwrap_or(0).saturating_add(1);
+    let next = chart
+        .versions
+        .iter()
+        .map(|v| v.n)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
     let text = render_list(&entries);
     let list_digest = sha256(text.as_bytes());
-    let sealed = crate::seal(text.as_bytes(), Mode::Reflection, None, &format!("v{next}"), false)?;
+    let sealed = crate::seal(
+        text.as_bytes(),
+        Mode::Reflection,
+        None,
+        &format!("v{next}"),
+        false,
+    )?;
     fs::create_dir_all(dir.join(LISTS_DIR)).map_err(io)?;
     write_atomic(&list_path(dir, next), &sealed)?;
     chart.versions.push(SharedVersion {
@@ -993,7 +1073,10 @@ pub fn export(path: &Path, version_n: Option<u32>, out: &Path) -> Result<ExportR
     let c = load(path)?;
     let v = version(&c, version_n)?.clone();
     if out.exists() {
-        return Err(err(format!("{} already exists; nothing was written", shown(out))));
+        return Err(err(format!(
+            "{} already exists; nothing was written",
+            shown(out)
+        )));
     }
     let stage = stage_beside(out, "sigil-export");
     let part = crate::folder::scratch_beside(out, "part");
@@ -1011,7 +1094,10 @@ pub fn export(path: &Path, version_n: Option<u32>, out: &Path) -> Result<ExportR
             &[],
         )?;
         if out.exists() {
-            return Err(err(format!("{} appeared meanwhile; nothing was written", shown(out))));
+            return Err(err(format!(
+                "{} appeared meanwhile; nothing was written",
+                shown(out)
+            )));
         }
         fs::rename(&part, out).map_err(io)
     })();
@@ -1059,7 +1145,10 @@ mod tests {
     fn chart_refuses_malformed_and_round_trips() {
         let p = Path::new("/x");
         assert!(parse_chart("nope\n", p, p).is_err());
-        assert!(parse_chart(&format!("{CHART_MAGIC}\ntip=1\n"), p, p).is_err(), "tip not listed");
+        assert!(
+            parse_chart(&format!("{CHART_MAGIC}\ntip=1\n"), p, p).is_err(),
+            "tip not listed"
+        );
         let c = SharedChart {
             live: p.into(),
             dir: p.into(),
@@ -1079,10 +1168,19 @@ mod tests {
         let back = parse_chart(&render_chart(&c), p, p).unwrap();
         assert_eq!(back.versions, c.versions);
         assert_eq!(back.tip, 2);
-        let dup = format!("{}v 1 5 {} {} 10 1 {}\n", render_chart(&c), "00".repeat(32), "00".repeat(32), "00".repeat(32));
+        let dup = format!(
+            "{}v 1 5 {} {} 10 1 {}\n",
+            render_chart(&c),
+            "00".repeat(32),
+            "00".repeat(32),
+            "00".repeat(32)
+        );
         assert!(parse_chart(&dup, p, p).is_err(), "duplicate version");
         assert!(parse_chart(&format!("{}garbage\n", render_chart(&c)), p, p).is_err());
-        assert!(parse_chart(&format!("{}future-key=1\n", render_chart(&c)), p, p).is_ok(), "additive key");
+        assert!(
+            parse_chart(&format!("{}future-key=1\n", render_chart(&c)), p, p).is_ok(),
+            "additive key"
+        );
     }
 
     #[test]
@@ -1092,7 +1190,20 @@ mod tests {
             extra_repair: 1,
             ..Default::default()
         };
-        let one = crate::seal_kn_to_opts(&data, Mode::Reflection, None, "", false, "", &[], None, crate::DEFAULT_PIECE, &[], &opts).unwrap();
+        let one = crate::seal_kn_to_opts(
+            &data,
+            Mode::Reflection,
+            None,
+            "",
+            false,
+            "",
+            &[],
+            None,
+            crate::DEFAULT_PIECE,
+            &[],
+            &opts,
+        )
+        .unwrap();
         let plain = crate::seal(&data, Mode::Reflection, None, "", false).unwrap();
         let h1 = crate::header::read_header(&one[..crate::header::HEADER_SIZE]).unwrap();
         let h0 = crate::header::read_header(&plain[..crate::header::HEADER_SIZE]).unwrap();

@@ -6621,13 +6621,7 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             let recipients = load_recipients(&to)?;
             let wards = parse_wards(&ward, &ward_file, true)?;
             let report = if shared {
-                sigil::vault_track_shared(
-                    &path,
-                    mode.into(),
-                    pass.as_deref(),
-                    &recipients,
-                    &wards,
-                )?
+                sigil::vault_track_shared(&path, mode.into(), pass.as_deref(), &recipients, &wards)?
             } else {
                 vault_track_ex(&path, mode.into(), pass.as_deref(), &recipients, &wards)?
             };
@@ -6699,6 +6693,11 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                 (report, live)
             } else {
                 let path = path.ok_or("vault commit needs a live path, or --from-export DIR")?;
+                if (keep.is_some() || cold.is_some() || force_drop)
+                    && sigil::shared::detect(&path).is_some()
+                {
+                    return Err("--keep, --cold and --force-drop are not available for a shared-file vault yet".into());
+                }
                 let report = vault_commit_ex(
                     &path,
                     mode.into(),
