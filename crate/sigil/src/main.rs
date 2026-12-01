@@ -26,7 +26,9 @@ static JSON_EXTRA: std::sync::Mutex<String> = std::sync::Mutex::new(String::new(
 macro_rules! say_raw {
     ($($t:tt)*) => {
         // Stored names can carry terminal controls: print them escaped.
-        if HUMAN_TO_STDERR.load(std::sync::atomic::Ordering::Relaxed) {
+        if MINIMAL_SHOWN.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            // `sigil scry` showed its minimal view: the report is behind --details.
+        } else if HUMAN_TO_STDERR.load(std::sync::atomic::Ordering::Relaxed) {
             eprint!("{}", sigil::shown::line(&format!($($t)*)));
         } else {
             print!("{}", sigil::shown::line(&format!($($t)*)));
@@ -38,7 +40,9 @@ macro_rules! say_raw {
 macro_rules! say {
     ($($t:tt)*) => {
         // Stored names can carry terminal controls: print them escaped.
-        if HUMAN_TO_STDERR.load(std::sync::atomic::Ordering::Relaxed) {
+        if MINIMAL_SHOWN.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            // `sigil scry` showed its minimal view: the report is behind --details.
+        } else if HUMAN_TO_STDERR.load(std::sync::atomic::Ordering::Relaxed) {
             eprintln!("{}", sigil::shown::line(&format!($($t)*)));
         } else {
             println!("{}", sigil::shown::line(&format!($($t)*)));
@@ -47,6 +51,15 @@ macro_rules! say {
 }
 
 static JSON_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `sigil scry` without `--details` (and without `--json`): show the minimal view.
+static SCRY_MINIMAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The minimal view was shown to a person at a terminal, so the technical report (and the
+/// error headline it repeats) stays behind `--details`: 1 for an archive ("What you can
+/// try" is still printed), 2 for a piece, packet or Codex folder (its card already says
+/// what to do). Exit codes are unchanged.
+static MINIMAL_SHOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// True while a core command runs with `--json`.
 fn json_on() -> bool {
@@ -403,6 +416,8 @@ use std::process::{Command, Stdio};
 #[derive(Parser)]
 #[command(
     name = "sigil",
+    // The product name as branding (the version line); the command stays `sigil`.
+    display_name = "SIGIL",
     version = concat!(env!("CARGO_PKG_VERSION"), " (commit ", env!("SIGIL_GIT_COMMIT"), ")"),
     about = "Wrap a file so a damaged copy can still be restored, and so you can tell if it was swapped.",
     long_about = "Inscribe makes a .sg1 Sigil Archive. Scry checks it without unpacking. De-scribe gets the original back.\nDefault redundancy style is Reflection (~1.3× size, ~25% repair). Seal is opt-in for worse damage.\nFriendly start page (recipes + guide links): docs/START.md in the repo.\nNo command replaces an existing output unless you add --force; the input itself is never replaced.\nExit codes: 0 ok; 1 error, wrong or missing key, or the output already exists (nothing written); 2 not recoverable / too damaged (nothing written; includes a damaged Tome folder list) or usage error; 3 nothing could be checked; 4 repair skipped (too long, or you said no); 5 damaged, `sigil mend` repairs it (checked in memory; cannot open as-is); 6 damaged, repair not checked (time limit SIGIL_SCRY_PROBE_SECS, default 3 s): run `sigil mend`; 130 stopped with Ctrl-C.",
@@ -664,6 +679,10 @@ enum Cmd {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
+        /// Show the full card and the technical report (at a terminal the default is a
+        /// short view: kind, health, lock and a picture of how the file is built)
+        #[arg(long, short = 'v')]
+        details: bool,
         /// Key for a Warded Tome: list its (hidden) member names
         #[arg(value_parser = PassParser(false), long)]
         pass: Option<String>,
@@ -3119,7 +3138,14 @@ fn verify_cmd(
     } else if let Some(why) = sigil::damaged_tome_head(&input) {
         // Never read a Tome with a damaged head as a single archive (it would look repairable).
         if let Ok(about) = sigil::identify::about(&input) {
-            show_about(about, Some("NOT recoverable from this copy alone".into()));
+            show_about(
+                about,
+                &input,
+                Some((
+                    sigil::identify::Tone::Bad,
+                    "NOT recoverable from this copy alone".into(),
+                )),
+            );
         }
         return Err(hinted_err(
             not_recoverable(&why),
@@ -3812,7 +3838,40 @@ fn reword_input_error(
     e
 }
 
+/// `sigil --help`, `sigil help` and `sigil --version` at a terminal start with the Sigil mark
+/// (or the plain wordmark when the terminal is narrow). A pipe or file gets no logo and the
+/// text clap prints, unchanged. Never part of the `scry` view.
+fn show_brand_banner() {
+    use std::io::IsTerminal;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [arg] = args.as_slice() else { return };
+    let is_help = matches!(arg.as_str(), "-h" | "--help" | "help");
+    let is_version = matches!(arg.as_str(), "-V" | "--version");
+    if !(is_help || is_version) || !std::io::stdout().is_terminal() {
+        return;
+    }
+    let style = sigil::card::CardStyle::from_env(true, term_cols());
+    let style = sigil::card::CardStyle {
+        color: style.color && std::env::var_os("NO_COLOR").is_none(),
+        ..style
+    };
+    if is_version {
+        let side = vec![
+            format!("{} {}", sigil::logo::WORDMARK, env!("CARGO_PKG_VERSION")),
+            format!("commit {}", env!("SIGIL_GIT_COMMIT")),
+        ];
+        println!("{}", sigil::logo::banner(&style, &side));
+        std::process::exit(0);
+    }
+    // `SIGIL` beside the mark (under it when narrow), then the help text.
+    println!(
+        "{}\n",
+        sigil::logo::banner(&style, &[sigil::logo::WORDMARK.to_string()])
+    );
+}
+
 fn main() {
+    show_brand_banner();
     // Parse once without asking for a passphrase, to refuse a missing input first.
     DEFER_PROMPT.store(true, std::sync::atomic::Ordering::Relaxed);
     let early = Cli::try_parse().ok().and_then(|c| missing_input(&c.cmd));
@@ -3890,12 +3949,34 @@ fn main() {
                 .map(|h| h.exit_code)
                 .unwrap_or_else(|| classify_exit(&e.to_string()));
             // Error text can quote stored names: print control characters escaped.
-            if let Some(h) = hinted {
-                eprintln!("{}", sigil::shown::line(&h.msg));
-                if j.is_none() && !h.hints.is_empty() {
+            let minimal = MINIMAL_SHOWN.load(std::sync::atomic::Ordering::Relaxed);
+            if minimal == 2 {
+                // The minimal view already said what this piece, packet or folder is and
+                // what to do with it; the whole-archive verdict is behind --details.
+            } else if let Some(h) = hinted {
+                if minimal == 0 {
+                    eprintln!("{}", sigil::shown::line(&h.msg));
+                }
+                // The minimal view states facts only; the next steps are behind --details.
+                if j.is_none() && !h.hints.is_empty() && minimal == 0 {
                     eprintln!("\nWhat you can try:");
+                    use std::io::IsTerminal;
+                    let tty = std::io::stderr().is_terminal();
+                    let width = term_cols().unwrap_or(80).clamp(56, 100);
                     for opt in &h.hints {
-                        eprintln!("  - {}", sigil::shown::line(opt));
+                        let line = sigil::shown::line(opt);
+                        if tty {
+                            let parts = sigil::card::wrap(&line, width.saturating_sub(4));
+                            for (i, part) in parts.iter().enumerate() {
+                                if i == 0 {
+                                    eprintln!("  - {part}");
+                                } else {
+                                    eprintln!("    {part}");
+                                }
+                            }
+                        } else {
+                            eprintln!("  - {line}");
+                        }
                     }
                 }
             } else {
@@ -3981,52 +4062,134 @@ fn about_status(
     condition: &sigil::recovery::Condition,
     st: Option<&sigil::status::ScryStatus>,
     target: &Path,
-) -> String {
+) -> (sigil::identify::Tone, String) {
+    use sigil::identify::Tone;
     let mend = sigil::mend_out::mend_command(target);
     if condition.exit_code() == 0 {
         if let Some((ok, deep)) = DEEP_READ_STATUS.with(|c| c.borrow().clone()) {
             let repair = st.is_some_and(|s| s.verdict == sigil::status::Verdict::NeedsRepair);
             return match (ok, repair) {
-                (true, true) => format!("opens as it is, but needs repair (run: {mend}); {deep}"),
-                (true, false) => format!("healthy; {deep}"),
-                (false, _) => deep,
+                (true, true) => (
+                    Tone::Warn,
+                    format!("opens as it is, but needs repair (run: {mend}); {deep}"),
+                ),
+                (true, false) => (Tone::Good, format!("healthy; {deep}")),
+                // A key problem is not damage: neutral, not red.
+                (false, _) if deep.starts_with("structure checks out") => (Tone::Neutral, deep),
+                (false, _) => (Tone::Bad, deep),
             };
         }
     }
     match condition.exit_code() {
-        0 if st.is_some_and(|s| s.verdict == sigil::status::Verdict::NeedsRepair) => {
-            format!("opens as it is, but needs repair (run: {mend})")
-        }
-        0 => "healthy".into(),
-        2 => "NOT recoverable from this copy alone".into(),
-        6 => format!("damaged; repair not checked in time (run: {mend})"),
-        _ => format!("damaged; it can be repaired (run: {mend})"),
+        0 if st.is_some_and(|s| s.verdict == sigil::status::Verdict::NeedsRepair) => (
+            Tone::Warn,
+            format!("opens as it is, but needs repair (run: {mend})"),
+        ),
+        0 => (Tone::Good, "healthy".into()),
+        2 => (Tone::Bad, "NOT recoverable from this copy alone".into()),
+        6 => (
+            Tone::Warn,
+            format!("damaged; repair not checked in time (run: {mend})"),
+        ),
+        _ => (
+            Tone::Warn,
+            format!("damaged; it can be repaired (run: {mend})"),
+        ),
     }
 }
 
 /// Print the "What it is" summary on stderr (stdout keeps the detailed report scripts read)
 /// and add it to `--json` as `about`. Keyless and bounded (see [`sigil::identify`]).
-fn show_about(about: sigil::identify::About, status: Option<String>) {
-    let j = print_about(about, status);
+fn show_about(
+    about: sigil::identify::About,
+    input: &Path,
+    status: Option<(sigil::identify::Tone, String)>,
+) {
+    let j = print_about(about, input, status);
     json_extra(&j);
 }
 
 /// [`show_about`] without the JSON step: returns the `,"about":{...}` field to add later
 /// (after `report`, so existing `--json` field order is kept).
-fn print_about(mut about: sigil::identify::About, status: Option<String>) -> String {
-    about.status = status;
+fn print_about(
+    mut about: sigil::identify::About,
+    input: &Path,
+    status: Option<(sigil::identify::Tone, String)>,
+) -> String {
+    if let Some((tone, text)) = status {
+        about.tone = tone;
+        about.status = Some(text);
+    }
     let j = format!(",\"about\":{}", sigil::identify::to_json(&about));
     if !summary_on() {
         return j;
     }
-    use std::io::Write;
+    use std::io::{IsTerminal, Write};
     let mut err = std::io::stderr().lock();
+    let tty = std::io::stderr().is_terminal();
+    let card_env = std::env::var("SIGIL_SUMMARY").ok();
+    let forced = card_env.as_deref().map(str::trim);
+    if SCRY_MINIMAL.load(std::sync::atomic::Ordering::Relaxed)
+        && forced != Some("card")
+        && (tty || forced == Some("minimal"))
+    {
+        // `sigil scry` at a terminal: the minimal view. The report scripts read stays on
+        // stdout unless stdout is a terminal too (then it is behind --details).
+        let style = sigil::card::CardStyle::from_env(tty, term_cols());
+        let shown = input.to_str();
+        let _ = writeln!(err, "{}", sigil::card::minimal(&about, &style, shown));
+        if std::io::stdout().is_terminal() || forced == Some("minimal") {
+            let level = match about.what {
+                sigil::identify::What::Piece
+                | sigil::identify::What::Mana
+                | sigil::identify::What::CodexVault
+                | sigil::identify::What::CodexLog => 2,
+                _ => 1,
+            };
+            MINIMAL_SHOWN.store(level, std::sync::atomic::Ordering::Relaxed);
+        }
+        return j;
+    }
+    if tty || forced == Some("card") {
+        // A person at a terminal: the card. Stored names are escaped inside it, and its own
+        // color codes are only there when the style asks for them.
+        let style = sigil::card::CardStyle::from_env(tty, term_cols());
+        let _ = writeln!(
+            err,
+            "{}",
+            sigil::card::render(&about, &style, input.file_name().and_then(|n| n.to_str()),)
+        );
+        return j;
+    }
+    // Forced on without a terminal (SIGIL_SUMMARY=1 into a log): the plain aligned rows.
     for line in sigil::identify::render(&about).lines() {
         // A closed stderr (e.g. piped into `head`) must not stop the check itself.
         let _ = writeln!(err, "{}", sigil::shown::line(line));
     }
     let _ = writeln!(err);
     j
+}
+
+/// Width of the terminal on stderr: its window size, else `COLUMNS`.
+fn term_cols() -> Option<usize> {
+    #[cfg(unix)]
+    {
+        let mut ws = libc::winsize {
+            ws_row: 0,
+            ws_col: 0,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: TIOCGWINSZ only fills the winsize struct we pass; fd 2 is not changed.
+        let r = unsafe { libc::ioctl(2, libc::TIOCGWINSZ, &mut ws) };
+        if r == 0 && ws.ws_col > 0 {
+            return Some(usize::from(ws.ws_col));
+        }
+    }
+    std::env::var("COLUMNS")
+        .ok()
+        .and_then(|c| c.trim().parse().ok())
+        .filter(|&c: &usize| c > 0)
 }
 
 /// Whether to print the "What it is" summary: when stderr is a terminal (a person is
@@ -4040,7 +4203,7 @@ fn summary_on() -> bool {
         .as_deref()
         .map(str::trim)
     {
-        Some("1") => true,
+        Some("1") | Some("card") | Some("minimal") => true,
         Some("0") => false,
         _ => std::io::stderr().is_terminal(),
     }
@@ -4051,7 +4214,7 @@ fn summary_on() -> bool {
 /// the check then runs exactly as before (same report, same exit code), so this never
 /// returns an outcome of its own.
 fn about_non_archive(input: &Path) {
-    use sigil::identify::What;
+    use sigil::identify::{Tone, What};
     let resolved = sigil::container::sky_for_read(input);
     let probe = resolved.as_path();
     let kind = if probe.is_dir() {
@@ -4069,39 +4232,51 @@ fn about_non_archive(input: &Path) {
     if !kind {
         return;
     }
-    let Ok(about) = sigil::identify::about(input) else {
+    let Ok(mut about) = sigil::identify::about(input) else {
         return;
     };
     match about.what {
         What::CodexVault => {
-            let st = format!(
-                "not checked by scry (run: sigil doctor {})",
-                input.display()
-            );
-            show_about(about, Some(st));
+            let st = format!("run: sigil doctor {}", input.display());
+            show_about(about, input, Some((Tone::Neutral, st)));
         }
         What::CodexLog => {
-            let st = format!(
-                "not checked by scry (run: sigil log verify {})",
-                input.display()
-            );
-            show_about(about, Some(st));
+            let st = format!("run: sigil log verify {}", input.display());
+            show_about(about, input, Some((Tone::Neutral, st)));
         }
         What::Piece => {
             let st = match about.piece.as_ref().and_then(|p| p.intact) {
-                Some(true) => "this piece checks out; a piece is not a whole archive, so the check below fails: gather enough pieces with `sigil gather`",
-                Some(false) => "this piece is damaged; use other pieces",
-                None => "this piece could not be checked",
+                Some(true) => (Tone::Good, "this piece checks out; a piece is not a whole archive, so the check below fails: gather enough pieces with `sigil gather`"),
+                Some(false) => (Tone::Bad, "this piece is damaged; use other pieces"),
+                None => (Tone::Neutral, "this piece could not be checked"),
             };
-            show_about(about, Some(st.into()));
+            show_about(about, input, Some((st.0, st.1.into())));
         }
         What::Mana => {
+            // Packets beside this one: counted by name only (a bounded listing; none opened).
+            about.mana_beside = probe.parent().and_then(|d| {
+                let d = if d.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    d
+                };
+                let n = fs::read_dir(d)
+                    .ok()?
+                    .take(100_000)
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "mana"))
+                    .count();
+                Some(n as u64)
+            });
             let st = if about.mana.is_some() {
-                "this packet checks out; a packet is not a whole archive, so the check below fails: gather enough packets with `sigil gather`"
+                (Tone::Good, "this packet checks out; a packet is not a whole archive, so the check below fails: gather enough packets with `sigil gather`")
             } else {
-                "this packet is damaged or unreadable; use other packets"
+                (
+                    Tone::Bad,
+                    "this packet is damaged or unreadable; use other packets",
+                )
             };
-            show_about(about, Some(st.into()));
+            show_about(about, input, Some((st.0, st.1.into())));
         }
         _ => {}
     }
@@ -4136,9 +4311,47 @@ fn scry_verdict(
         if about.members.is_none() {
             about.members = st.and_then(|s| s.members);
         }
+        about.live = st.and_then(|s| s.mark.as_ref()).map(|m| m.live);
+        if matches!(
+            about.what,
+            sigil::identify::What::Constellation | sigil::identify::What::Atlas
+        ) {
+            about.sky = sigil::identify::SkyFacts::from_report(&text, 1000);
+            if let Some(sky) = about.sky.as_mut() {
+                sigil::fill_star_peeks(input, sky);
+            }
+        }
+        if about.what == sigil::identify::What::Tome {
+            // The files the report already lists (`file` / `nest  <path>  <n> bytes`).
+            about.tome_files = text
+                .lines()
+                .filter_map(|l| {
+                    l.strip_prefix("file  ")
+                        .or_else(|| l.strip_prefix("nest  "))
+                })
+                .filter_map(|r| {
+                    let (path, n) = r.rsplit_once("  ")?;
+                    let n = n.strip_suffix(" bytes")?.parse().ok()?;
+                    Some((path.to_string(), n))
+                })
+                .take(1000)
+                .collect();
+            if let Some(p) = sigil::list_tome_contents(input) {
+                if !p.hidden {
+                    if !p.files.is_empty() {
+                        about.tome_files = p.files;
+                    }
+                    about.tome_empty = p.empty;
+                    if about.members.is_none() {
+                        about.members = Some(p.members);
+                    }
+                }
+            }
+        }
         let target = star.or(mend_target).unwrap_or(input);
         Some(print_about(
             about,
+            input,
             Some(about_status(condition, st, target)),
         ))
     } else {
@@ -4904,7 +5117,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Scry {
             input,
-            json: _,
+            json,
+            details,
             pass,
             pass_file,
             talisman,
@@ -4913,6 +5127,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(w) = sigil::weak_random_warning(&input) {
                 eprintln!("warning: {w}");
             }
+            SCRY_MINIMAL.store(!details && !json, std::sync::atomic::Ordering::Relaxed);
             verify_cmd(
                 input,
                 pass.or(pass_file),

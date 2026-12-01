@@ -15,6 +15,7 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 mod attest;
 mod boot;
+pub mod card;
 mod cdc;
 mod chaos;
 mod classic;
@@ -32,6 +33,7 @@ pub mod identify;
 pub mod input_check;
 mod keys;
 mod kit;
+pub mod logo;
 mod mds;
 mod merkle;
 mod mount;
@@ -131,10 +133,11 @@ pub use classic::{
     MendPlan as ClassicMendPlan,
 };
 pub use constellation::{
-    add_to_constellation, is_atlas_file, is_constellation_dir, is_constellation_input,
-    is_constellation_mark, member_star_path as constellation_member_star, mend_atlas, pack_atlas,
-    pack_atlas_chart, pack_atlas_keys, remove_members as constellation_remove, scry_chart,
-    scry_constellation, scry_constellation_checked, scry_constellation_keys, unseal_constellation,
+    add_to_constellation, fill_star_peeks, is_atlas_file, is_constellation_dir,
+    is_constellation_input, is_constellation_mark, member_star_path as constellation_member_star,
+    mend_atlas, pack_atlas, pack_atlas_chart, pack_atlas_keys,
+    remove_members as constellation_remove, scry_chart, scry_constellation,
+    scry_constellation_checked, scry_constellation_keys, unseal_constellation,
     unseal_constellation_keys, AddOpts, AddReport, Chart, RemoveOpts as ConstellationRemoveOpts,
     RemoveReport as ConstellationRemoveReport,
 };
@@ -142,12 +145,12 @@ pub use folder::old_layout_requested as folder_old_layout_requested;
 pub use folder::{
     dir_report, inscribe_dir, inscribe_dir_old_layout, inscribe_dir_protected, inscribe_dir_to,
     inscribe_dir_to_names_visible, is_dir_pack, is_plain_dir_pack, is_sealed_dir_pack,
-    list_dir_pack, list_dir_pack_keys, looks_like_nest_name, mend_plain_dir, mend_sealed_dir,
-    read_dir_entry_star, scry_dir, scry_dir_checked, scry_dir_keys, seal_dir_names,
-    sealed_dir_body, sealed_dir_body_loc, tome_version, tree_skips, tree_skips_opts, unseal_dir,
-    unseal_dir_mend_keys, unseal_dir_mend_keys_opts, unseal_dir_only, unseal_dir_only_keys,
-    unseal_dir_only_keys_opts, DirEntry, SealNamesReport, SkipReason, SkipReport, Skipped,
-    TreeOpts, MAX_SKIPS_LISTED,
+    list_dir_pack, list_dir_pack_keys, list_tome_contents, looks_like_nest_name, mend_plain_dir,
+    mend_sealed_dir, peek_star_tome, read_dir_entry_star, scry_dir, scry_dir_checked,
+    scry_dir_keys, seal_dir_names, sealed_dir_body, sealed_dir_body_loc, tome_version, tree_skips,
+    tree_skips_opts, unseal_dir, unseal_dir_mend_keys, unseal_dir_mend_keys_opts, unseal_dir_only,
+    unseal_dir_only_keys, unseal_dir_only_keys_opts, DirEntry, SealNamesReport, SkipReason,
+    SkipReport, Skipped, TreeOpts, MAX_SKIPS_LISTED,
 };
 pub use fountain::{
     deluge_answer_report, deluge_fountain, deluge_fountain_opts, deluge_fountain_report,

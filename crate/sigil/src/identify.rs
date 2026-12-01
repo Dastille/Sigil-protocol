@@ -23,7 +23,7 @@ pub const TEXT_MAX: u64 = 16 << 20;
 /// Largest `.sig` file read (a Sigil signature is 100 bytes).
 pub const SIG_MAX: u64 = 4096;
 /// Name a Tome's inside (its body star) carries in its label.
-const TOME_BODY_NAME: &str = "folder.sgdr";
+pub(crate) const TOME_BODY_NAME: &str = "folder.sgdr";
 /// Largest piece body whose own checksum is checked.
 const PIECE_BODY_MAX: u64 = 64 << 20;
 
@@ -96,7 +96,7 @@ impl Lock {
         }
     }
 
-    fn line(self) -> String {
+    pub(crate) fn line(self) -> String {
         let keys = |n: u32| {
             if n == 1 {
                 "1 key".to_string()
@@ -363,6 +363,104 @@ pub struct About {
     pub signed: Signed,
     /// Plain status line, filled in by the caller from the checks it ran.
     pub status: Option<String>,
+    /// How good or bad [`About::status`] is, for the card's color and symbol.
+    pub tone: Tone,
+    /// Intact pieces `scry` found (of the label's total), when it checked them.
+    pub live: Option<u32>,
+    /// A Tome's files as `scry` already listed them: `(relative path, bytes)`.
+    pub tome_files: Vec<(String, u64)>,
+    /// Empty folders recorded in the Tome's file details, when readable without a key.
+    pub tome_empty: Vec<String>,
+    /// A constellation's list as `scry` already read it (card or atlas bag).
+    pub sky: Option<SkyFacts>,
+    /// Channel packet: `.mana` files in the same folder (counted, not opened).
+    pub mana_beside: Option<u64>,
+}
+
+/// A constellation's list, as `scry` reports it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkyFacts {
+    pub title: String,
+    /// `(where, name, size)`: where is `star` (own file found), `packed` (inside the
+    /// card), `atlas` (inside the bag) or `MISSING`.
+    pub stars: Vec<(String, String, String)>,
+    /// Inner Tome lists peeked from found, unlocked stars (same order as `stars`).
+    /// `None` means the star was not opened, or its payload is not a readable Tome.
+    pub peeks: Vec<Option<TomePeek>>,
+    /// Stars in the list.
+    pub total: u64,
+    /// Distinct contents among them (stars with the same content are stored once).
+    pub unique: u64,
+}
+
+/// A member's size in [`TomePeek::files`] when it has a Ward of its own: the size is inside
+/// that lock, and `0` would be a false size.
+pub const SIZE_UNKNOWN: u64 = u64::MAX;
+
+/// A Tome's folder list, read without a key when that is possible.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TomePeek {
+    /// Relative paths and sizes (`name` has no root folder; the pack does not store one).
+    pub files: Vec<(String, u64)>,
+    /// Empty folders from file details, when that block is readable.
+    pub empty: Vec<String>,
+    /// Member count (files), even when names are hidden.
+    pub members: u64,
+    /// True when the list is inside a lock and was not opened.
+    pub hidden: bool,
+}
+
+impl SkyFacts {
+    /// Parse the `constellation  title=..` / `star  <where>  <name>  <size>  <digest>` lines
+    /// of a constellation report (at most `max` stars).
+    pub fn from_report(text: &str, max: usize) -> Option<SkyFacts> {
+        let mut f = SkyFacts::default();
+        let head = text
+            .lines()
+            .find_map(|l| l.strip_prefix("constellation  "))?;
+        for part in head.split("  ") {
+            if let Some(v) = part.strip_prefix("title=") {
+                f.title = v.to_string();
+            } else if let Some(v) = part.strip_prefix("stars=") {
+                f.total = v.parse().ok()?;
+            } else if let Some(v) = part.strip_prefix("unique=") {
+                f.unique = v.parse().ok()?;
+            }
+        }
+        for l in text
+            .lines()
+            .filter_map(|l| l.strip_prefix("star  "))
+            .take(max)
+        {
+            let Some((kind, rest)) = l.split_once("  ") else {
+                continue;
+            };
+            let Some((rest, _digest)) = rest.rsplit_once("  ") else {
+                continue;
+            };
+            let (name, size) = match rest.rsplit_once("  ") {
+                Some((n, s)) => (n.to_string(), s.to_string()),
+                None => (rest.to_string(), String::new()),
+            };
+            f.stars.push((kind.to_string(), name, size));
+        }
+        Some(f)
+    }
+}
+
+/// How good or bad a status is. The card shows it as a symbol plus a word, and as a color
+/// only on a terminal that wants color.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    /// Healthy, or a piece / packet that checks out.
+    Good,
+    /// Opens, but needs repair; or damaged and repairable.
+    Warn,
+    /// Not recoverable from this copy, or a damaged piece / packet.
+    Bad,
+    /// Not checked here.
+    #[default]
+    Neutral,
 }
 
 impl About {
@@ -378,6 +476,12 @@ impl About {
             mana: None,
             signed: Signed::NotChecked,
             status: None,
+            tone: Tone::Neutral,
+            live: None,
+            tome_files: Vec::new(),
+            tome_empty: Vec::new(),
+            sky: None,
+            mana_beside: None,
         }
     }
 }
@@ -600,7 +704,7 @@ fn piece_facts(path: &Path) -> Option<PieceFacts> {
     Some(out)
 }
 
-fn style_name(m: Mode) -> &'static str {
+pub(crate) fn style_name(m: Mode) -> &'static str {
     match m {
         Mode::Glyph => "Glyph",
         Mode::Reflection => "Reflection",
@@ -675,7 +779,7 @@ fn files_count(n: u64) -> String {
     }
 }
 
-fn tome_layout(v: Option<u8>) -> (&'static str, Option<&'static str>) {
+pub(crate) fn tome_layout(v: Option<u8>) -> (&'static str, Option<&'static str>) {
     match v {
         Some(1) => (
             "old layout (folder list outside the repair data)",

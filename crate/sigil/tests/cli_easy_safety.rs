@@ -166,12 +166,12 @@ fn empty_passphrase_is_refused_everywhere() {
 fn version_flag() {
     let d = scratch("ver");
     let v = ok(&d, &["--version"]);
-    assert!(v.starts_with("sigil "), "{v}");
+    assert!(v.starts_with("SIGIL "), "{v}");
     assert!(v.contains(env!("CARGO_PKG_VERSION")), "{v}");
     // ... plus the git commit the build came from, or "unknown" (never a build failure).
     let line = v.trim_end();
     let tail = line
-        .strip_prefix(&format!("sigil {} (commit ", env!("CARGO_PKG_VERSION")))
+        .strip_prefix(&format!("SIGIL {} (commit ", env!("CARGO_PKG_VERSION")))
         .and_then(|t| t.strip_suffix(')'))
         .unwrap_or_else(|| panic!("{v}"));
     let sha = tail.strip_suffix("-dirty").unwrap_or(tail);

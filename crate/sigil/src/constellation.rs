@@ -1607,6 +1607,67 @@ pub(crate) fn with_extracted_atlas<T>(
     result
 }
 
+/// Bounded, keyless peek of each unlocked Tome star listed in `sky`.
+/// A constellation folder or card is walked in place; an atlas bag is unpacked
+/// into a scratch folder (stars copied as-is) and then removed.
+pub fn fill_star_peeks(input: &Path, sky: &mut crate::identify::SkyFacts) {
+    const ATLAS_PEEK_MAX: u64 = 64 * 1024 * 1024;
+    // However many stars the list has, at most this many are opened, and at most this many
+    // bytes of them in all (each star is also capped by `peek_star_tome`).
+    const PEEKS_MAX: usize = 64;
+    const PEEK_BYTES_MAX: u64 = 256 << 20;
+    let mut opened = 0usize;
+    let mut spent = 0u64;
+    let mut within_budget = |path: &Path| -> bool {
+        let len = fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX);
+        if opened >= PEEKS_MAX || spent.saturating_add(len) > PEEK_BYTES_MAX {
+            return false;
+        }
+        opened += 1;
+        spent += len;
+        true
+    };
+    sky.peeks = vec![None; sky.stars.len()];
+    let names: Vec<(usize, String)> = sky
+        .stars
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (kind, name, _))| {
+            if kind == "star" || kind == "packed" || kind == "atlas" {
+                Some((i, name.clone()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    if is_atlas_file(input) {
+        if fs::metadata(input).map(|m| m.len()).unwrap_or(u64::MAX) > ATLAS_PEEK_MAX {
+            return;
+        }
+        let _ = with_extracted_atlas(input, |dir| {
+            for (i, name) in &names {
+                if let Ok(path) = member_star_path(dir, name, None, &[]) {
+                    if within_budget(&path) {
+                        sky.peeks[*i] = crate::folder::peek_star_tome(&path);
+                    }
+                }
+            }
+            Ok(())
+        });
+        return;
+    }
+    for (i, name) in names {
+        if let Ok(path) = member_star_path(input, &name, None, &[]) {
+            if within_budget(&path) {
+                sky.peeks[i] = crate::folder::peek_star_tome(&path);
+            }
+        }
+    }
+}
+
 /// `sigil mend` for an atlas bag: unpack it, rebuild every star that is damaged but
 /// repairable (marks with `mend_bytes_ex`, large-file packs with `mend_pack_path`), and
 /// write a new bag with the same entries in the same order. Refuses (and writes nothing)

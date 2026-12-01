@@ -192,7 +192,7 @@ output as before; `SIGIL_SUMMARY=1` always prints it and `SIGIL_SUMMARY=0` never
 `features`, `status`).
 
 `sigil --version` prints the version and the git commit it was built from, e.g.
-`sigil 0.9.0 (commit 1a2b3c4)` (`-dirty` after the SHA if the checkout had
+`SIGIL 0.9.0 (commit 1a2b3c4)` (`-dirty` after the SHA if the checkout had
 uncommitted changes, `unknown` when built without git, e.g. from a source tarball).
 
 ### Repair: mend
