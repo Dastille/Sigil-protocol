@@ -788,7 +788,10 @@ other files' packets are reported and left alone), and writes nothing if it is a
 there. `--loss P` (for example `--loss 10%`) replaces `--extra`: Sigil works out
 how many spare packets to send so the chance the far side cannot rebuild without a
 resend is at most 1 in 10 000, assuming each packet is lost independently (no long
-outages); the math and its limits are in `crate/sigil/src/fountain_loss.rs`. `sigil gather` skips damaged or
+outages); the math and its limits are in `crate/sigil/src/fountain_loss.rs`. With neither
+`--loss` nor `--extra`, Channel plans for 10% loss, and every run prints how much loss its
+spare packets survive (`50 spare packets beyond the 245 needed (20.4% extra): survives
+losing about 10.0% of the packets on the way`). `sigil gather` skips damaged or
 stray packet files and, when short, says `have 4 of 10 needed, need 6 more`
 ([docs/FOUNTAIN-v2.md](docs/FOUNTAIN-v2.md)).
 
