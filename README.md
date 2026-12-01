@@ -949,6 +949,9 @@ needs its key, a member locked with its own `--ward` opens with `--ward-file PAT
 (without it, it fails as a key problem), and a nested Tome is listed under `skipped`, never counted as opened. Each
 failure carries a `cause`: `key-needed` or `wrong-key` (exit 1, a key problem, nothing shown
 damaged) or `damaged` (exit 2, NOT recoverable). Unknown errors count as `damaged`.
+The deep read runs before the summary is printed, so its `Status:` line (and `--json`
+`about.status`) covers it: `healthy; deep read opened 1 of 1 part(s) to their original
+bytes` only when every sampled part opened, and never `healthy` when one did not.
 
 ```sh
 sigil verify dump.sg1 --pass-file ~/.sigil-pass --read-data-subset 10% --json
