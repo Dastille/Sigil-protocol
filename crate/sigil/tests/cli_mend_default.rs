@@ -55,7 +55,7 @@ fn mended_files(dir: &Path) -> Vec<String> {
 
 fn seal(dir: &Path, data: &[u8], extra: &[&str]) {
     std::fs::write(dir.join("photo.bin"), data).expect("write");
-    let mut args = vec!["seal", "-o", "photo.sg1"];
+    let mut args = vec!["seal", "--force", "-o", "photo.sg1"];
     args.extend_from_slice(extra);
     args.push("photo.bin");
     let o = sigil(dir, &args);
@@ -193,8 +193,10 @@ fn tamper_cases_fail_closed() {
         seal(&d, &data, extra);
         let good = std::fs::read(d.join("photo.sg1")).expect("read");
         let unseal_args = |out: &str| -> Vec<String> {
+            // Each case reuses the same output name on purpose.
             let mut v = vec![
                 "unseal".to_string(),
+                "--force".into(),
                 "-o".into(),
                 out.into(),
                 "photo.mended.sg1".into(),

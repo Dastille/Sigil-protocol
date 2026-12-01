@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Safety
+
+- No command writes over a file that is already there unless you add `--force` (`-f`).
+  Before, `inscribe` / `seal`, `unseal`, `gather -o`, `keygen` and `seal-folder-names`
+  silently replaced an existing output, and `sigil inscribe -o notes.txt notes.txt`
+  replaced the file being wrapped with its own Sigil. Now they stop with exit 1, name the
+  file and write nothing. The input is never replaced, not even with `--force` (checked by
+  device and inode, so a link to it counts too). `keygen` checks the key and its `.pub`
+  before it makes anything.
+- De-scribing a Tome into a folder that already holds some of its files lists them (up to
+  ten) and writes nothing unless `--force` is given. Files that are not in the Tome are
+  never touched, and the archive being opened is never replaced.
+- Outputs are written into a hidden work folder (owner-only) next to the final name and
+  moved into place only when complete. Without `--force` the move fails if the name was
+  taken meanwhile, so a file that appears while Sigil runs is not replaced either. No format
+  change.
+- Not covered yet: `sign` (rewrites `file.sg1.sig`), `deluge` and `scatter` (add pieces to a
+  folder), `unseal --salvage` and constellation restores keep their earlier behaviour.
+
 ### Security
 
 - `ed25519-dalek` and `x25519-dalek` are now version 3, which brings in `curve25519-dalek`

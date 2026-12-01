@@ -3,10 +3,15 @@
 //!
 //! Every output file is first written in full to a hidden part file next to
 //! its destination (`.<name>.<pid>-<n>.sigil-part`), flushed and synced. Only
-//! when every member has unsealed and verified does [`Staging::commit`] rename
-//! the part files over their destinations. If anything fails before that, the
+//! when every member has unsealed and verified does [`Staging::commit`] move
+//! the part files to their destinations. If anything fails before that, the
 //! part files and every directory this restore created are removed when the
 //! [`Staging`] is dropped, and files that already existed are left untouched.
+//!
+//! A [`Staging::confined`] restore (a Tome) does not replace a file that is already
+//! there: commit lists every such file and places nothing, unless the caller asked to
+//! replace (`--force`). Without it each part file is placed by hard link, which fails if
+//! the name was taken meanwhile. The archive being restored is never replaced.
 //!
 //! Limits, stated plainly: the final renames are one per file, not one atomic
 //! step across the whole folder. If a rename itself fails part-way through
@@ -179,6 +184,10 @@ pub(crate) struct Staging {
         crate::details::FileDetail,
         crate::details::RestoreOpts,
     )>,
+    /// Commit may replace files that are already there (see [`Staging::replacing`]).
+    replace: bool,
+    /// Files commit never replaces, even with `replace` (the archive being restored).
+    keep: Vec<PathBuf>,
 }
 
 /// Error for a restore that would write through a symbolic link in its output folder.
@@ -193,15 +202,31 @@ impl Staging {
             seq: 0,
             root: None,
             dir_details: Vec::new(),
+            replace: true,
+            keep: Vec::new(),
         }
     }
 
     /// A staging whose writes all stay under `root`: no folder between `root` and a
     /// file it writes may be a symbolic link, and nothing outside `root` is written.
+    /// It never replaces a file that is already there unless [`Staging::replacing`] says so.
     pub(crate) fn confined(root: &Path) -> Self {
         let mut s = Self::new();
         s.root = Some(root.to_path_buf());
+        s.replace = false;
         s
+    }
+
+    /// Whether commit may replace files that are already there (`--force`).
+    pub(crate) fn replacing(mut self, replace: bool) -> Self {
+        self.replace = replace;
+        self
+    }
+
+    /// Never replace `input` (the archive being restored), not even when replacing.
+    pub(crate) fn keeping(mut self, input: &Path) -> Self {
+        self.keep.push(input.to_path_buf());
+        self
     }
 
     /// For a confined staging: refuse `dir` when it is outside the root, or when it or
@@ -340,8 +365,63 @@ impl Staging {
         Ok(())
     }
 
-    /// Rename every part file over its destination. Destinations that are
-    /// directories are refused before anything is renamed.
+    /// Before anything is placed: refuse a destination that is one of the kept inputs
+    /// (always), and, unless replacing, list destinations that are already there and stop.
+    fn refuse_existing(&self) -> Result<()> {
+        const SHOWN: usize = 10;
+        let keep: Vec<&Path> = self.keep.iter().map(PathBuf::as_path).collect();
+        let mut taken = Vec::new();
+        for (_, d) in &self.parts {
+            crate::out_guard::refuse_input(d, &keep)?;
+            if !self.replace && fs::symlink_metadata(d).is_ok() {
+                taken.push(d);
+            }
+        }
+        if taken.is_empty() {
+            return Ok(());
+        }
+        let mut list: Vec<String> = taken
+            .iter()
+            .take(SHOWN)
+            .map(|d| crate::shown::name(&d.to_string_lossy()))
+            .collect();
+        if taken.len() > SHOWN {
+            list.push(format!("and {} more", taken.len() - SHOWN));
+        }
+        Err(crate::Error::Msg(format!(
+            "{} file(s) to restore {} ({}). Nothing was restored. Restore into a new folder with -o, or add --force to replace them",
+            taken.len(),
+            crate::out_guard::EXISTS,
+            list.join(", ")
+        )))
+    }
+
+    /// Put one part file at `dest`: a rename when replacing, else a hard link that fails
+    /// if `dest` appeared meanwhile (check, then rename, on disks without hard links).
+    fn place(&self, part: &Path, dest: &Path) -> std::io::Result<()> {
+        if self.replace {
+            return fs::rename(part, dest);
+        }
+        let taken = || {
+            std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{} (it appeared while restoring)", crate::out_guard::EXISTS),
+            )
+        };
+        match fs::hard_link(part, dest) {
+            Ok(()) => {
+                let _ = fs::remove_file(part);
+                Ok(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(taken()),
+            Err(_) if fs::symlink_metadata(dest).is_ok() => Err(taken()),
+            Err(_) => fs::rename(part, dest),
+        }
+    }
+
+    /// Place every part file at its destination. Destinations that are directories are
+    /// refused before anything is placed; so are files that are already there, unless
+    /// replacing (see [`Staging::confined`]).
     pub(crate) fn commit(mut self) -> Result<()> {
         if let Some((_, d)) = self.parts.iter().find(|(_, d)| d.is_dir()) {
             return Err(crate::Error::Msg(format!(
@@ -349,9 +429,10 @@ impl Staging {
                 d.display()
             )));
         }
+        self.refuse_existing()?;
         let parts = std::mem::take(&mut self.parts);
         for (i, (part, dest)) in parts.iter().enumerate() {
-            if let Err(e) = fs::rename(part, dest) {
+            if let Err(e) = self.place(part, dest) {
                 // Drop removes the parts not yet placed.
                 self.parts = parts[i..].to_vec();
                 self.made.clear();

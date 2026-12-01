@@ -82,7 +82,10 @@ fn tome(d: &Path, files: usize, big: bool) -> Vec<u8> {
     if big {
         std::fs::write(d.join("f/large.bin"), data(9 * 1024 * 1024, 5)).expect("w");
     }
-    ok(d, &["seal", "--old-tome-layout", "f", "-o", "t.sg1"]);
+    ok(
+        d,
+        &["seal", "--force", "--old-tome-layout", "f", "-o", "t.sg1"],
+    );
     std::fs::read(d.join("t.sg1")).expect("r")
 }
 

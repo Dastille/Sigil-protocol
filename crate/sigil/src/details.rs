@@ -354,6 +354,10 @@ pub struct RestoreOpts {
     /// Apply stored modes exactly, set-user-ID, set-group-ID and sticky bits included,
     /// and without the umask limit. Off by default.
     pub exact_modes: bool,
+    /// Replace files that are already in the output folder (`--force`). Off by default:
+    /// a restore that would replace one lists them and writes nothing. The archive being
+    /// restored is never replaced.
+    pub replace: bool,
 }
 
 /// The mode a restored file gets: the stored permission bits limited by what the
