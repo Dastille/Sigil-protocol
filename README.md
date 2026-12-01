@@ -66,6 +66,21 @@ losing about a quarter of it (a 3 MB file became 4.0 MB: 16 pieces, any 12 rebui
 `--mode seal` uses about 2× space for about half. Old command names still work
 (`inscribe` = `seal`, `de-scribe` = `unseal`).
 
+When a name is wrong, Sigil says which one and what to do (exit 1, nothing written):
+
+```
+$ sigil inscribe phot.jpg
+Can't find phot.jpg. Check the name (similar names here: photo.jpg)
+
+$ sigil scry photo.jpg
+photo.jpg is not a Sigil Archive (.sg1). To wrap it: sigil inscribe photo.jpg
+
+$ sigil scry notes.txt.sigil
+notes.txt.sigil is a folder, not a file. This folder is a Codex. Check it with: sigil doctor notes.txt.sigil
+```
+
+A missing input is reported before any passphrase is asked for.
+
 ### Check: scry / verify
 
 ```
@@ -985,6 +1000,11 @@ See [docs/RELEASE-SIGNING-DESIGN.md](docs/RELEASE-SIGNING-DESIGN.md).
   The facet list itself is still uncoded: if it is damaged too, `mend` refuses, and now
   names framing when the list is intact but the prefixes are not. Reflection packs can still be
   refused when a chunk star is past its 25% repair budget.
+- "is not a Sigil Archive" looks for Sigil markers only in the first and last 1 MiB of a
+  file, and only after the normal read and header recovery failed; a heavily damaged
+  archive renamed to a non-Sigil name, with its markers only in the middle, would get that
+  message instead of the damage message. `mend` on such a file still exits 2 (as before),
+  not 1.
 - `sigil keygen -o me.sgk` with no `--pass` / `--passkey` still writes the secret identity
   unprotected (owner-only file, but plain bytes) so existing scripts keep working; it prints a
   warning. Use `--pass -` or `--passkey`. A passphrase-protected identity asks for its

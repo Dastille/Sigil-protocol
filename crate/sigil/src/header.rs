@@ -935,10 +935,12 @@ pub fn locate_header(file: &[u8]) -> Result<(Header, usize, bool)> {
     if let Some((h, prefix)) = locate_from_ember(file) {
         return Ok((h, prefix, true));
     }
-    Err(Error::Msg(
-        "header damaged and no Keystone, trailer, or Ember survived".into(),
-    ))
+    Err(Error::Msg(NO_HEADER_LEFT.into()))
 }
+
+/// [`locate_header`]'s error when neither the header nor any spare copy of it was found.
+pub(crate) const NO_HEADER_LEFT: &str =
+    "header damaged and no Keystone, trailer, or Ember survived";
 
 #[cfg(test)]
 mod tests {

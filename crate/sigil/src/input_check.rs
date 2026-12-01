@@ -1,0 +1,369 @@
+//! Plain messages for the most common input mistakes: a file name that does not exist, a
+//! folder where a file is expected (and a Codex in particular), and a file that is not a
+//! Sigil Archive at all.
+//!
+//! These only describe a mistake; they never decide whether an archive can be opened or
+//! repaired. The CLI checks [`missing`] before it asks for any passphrase, and uses
+//! [`folder`] and [`not_a_sigil`] only to reword an error the normal read already returned.
+//! Every probe here is bounded: at most [`NEARBY_SCAN_MAX`] folder entries and
+//! [`PROBE_BYTES`] bytes from each end of a file.
+
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+/// Most folder entries read when looking for names similar to a missing file.
+pub const NEARBY_SCAN_MAX: usize = 2048;
+
+/// Most similar names listed after "Check the name".
+pub const NEARBY_SHOWN_MAX: usize = 3;
+
+/// Bytes read from the start and from the end of a file when looking for Sigil markers.
+pub const PROBE_BYTES: u64 = 1024 * 1024;
+
+/// The read error when no header and no spare copy of it (Keystone, trailer, Ember) was
+/// found. A file that gives this and has no Sigil marker is worded by [`not_a_sigil`].
+pub const NO_HEADER_LEFT: &str = crate::header::NO_HEADER_LEFT;
+
+/// Names longer than this (in bytes) are not compared for similarity.
+const NAME_CMP_MAX: usize = 96;
+
+/// File name endings Sigil itself writes. A file with one of these is never called "not a
+/// Sigil Archive", however damaged it is.
+const SIGIL_ENDINGS: &[&str] = &[".sg1", ".sga", ".sgp", ".mana", ".sgwk", ".sgk", ".sig"];
+
+fn shown(p: &Path) -> String {
+    crate::shown::name(&p.to_string_lossy())
+}
+
+fn word(p: &Path) -> String {
+    crate::mend_out::shell_word(&p.to_string_lossy())
+}
+
+/// "Can't find X. Check the name" when `path` does not exist (not even as a dangling
+/// link) and is not the short name of a Codex next to it (`sky` for `sky.sigil/`).
+/// Up to [`NEARBY_SHOWN_MAX`] similar names from the same folder are listed. `None` when
+/// the path exists or cannot be checked for another reason (for example no permission).
+pub fn missing(path: &Path) -> Option<String> {
+    if path.as_os_str().is_empty() || path.as_os_str() == "-" {
+        return None;
+    }
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return None,
+    }
+    if crate::container::sky_for_read(path) != path {
+        return None;
+    }
+    let near = nearby_names(path);
+    Some(if near.is_empty() {
+        format!("Can't find {}. Check the name", shown(path))
+    } else {
+        format!(
+            "Can't find {}. Check the name (similar names here: {})",
+            shown(path),
+            near.join(", ")
+        )
+    })
+}
+
+/// Names in `path`'s folder that are close to its file name (edit distance 1 or 2, or 1
+/// for very short names), sorted, at most [`NEARBY_SHOWN_MAX`]. Reads at most
+/// [`NEARBY_SCAN_MAX`] entries; hidden names are skipped.
+fn nearby_names(path: &Path) -> Vec<String> {
+    let Some(want) = path.file_name().and_then(|n| n.to_str()) else {
+        return Vec::new();
+    };
+    if want.len() > NAME_CMP_MAX {
+        return Vec::new();
+    }
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    };
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let limit = if want.chars().count() <= 4 { 1 } else { 2 };
+    let mut hits: Vec<(usize, String)> = Vec::new();
+    for entry in rd.take(NEARBY_SCAN_MAX).flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with('.') || name.len() > NAME_CMP_MAX || name == want {
+            continue;
+        }
+        let d = edit_distance(want, name);
+        if d <= limit {
+            hits.push((d, name.to_string()));
+        }
+    }
+    hits.sort();
+    hits.into_iter()
+        .take(NEARBY_SHOWN_MAX)
+        .map(|(_, n)| crate::shown::name(&n))
+        .collect()
+}
+
+/// Levenshtein distance over chars. Callers bound both lengths by [`NAME_CMP_MAX`].
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let sub = prev[j] + usize::from(ca != cb);
+            cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+/// The message and "What you can try" lines for a folder given where a Sigil Archive
+/// file is expected. A Codex (`name.sigil/` with its manifest) points to `sigil doctor`;
+/// any other folder to `sigil inscribe` (make a Tome) and `sigil gather` (rebuild from
+/// pieces or mana). `None` when `path` is not a folder.
+pub fn folder(path: &Path) -> Option<(String, Vec<String>)> {
+    if !path.is_dir() {
+        return None;
+    }
+    if crate::container::is_container(path) {
+        return Some((
+            format!(
+                "{} is a folder, not a file. This folder is a Codex. Check it with: sigil doctor {}",
+                shown(path),
+                word(path)
+            ),
+            Vec::new(),
+        ));
+    }
+    Some((
+        format!(
+            "{} is a folder, not a file; this command reads a Sigil Archive (.sg1)",
+            shown(path)
+        ),
+        vec![
+            format!(
+                "To wrap the folder into a Sigil Archive (a Tome): sigil inscribe {}",
+                word(path)
+            ),
+            format!(
+                "If it holds .sgp pieces or Channel mana, rebuild from them: sigil gather {} -o <rebuilt.sg1>",
+                word(path)
+            ),
+        ],
+    ))
+}
+
+/// "X is not a Sigil Archive (.sg1). To wrap it: sigil inscribe X" when `path` is a
+/// regular file with no Sigil marker anywhere in its first and last [`PROBE_BYTES`]
+/// bytes, a name that does not end like a file Sigil writes (`.sg1`, `.sga`, …), and
+/// real content there: a file whose probed bytes are all one value (zero-filled, as a
+/// wiped or failed disk leaves an archive) is damage, not a different kind of file.
+///
+/// Only call this after the normal read (with its header, Keystone, trailer and Ember
+/// recovery) has already failed: it rewords that failure and never replaces it. Any
+/// read error, any marker, uniform bytes, or a Sigil-style name gives `None` (keep the
+/// original error).
+pub fn not_a_sigil(path: &Path) -> Option<String> {
+    let lower = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+    if SIGIL_ENDINGS.iter().any(|e| lower.ends_with(e)) {
+        return None;
+    }
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let (marker, uniform) = probe_bounded(path, meta.len()).ok()?;
+    if marker || uniform {
+        return None;
+    }
+    Some(format!(
+        "{} is not a Sigil Archive (.sg1). To wrap it: sigil inscribe {}",
+        shown(path),
+        word(path)
+    ))
+}
+
+/// Probe the first and last [`PROBE_BYTES`] bytes of the file: (a 4-byte Sigil marker
+/// is there, `SG` plus two capital letters or `SIGG` / `ATLS`; every probed byte has the
+/// same value, or there are none).
+fn probe_bounded(path: &Path, len: u64) -> std::io::Result<(bool, bool)> {
+    let mut f = fs::File::open(path)?;
+    let mut head = Vec::new();
+    (&mut f).take(PROBE_BYTES).read_to_end(&mut head)?;
+    let mut tail = Vec::new();
+    if len > PROBE_BYTES {
+        // Overlap by 3 bytes so a marker split across the two windows is still seen.
+        let start = len
+            .saturating_sub(PROBE_BYTES)
+            .max(PROBE_BYTES.saturating_sub(3));
+        f.seek(SeekFrom::Start(start))?;
+        f.take(PROBE_BYTES + 3).read_to_end(&mut tail)?;
+    }
+    let marker = has_marker(&head) || has_marker(&tail);
+    let first = head.first().copied();
+    let uniform = head.iter().chain(tail.iter()).all(|&b| Some(b) == first);
+    Ok((marker, uniform))
+}
+
+fn has_marker(buf: &[u8]) -> bool {
+    buf.windows(4).any(|w| {
+        (w[0] == b'S' && w[1] == b'G' && w[2].is_ascii_uppercase() && w[3].is_ascii_uppercase())
+            || w == b"SIGG"
+            || w == b"ATLS"
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("sigil-input-check-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn edit_distance_basics() {
+        assert_eq!(edit_distance("phot.jpg", "photo.jpg"), 1);
+        assert_eq!(edit_distance("abc", "abc"), 0);
+        assert_eq!(edit_distance("", "ab"), 2);
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+    }
+
+    #[test]
+    fn missing_names_the_file_and_similar_names_bounded() {
+        let d = scratch("missing");
+        for n in [
+            "photo.jpg",
+            "photos.jpg",
+            "phot.png",
+            "photo2.jpg",
+            "zzz.txt",
+        ] {
+            fs::write(d.join(n), b"x").unwrap();
+        }
+        let m = missing(&d.join("phot.jpg")).unwrap();
+        assert!(m.starts_with("Can't find "), "{m}");
+        assert!(m.contains("phot.jpg. Check the name"), "{m}");
+        assert!(m.contains("photo.jpg") && !m.contains("zzz.txt"), "{m}");
+        let listed = m.rsplit(": ").next().unwrap().trim_end_matches(')');
+        assert!(listed.split(", ").count() <= NEARBY_SHOWN_MAX, "{m}");
+        assert!(missing(&d.join("photo.jpg")).is_none());
+        let none = missing(&d.join("qqqqqqqq.bin")).unwrap();
+        assert!(!none.contains("similar"), "{none}");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn missing_scan_stops_at_the_count_limit() {
+        let d = scratch("many");
+        for i in 0..(NEARBY_SCAN_MAX + 50) {
+            fs::write(d.join(format!("f{i:05}.bin")), b"").unwrap();
+        }
+        let m = missing(&d.join("f00001.bix")).unwrap();
+        assert!(m.starts_with("Can't find "), "{m}");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn missing_skips_a_codex_short_name_and_dangling_links() {
+        let d = scratch("codex");
+        let c = d.join("sky.sigil");
+        crate::container::ensure(&c, "constellation", "sky").unwrap();
+        assert!(missing(&d.join("sky")).is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(d.join("gone"), d.join("link")).unwrap();
+            assert!(missing(&d.join("link")).is_none());
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn folder_messages() {
+        let d = scratch("folder");
+        assert!(folder(&d.join("nope")).is_none());
+        let plain = d.join("album");
+        fs::create_dir_all(&plain).unwrap();
+        let (m, hints) = folder(&plain).unwrap();
+        assert!(m.contains("is a folder, not a file"), "{m}");
+        assert!(
+            hints.iter().any(|h| h.contains("sigil inscribe")),
+            "{hints:?}"
+        );
+        let c = d.join("essay.txt.sigil");
+        crate::container::ensure(&c, "vault", "essay.txt").unwrap();
+        let (m, _) = folder(&c).unwrap();
+        assert!(
+            m.contains("This folder is a Codex. Check it with: sigil doctor "),
+            "{m}"
+        );
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn not_a_sigil_only_without_markers_and_sigil_names() {
+        let d = scratch("notsigil");
+        let jpg = d.join("photo.jpg");
+        fs::write(&jpg, b"\xff\xd8\xff\xe0 plain picture bytes").unwrap();
+        let m = not_a_sigil(&jpg).unwrap();
+        assert!(m.contains("is not a Sigil Archive (.sg1). To wrap it: sigil inscribe "));
+        // A Sigil-style name is never called "not a Sigil", whatever it holds.
+        let sg1 = d.join("wiped.sg1");
+        fs::write(&sg1, vec![0u8; 4096]).unwrap();
+        assert!(not_a_sigil(&sg1).is_none());
+        // A marker in the first or the last window keeps the original error.
+        let mut big = vec![0u8; (PROBE_BYTES as usize) * 3];
+        let n = big.len();
+        big[n - 10..n - 6].copy_from_slice(b"SGEM");
+        let tail = d.join("tail.bin");
+        fs::write(&tail, &big).unwrap();
+        assert!(not_a_sigil(&tail).is_none());
+        let mut head = vec![0u8; 8192];
+        head[100..104].copy_from_slice(b"SGIL");
+        let headf = d.join("head.bin");
+        fs::write(&headf, &head).unwrap();
+        assert!(not_a_sigil(&headf).is_none());
+        // A marker only in the unread middle of a big file is not looked for (bounded).
+        let mut mid: Vec<u8> = (0..(PROBE_BYTES as usize) * 3)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let at = PROBE_BYTES as usize + 1000;
+        mid[at..at + 4].copy_from_slice(b"SGIL");
+        let midf = d.join("mid.bin");
+        fs::write(&midf, &mid).unwrap();
+        assert!(not_a_sigil(&midf).is_some());
+        // Zero-filled (or one repeated byte, or empty) is damage, not another kind of file.
+        for (n, body) in [
+            ("zeros.jpg", vec![0u8; 5000]),
+            ("ones.jpg", vec![0xffu8; 5000]),
+            ("empty.jpg", Vec::new()),
+        ] {
+            fs::write(d.join(n), &body).unwrap();
+            assert!(not_a_sigil(&d.join(n)).is_none(), "{n}");
+        }
+        assert!(not_a_sigil(&d).is_none());
+        assert!(not_a_sigil(&d.join("gone.jpg")).is_none());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_real_seal_renamed_is_never_called_not_a_sigil() {
+        let d = scratch("real");
+        let sealed =
+            crate::seal(b"hello there", crate::Mode::Reflection, None, "h", false).unwrap();
+        let mut wiped = sealed.clone();
+        wiped[..64].fill(0);
+        let p = d.join("renamed.jpg");
+        fs::write(&p, &wiped).unwrap();
+        assert!(not_a_sigil(&p).is_none());
+        fs::remove_dir_all(&d).unwrap();
+    }
+}
