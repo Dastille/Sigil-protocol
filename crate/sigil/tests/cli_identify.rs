@@ -559,58 +559,75 @@ fn the_card_names_the_kind_first_in_sections_and_falls_back_to_ascii() {
     let o = card_run(&d, "s.sg1", &utf8);
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     let e = err(&o);
-    let first: Vec<&str> = e.lines().take(4).collect();
+    let lines: Vec<&str> = e.lines().collect();
     assert!(
-        first[0] == "s.sg1 is healthy: 16 of 16 pieces intact (any 8 rebuild it).",
+        lines[0] == "s.sg1 is healthy: 16 of 16 pieces intact (any 8 rebuild it).",
         "{e}"
     );
-    assert!(first[1].starts_with('╭'), "{e}");
-    assert!(first[2].contains("SIGIL · Seal"), "{e}");
+    // Spine, not the boxed card: title + hairline, no section names, each fact once.
+    assert!(lines[1].is_empty(), "blank line after the lead: {e}");
     assert!(
-        first[2].contains("NO LOCK") && first[2].contains("✔ HEALTHY"),
+        lines[2] == "SIGIL · Seal" || lines[2].starts_with("SIGIL · Seal"),
         "{e}"
     );
-    assert!(first[3].contains("IDENTITY"), "{e}");
-    // One plain Lock row (no bare yes / no, no second row answering the opposite question).
-    assert!(row_has(&e, "Name", "photo.jpg"), "{e}");
-    assert!(row_has(&e, "Lock", "none"), "{e}");
+    assert!(
+        !lines[2].contains("NO LOCK")
+            && !lines[2].contains("HEALTHY")
+            && !lines[2].contains("healthy"),
+        "health and lock are not repeated on the title: {e}"
+    );
+    assert!(
+        !e.contains("IDENTITY")
+            && !e.contains("PROTECTION")
+            && !e.contains("INTEGRITY")
+            && !e.contains("FEATURES"),
+        "{e}"
+    );
+    assert!(!e.contains('╭') && !e.contains("NO LOCK"), "{e}");
+    // The file name is the `file` row (same language as default scry).
+    assert!(row_has(&e, "file", "photo.jpg"), "{e}");
+    assert!(row_has(&e, "lock", "none"), "{e}");
+    assert_eq!(
+        e.matches("healthy").count(),
+        1,
+        "health is said once, in the lead: {e}"
+    );
+    assert_eq!(
+        e.lines()
+            .filter(|l| l.trim_start().starts_with("lock"))
+            .count(),
+        1,
+        "lock is said once: {e}"
+    );
     assert!(!e.contains("anyone with the file"), "{e}");
-    assert!(row_has(&e, "Signed", "not signed"), "{e}");
+    assert!(!e.contains("Signed") && !e.contains("not signed"), "{e}");
     assert!(!e.contains("no .sig file"), "{e}");
     assert!(!e.contains("Without key") && !e.contains("UNLOCKED"), "{e}");
     no_bare_yes_no(&e);
-    let order: Vec<usize> = ["IDENTITY", "PROTECTION", "INTEGRITY", "FEATURES", "Details"]
-        .iter()
-        .map(|s| e.find(s).unwrap_or(usize::MAX))
-        .collect();
-    assert!(order.windows(2).all(|p| p[0] < p[1]), "{order:?} {e}");
     assert!(
         e.lines()
-            .any(|l| l.contains("Label ") && l.contains("4 copies + 1 in each piece")),
+            .any(|l| l.contains("label") && l.contains("4 copies + 1 in each piece")),
         "{e}"
     );
     assert!(!e.contains("Keystone") && !e.contains("Ember"), "{e}");
+    assert!(!e.contains("More: sigil scry --details"), "{e}");
     assert!(!e.contains('\x1b'), "no color without a terminal: {e:?}");
-    // The card frame is the same width on every line; the report scripts read is unchanged.
-    let frame: Vec<usize> = e
-        .lines()
-        .filter(|l| l.starts_with(['╭', '│', '├', '╰']))
-        .map(|l| l.chars().count())
-        .collect();
-    assert!(frame.iter().all(|&w| w == 90), "{frame:?}\n{e}");
+    // The report scripts still read is unchanged on a pipe.
     assert!(out(&o).starts_with("ok  v2"), "{}", out(&o));
 
-    // A locked archive: badge and words, no name.
+    // A locked archive: lock is the row, not a title badge; the name stays hidden.
     let o = card_run(&d, "w.sg1", &utf8);
     let e = err(&o);
+    let title = e.lines().find(|l| l.contains("SIGIL ·")).unwrap_or("");
     assert!(
-        e.lines()
-            .find(|l| l.contains("SIGIL ·"))
-            .is_some_and(|l| l.contains("LOCKED")),
+        title.contains("SIGIL ·") && !title.contains("LOCKED") && !title.contains("NO LOCK"),
         "{e}"
     );
-    assert!(row_has(&e, "Name, size", "hidden inside the lock"), "{e}");
-    assert!(row_has(&e, "Lock", "Ward passphrase"), "{e}");
+    assert!(
+        e.contains("(hidden)") || row_has(&e, "file", "(hidden)"),
+        "{e}"
+    );
+    assert!(row_has(&e, "lock", "Ward"), "{e}");
     assert!(
         !e.contains("needed to open") && !e.contains("Talisman"),
         "{e}"
@@ -623,32 +640,45 @@ fn the_card_names_the_kind_first_in_sections_and_falls_back_to_ascii() {
     let e = err(&o);
     assert!(e.is_ascii(), "{e}");
     assert!(
-        e.starts_with("s.sg1 is healthy:") && e.contains("+---") && e.contains("[ok] HEALTHY"),
+        e.starts_with("s.sg1 is healthy:") && e.contains("SIGIL - Seal"),
         "{e}"
     );
     assert!(
-        e.contains("SIGIL - Seal") && e.contains("Label          4 copies"),
+        !e.contains("+---") && !e.contains("[ok] HEALTHY") && !e.contains("HEALTHY"),
         "{e}"
     );
+    assert!(e.contains("label") && e.contains("4 copies"), "{e}");
     let o = card_run(
         &d,
         "s.sg1",
-        &[("LC_ALL", "C.UTF-8"), ("CLICOLOR_FORCE", "1")],
+        &[
+            ("LC_ALL", "C.UTF-8"),
+            ("CLICOLOR_FORCE", "1"),
+            ("COLORTERM", "truecolor"),
+            ("TERM", "xterm-256color"),
+        ],
     );
     let e = err(&o);
-    assert!(e.contains("\x1b[1;32m✔ HEALTHY\x1b[0m"), "{e:?}");
-    // The lead line is plain; color is for health (and the brand title), never the lock.
+    // Emerald on the bold SIGIL title (and the hairline), never a green HEALTHY or a lock badge.
+    assert!(e.contains("\x1b[1;38;2;51;162;110m"), "{e:?}");
+    assert!(!e.contains("\x1b[1;32m✔ HEALTHY\x1b[0m"), "{e:?}");
+    assert!(!e.contains("HEALTHY") && !e.contains("NO LOCK"), "{e:?}");
+    // The lead line is plain when the file is healthy; colour is only for a problem.
     let lead = e.lines().next().unwrap_or("");
     assert!(
         lead.starts_with("s.sg1 is healthy:") && !lead.contains('\x1b'),
         "{lead:?}"
     );
-    assert!(e.contains("\x1b[1mNO LOCK\x1b[0m"), "{e:?}");
-    let lock = e.lines().find(|l| l.contains("Lock ")).unwrap_or_default();
+    let lock = e
+        .lines()
+        .find(|l| l.trim_start().starts_with("lock"))
+        .unwrap_or_default();
     assert!(
         !lock.contains("\x1b[32m") && !lock.contains("\x1b[38;5;214m"),
         "{lock:?}"
     );
+    // Section names, if any, are not gold (the boxed card used 38;5;179).
+    assert!(!e.contains("\x1b[38;5;179m"), "{e:?}");
     let o = card_run(
         &d,
         "s.sg1",
@@ -673,13 +703,19 @@ fn the_card_marks_damage_with_a_symbol_and_a_word() {
             .is_some_and(|l| l == "cut.sg1 is not recoverable from this copy alone."),
         "{e}"
     );
+    // The lead already said it; the title is not a second status badge.
+    let title = e.lines().find(|l| l.contains("SIGIL ·")).unwrap_or("");
     assert!(
-        e.lines()
-            .find(|l| l.contains("SIGIL ·"))
-            .is_some_and(|l| l.contains("✗ NOT RECOVERABLE")),
+        title.contains("SIGIL ·")
+            && !title.contains("NOT RECOVERABLE")
+            && !title.contains("HEALTHY"),
         "{e}"
     );
-    assert!(e.contains("✗ NOT recoverable from this copy alone"), "{e}");
+    assert_eq!(
+        e.matches("not recoverable from this copy alone").count(),
+        1,
+        "the verdict is said once: {e}"
+    );
     ok(&d, &["scatter", "-o", "pieces", "a.sg1"]);
     let o = card_run(&d, "pieces/piece-002.sgp", &[("LC_ALL", "C.UTF-8")]);
     let e = err(&o);
@@ -689,20 +725,13 @@ fn the_card_marks_damage_with_a_symbol_and_a_word() {
             .is_some_and(|l| l == "piece-002.sgp is the 3rd of 16 pieces; any 12 rebuild it."),
         "{e}"
     );
+    let title = e.lines().find(|l| l.contains("SIGIL ·")).unwrap_or("");
     assert!(
-        e.lines()
-            .find(|l| l.contains("SIGIL ·"))
-            .is_some_and(|l| l.contains("PIECE") && l.contains("✔ PIECE OK")),
+        title.contains("SIGIL · Piece") && !title.contains("PIECE OK"),
         "{e}"
     );
-    assert!(
-        row_has(&e, "Piece", "file piece-002.sgp, the 3rd of 16 pieces"),
-        "{e}"
-    );
-    assert!(
-        e.contains("✔ this piece is fine: any 12 of the 16 rebuild it"),
-        "{e}"
-    );
+    // Same pieces depiction as default scry: a caret under this piece, not a second badge.
+    assert!(e.contains("this piece (3rd)"), "{e}");
     assert!(!e.contains("checks it as if it were the whole file"), "{e}");
     // Command advice stays under "What you can try", not in the lead or the card.
     let card = e.split("What you can try").next().unwrap_or(&e);
@@ -829,7 +858,7 @@ fn the_minimal_view_shows_kind_health_lock_and_a_true_structure() {
     );
     assert!(e.lines().all(|l| l.len() <= 56), "{e}");
 
-    // --details: a plain lead, the full card, and the report scripts still read.
+    // --details: a plain lead, the Spine view, and the report scripts still read on a pipe.
     let o = minimal_run(&d, &["--details", "s.sg1"], &[("SIGIL_SUMMARY", "card")]);
     let e = err(&o);
     assert!(
@@ -839,12 +868,17 @@ fn the_minimal_view_shows_kind_health_lock_and_a_true_structure() {
         "{e}"
     );
     assert!(
-        e.contains("IDENTITY")
-            && e.contains("SIGIL · Seal")
+        e.contains("SIGIL · Seal")
             && !e.contains("Archive")
+            && !e.contains("IDENTITY")
+            && !e.contains("NO LOCK")
+            && !e.contains("HEALTHY")
+            && e.contains("label")
+            && e.contains("4 copies")
             && out(&o).starts_with("ok  v2"),
         "{e}"
     );
+    assert_eq!(e.matches("healthy").count(), 1, "health once: {e}");
     // --json is unchanged.
     let o = minimal_run(&d, &["--json", "s.sg1"], &[]);
     assert!(out(&o).starts_with("{\"ok\":true"), "{}", out(&o));

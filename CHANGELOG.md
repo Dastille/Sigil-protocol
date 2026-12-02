@@ -74,6 +74,17 @@
   say "Archive". Colour is still only for health and the brand title (the lead line
   and the lock are not coloured). The technical report scripts read on stdout is
   unchanged.
+- `sigil scry --details` now uses the same typography as the default `scry` view
+  (emerald `SIGIL` title and hairline, the same label column, the same pieces
+  picture), not the boxed card. The plain lead is kept. Health and lock are each
+  said once (in the lead, and in the `lock` row). A healthy status is uncoloured;
+  section names are not coloured. Colour on the lead is only for a problem
+  (`needs repair` amber, `not recoverable` red). The full part check is
+  unchanged; at a terminal (not `--json`, and not when stderr is piped) a
+  one-line progress indicator is written to stderr so a long check is not
+  mistaken for a hang. When stdout is a terminal, the technical report is a short
+  readable section; when stdout is piped, scripts still get the full report.
+  `--json` is unchanged.
 
 - Default `sigil scry` view: the title is `SIGIL ·` and the type in use (`Reflection`,
   `Seal`, `Glyph`, `Tome`, `Codex`, and the other kinds), not `Archive ·`. The word
