@@ -10,7 +10,7 @@
 //! │   Type         one file                                      │
 //! │   Name         photo.jpg                                     │
 //! ├─ PROTECTION ─────────────────────────────────────────────────┤
-//! │   Lock         none (anyone with the file can open it)       │
+//! │   Lock         none                                          │
 //! ...
 //! ╰──────────────────────────────────────────────────────────────╯
 //! ── Details (technical) ─────────────────────────────────────────
@@ -187,12 +187,7 @@ fn size_text(n: u64) -> String {
 }
 
 fn name_text(n: &str) -> String {
-    let shown = crate::shown::name(n);
-    if n.len() >= 16 {
-        format!("{shown} (the label keeps only the first 16 bytes of a name)")
-    } else {
-        shown
-    }
+    crate::shown::name(n)
 }
 
 fn count(n: u64, one: &str, many: &str) -> String {
@@ -208,15 +203,12 @@ fn repair_text(l: &Label) -> String {
     let style = crate::identify::style_name(l.mode);
     let spare = l.total.saturating_sub(l.need);
     if spare == 0 {
-        return format!(
-            "none ({style} style: all {} pieces are needed, so any damage loses data)",
-            l.total
-        );
+        return format!("none ({style} style: all {} pieces are needed)", l.total);
     }
     let pct = (u64::from(spare) * 100 + u64::from(l.total) / 2) / u64::from(l.total.max(1));
     format!(
-        "survives losing up to {spare} of {} pieces (about {pct}%); {style} style",
-        l.total
+        "{style}: any {} of {} pieces ({spare} spare, about {pct}%)",
+        l.need, l.total
     )
 }
 
@@ -243,24 +235,15 @@ fn keys(n: u32) -> String {
 fn lock_row(l: &Label, c: &mut Card) {
     let older = l.encrypted && !l.private_label;
     let tail = if older {
-        "; this older lock leaves the name and size readable"
+        "; name and size still readable"
     } else {
         ""
     };
     let text = match l.lock {
-        Lock::None => "none (anyone with the file can open it)".to_string(),
-        Lock::Passphrase => {
-            format!("Ward passphrase, needed to open (a Talisman key file works too){tail}")
-        }
-        Lock::Recipients(n) => {
-            format!(
-                "identity key (encrypt-to, {}) needed to open{tail}",
-                keys(n)
-            )
-        }
-        Lock::PassOrRecipients(n) => {
-            format!("passphrase OR identity key ({}) opens it{tail}", keys(n))
-        }
+        Lock::None => "none".to_string(),
+        Lock::Passphrase => format!("Ward passphrase{tail}"),
+        Lock::Recipients(n) => format!("identity key (encrypt-to, {}){tail}", keys(n)),
+        Lock::PassOrRecipients(n) => format!("passphrase or identity key ({}){tail}", keys(n)),
         Lock::Locked => "locked; which kind of key could not be read".to_string(),
         Lock::Unknown => "unknown (label unreadable)".to_string(),
     };
@@ -292,10 +275,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         name.filter(|n| !n.is_empty()),
         size,
     ) {
-        (None, None) if hidden => c.identity.push(row(
-            "Name, size",
-            "hidden inside the lock (the fingerprint too)",
-        )),
+        (None, None) if hidden => c.identity.push(row("Name, size", "hidden inside the lock")),
         (n, s) => {
             if let Some(n) = n {
                 c.identity.push(row("Name", name_text(n)));
@@ -317,12 +297,6 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
                 Some(l) => {
                     c.identity.push(row("Type", "one file"));
                     id_name_size(&mut c, l.name.as_deref(), l.size, l.private_label);
-                    if l.name.as_deref() == Some(crate::identify::TOME_BODY_NAME) {
-                        c.identity.push(row(
-                            "Note",
-                            "a Tome keeps its inside under that name: this may be a Tome whose head is damaged",
-                        ));
-                    }
                 }
                 None => {
                     c.identity
@@ -357,11 +331,6 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
                 c.identity.push(row("Files", count(n, "file", "files")));
             }
             let (layout, details) = crate::identify::tome_layout(a.tome_version);
-            let layout = if layout == "folder list inside the repair data" {
-                "folder list kept inside the repair data, so it can be rebuilt too"
-            } else {
-                layout
-            };
             c.identity.push(row("Layout", layout));
             if let Some(d) = details {
                 c.features.push(d.into());
@@ -404,10 +373,9 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
                 c.identity.push(row("Versions", n.to_string()));
             }
             match x.recipients {
-                Some(0) => c.protection.push(row(
-                    "Lock",
-                    "each version can have its own lock; a new version is unlocked unless you ask",
-                )),
+                Some(0) => c
+                    .protection
+                    .push(row("Lock", "each version can have its own lock")),
                 Some(n) => c.protection.push(row(
                     "Lock",
                     format!(
@@ -434,7 +402,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
                 Some(pk) => row(
                     "Signed",
                     format!(
-                        "every write must be signed by key {} (checked by `sigil log verify`, not here)",
+                        "every write must be signed by key {}",
                         crate::identify::short_key(&pk)
                     ),
                 ),
@@ -444,7 +412,6 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         }
         What::Piece => {
             c.title = "SIGIL · Piece".into();
-            c.details_note = Some("checks it as if it were the whole file");
             match &a.piece {
                 Some(p) => {
                     let nth = ordinal(p.number);
@@ -473,10 +440,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
                             c.identity.push(row("Original size", size_text(s)));
                         }
                     }
-                    let gather = format!(
-                        "any {} of the {} rebuild it (`sigil gather`)",
-                        p.need, p.total
-                    );
+                    let gather = format!("any {} of the {} rebuild it", p.need, p.total);
                     part_status = Some(match p.intact {
                         Some(true) => format!("this piece is fine: {gather}"),
                         Some(false) => {
@@ -493,18 +457,12 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         }
         What::Mana => {
             c.title = "SIGIL · Mana Packet".into();
-            c.details_note = Some("checks it as if it were the whole file");
             match &a.mana {
                 Some(m) => {
-                    c.identity.push(row(
-                        "Type",
-                        "one Channel mana packet, made by `sigil deluge --channel`",
-                    ));
+                    c.identity.push(row("Type", "one Channel mana packet"));
                     c.identity.push(row("Size", size_text(m.info.archive_len)));
                     let about_n = count(m.info.source_symbols, "packet", "packets");
-                    part_status = Some(format!(
-                        "this packet is fine: about {about_n} (any ones; a few extra make it near-certain) rebuild it (`sigil gather`)"
-                    ));
+                    part_status = Some(format!("this packet is fine: about {about_n} rebuild it"));
                 }
                 None => c.identity.push(row(
                     "Type",
@@ -546,13 +504,11 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         c.protection.push(row("Lock", "unknown (label unreadable)"));
     }
     match &a.signed {
-        Signed::None => c
-            .integrity
-            .push(row("Signed", "not signed (no .sig file beside it)")),
+        Signed::None => c.integrity.push(row("Signed", "not signed")),
         Signed::Valid(pk) => c.integrity.push(row(
             "Signed",
             format!(
-                "signature matches this file (key {}; check that you trust this key)",
+                "signature matches this file (key {})",
                 crate::identify::short_key(pk)
             ),
         )),
@@ -570,9 +526,11 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         let text = match (&part_status, a.tone) {
             (Some(p), Tone::Good) => p.clone(),
             (Some(p), _) if a.what == What::Piece => p.clone(),
-            _ => s.clone(),
+            _ => without_commands(s),
         };
-        c.integrity.push(toned("Status", text, a.tone));
+        if !text.is_empty() {
+            c.integrity.push(toned("Status", text, a.tone));
+        }
         let word = match (a.tone, part, a.what) {
             _ if s.starts_with("label checks out") => "LABEL OK",
             (Tone::Good, false, _) => "HEALTHY",
@@ -587,7 +545,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
             .push((word.into(), a.tone, a.tone != Tone::Neutral));
     }
     if c.features.is_empty() && matches!(a.what, What::Archive | What::LargeFile) {
-        c.features.push("none beyond the basics".into());
+        c.features.push("none".into());
     }
     c
 }
@@ -963,9 +921,177 @@ pub fn draw(c: &Card, st: &CardStyle) -> String {
     o.s
 }
 
+/// Drop a trailing ` (run: …)` command, or a status that is only a command.
+fn without_commands(text: &str) -> String {
+    let t = text.trim();
+    if t.starts_with("run:") {
+        String::new()
+    } else if let Some(i) = t.find(" (run:") {
+        t[..i].trim_end().to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+/// The file name as given, never a directory path.
+fn shown_file(file: Option<&str>) -> Option<String> {
+    file.and_then(|p| {
+        std::path::Path::new(p)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .map(crate::shown::name)
+    })
+}
+
+/// One plain lead line for the details view: the file, its state, and the key counts.
+/// Facts only: no commands, no directory path, no colour.
+fn lead_line(a: &About, file: Option<&str>) -> String {
+    let name = shown_file(file);
+    let who = name.as_deref().unwrap_or(match a.what {
+        What::Tome => "This Tome",
+        What::Piece => "This piece",
+        What::Mana => "This packet",
+        What::Constellation => "This constellation",
+        What::Atlas => "This atlas",
+        What::CodexVault => "This Codex",
+        What::CodexLog => "This log",
+        What::Archive | What::LargeFile => "This file",
+    });
+    let pieces = a.label.as_ref().map(|l| {
+        let live = a.live.unwrap_or(l.total);
+        if l.need == l.total {
+            format!("{live} of {} pieces intact (all are needed)", l.total)
+        } else {
+            format!(
+                "{live} of {} pieces intact (any {} rebuild it)",
+                l.total, l.need
+            )
+        }
+    });
+    let pieces_if_counted = |healthy_assumed: bool| -> Option<String> {
+        let l = a.label.as_ref()?;
+        if healthy_assumed || a.live.is_some() {
+            pieces.clone()
+        } else {
+            if l.need == l.total {
+                Some(format!("all {} pieces are needed", l.total))
+            } else {
+                Some(format!("any {} of {} pieces rebuild it", l.need, l.total))
+            }
+        }
+    };
+    match a.what {
+        What::Piece => match &a.piece {
+            Some(p) => {
+                let nth = ordinal(p.number);
+                let which = if p.number <= p.total {
+                    format!("the {nth} of {} pieces", p.total)
+                } else {
+                    format!("an extra piece, number {}", p.number)
+                };
+                format!("{who} is {which}; any {} rebuild it.", p.need)
+            }
+            None => format!("{who} is a piece."),
+        },
+        What::Mana => format!("{who} is one Channel packet."),
+        What::Tome => {
+            let health = health_word(a);
+            match a.members {
+                Some(n) => format!("{who} is a Tome: {}, {health}.", count(n, "file", "files")),
+                None => format!("{who} is a Tome, {health}."),
+            }
+        }
+        What::LargeFile => {
+            let health = health_word(a);
+            match a.large.as_ref() {
+                Some(f) => format!(
+                    "{who} is {health}: {}.",
+                    count(u64::from(f.parts), "part", "parts")
+                ),
+                None => format!("{who} is {health}."),
+            }
+        }
+        What::Constellation | What::Atlas => {
+            let kind = if a.what == What::Atlas {
+                "an atlas"
+            } else {
+                "a constellation"
+            };
+            let health = health_word(a);
+            match a.members {
+                Some(n) => format!("{who} is {kind}: {}, {health}.", count(n, "file", "files")),
+                None => format!("{who} is {kind}, {health}."),
+            }
+        }
+        What::CodexVault => {
+            let health = health_word(a);
+            match a.codex.as_ref().and_then(|c| c.count) {
+                Some(n) => format!(
+                    "{who} is a Codex: {}, {health}.",
+                    count(n, "version", "versions")
+                ),
+                None => format!("{who} is a Codex, {health}."),
+            }
+        }
+        What::CodexLog => {
+            let health = health_word(a);
+            match a.codex.as_ref().and_then(|c| c.count) {
+                Some(n) => format!(
+                    "{who} is a segment log: {}, {health}.",
+                    count(n, "entry", "entries")
+                ),
+                None => format!("{who} is a segment log, {health}."),
+            }
+        }
+        What::Archive => match a.tone {
+            Tone::Good => match pieces_if_counted(true) {
+                Some(p) => format!("{who} is healthy: {p}."),
+                None => format!("{who} is healthy."),
+            },
+            Tone::Warn => match pieces_if_counted(false) {
+                Some(p) => format!("{who} needs repair: {p}."),
+                None => format!("{who} needs repair."),
+            },
+            Tone::Bad => format!("{who} is not recoverable from this copy alone."),
+            Tone::Neutral
+                if a.status
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("label checks out")) =>
+            {
+                format!("{who}: the label checks out.")
+            }
+            Tone::Neutral => format!("{who} was not fully checked."),
+        },
+    }
+}
+
+fn health_word(a: &About) -> &'static str {
+    match a.tone {
+        Tone::Good => "healthy",
+        Tone::Warn => "needs repair",
+        Tone::Bad => "not recoverable from this copy alone",
+        Tone::Neutral
+            if a.status
+                .as_deref()
+                .is_some_and(|s| s.starts_with("label checks out")) =>
+        {
+            "label checks out"
+        }
+        Tone::Neutral => "not fully checked",
+    }
+}
+
 /// The card for `a`, drawn with `st`; `file` is the file name as given (see [`card`]).
+/// A plain lead line comes first; the technical report is printed after the card.
 pub fn render(a: &About, st: &CardStyle, file: Option<&str>) -> String {
-    draw(&card(a, file), st)
+    let body = draw(&card(a, file), st);
+    let lead = lead_line(a, file);
+    if lead.is_empty() {
+        body
+    } else {
+        format!("{lead}\n{body}")
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2548,14 +2674,17 @@ mod tests {
                 ("HEALTHY".into(), Tone::Good, true),
             ],
             identity: vec![row("Type", "one file"), row("Name", "photo.jpg")],
-            protection: vec![row("Lock", "none (anyone with the file can open it)")],
+            protection: vec![row("Lock", "none")],
             integrity: vec![
-                row("Repair data", "Seal: any 8 of its 16 pieces rebuild it (8 spare, so it survives losing about 50%)"),
+                row(
+                    "Repair data",
+                    "Seal: any 8 of 16 pieces (8 spare, about 50%)",
+                ),
                 toned("Status", "healthy", Tone::Good),
             ],
             features: vec![
                 "compressed".into(),
-                "Keystone: spare copies of the label, so a damaged front still reads".into(),
+                "Keystone: spare copies of the label".into(),
             ],
             details_note: None,
         }
@@ -3532,5 +3661,102 @@ mod tests {
         let s = strip(&minimal(&many, &plain(80, true), Some("mixed.sigil")));
         assert!(s.contains("… 2 more · 1 list not opened"), "{s}");
         assert!(!s.contains("s8.sg1"), "{s}");
+    }
+
+    #[test]
+    fn details_lead_is_a_plain_fact_and_never_a_directory_path() {
+        let a = about(What::Archive, Some(label(8, 16, Lock::None)));
+        let s = strip(&render(
+            &a,
+            &plain(80, true),
+            Some("/tmp/media/Photos/s.sg1"),
+        ));
+        let lead = s.lines().next().unwrap();
+        assert_eq!(
+            lead,
+            "s.sg1 is healthy: 16 of 16 pieces intact (any 8 rebuild it)."
+        );
+        assert!(
+            !lead.contains("media") && !lead.contains("Photos") && !lead.contains("/tmp"),
+            "{lead}"
+        );
+        assert!(!s.contains('\x1b'), "{s}");
+
+        let mut d = a.clone();
+        d.live = Some(14);
+        d.tone = Tone::Warn;
+        d.status = Some("opens as it is, but needs repair (run: sigil mend a.sg1)".into());
+        let s = strip(&render(&d, &plain(80, true), Some("a.sg1")));
+        assert_eq!(
+            s.lines().next(),
+            Some("a.sg1 needs repair: 14 of 16 pieces intact (any 8 rebuild it).")
+        );
+        assert!(!s.contains("run:"), "{s}");
+        assert!(
+            s.lines().any(|l| l.contains("Status")
+                && l.contains("opens as it is, but needs repair")
+                && !l.contains("run:")),
+            "{s}"
+        );
+
+        let mut bad = a.clone();
+        bad.tone = Tone::Bad;
+        bad.status = Some("NOT recoverable from this copy alone".into());
+        let s = strip(&render(&bad, &plain(80, true), Some("cut.sg1")));
+        assert_eq!(
+            s.lines().next(),
+            Some("cut.sg1 is not recoverable from this copy alone.")
+        );
+    }
+
+    #[test]
+    fn details_card_states_facts_only_and_the_title_never_says_archive() {
+        for what in [
+            What::Archive,
+            What::LargeFile,
+            What::Tome,
+            What::Constellation,
+            What::Atlas,
+            What::CodexVault,
+            What::CodexLog,
+            What::Piece,
+            What::Mana,
+        ] {
+            let c = card(&about(what, Some(label(12, 16, Lock::None))), Some("a.sg1"));
+            assert!(
+                c.title.starts_with("SIGIL") && !c.title.to_ascii_lowercase().contains("archive"),
+                "{}",
+                c.title
+            );
+        }
+        let a = about(What::Archive, Some(label(12, 16, Lock::None)));
+        let s = strip(&render(&a, &plain(80, true), Some("a.sg1")));
+        for gone in [
+            "anyone with the file",
+            "the label keeps only the first 16 bytes",
+            "sigil gather",
+            "sigil mend",
+            "What you can try",
+            "Archive",
+        ] {
+            assert!(!s.contains(gone), "{gone} in {s}");
+        }
+        assert!(
+            s.lines()
+                .any(|l| l.contains("Lock") && l.contains("none") && !l.contains("anyone")),
+            "{s}"
+        );
+        let long = "abcdefghijklmnopqrstuvwxyz";
+        let mut named = label(12, 16, Lock::None);
+        named.name = Some(long.into());
+        let c = card(&about(What::Archive, Some(named)), None);
+        let name = c
+            .identity
+            .iter()
+            .find(|r| r.key == "Name")
+            .map(|r| r.value.as_str())
+            .unwrap_or("");
+        assert!(name.starts_with("abcdefghijklmnop"), "{name}");
+        assert!(!name.contains("16 bytes"), "{name}");
     }
 }
