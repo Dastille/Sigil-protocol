@@ -428,3 +428,56 @@ fn per_file_wards_open_during_salvage() {
     assert!(msg.contains("lost") && msg.contains("a.txt"), "{msg}");
     assert!(!d.join("o2/a.txt").exists());
 }
+
+/// A big member (two large-file chunks) whose pack head and list name are damaged:
+/// salvage can find its first chunk alone. That chunk is the front of the file, not the
+/// file, so it is never written (not under its name, not under recovered-names/), and
+/// the report never says it was saved. Zeroes a stretch near the end of the Tome at
+/// several places, as the RAR/PAR2 comparison did.
+#[test]
+fn a_lone_chunk_of_a_big_member_is_never_written_as_saved() {
+    let d = common::scratch("salvage-lone-chunk");
+    let s = d.join("src/blobs");
+    std::fs::create_dir_all(&s).expect("mkdir");
+    std::fs::write(s.join("random-8m.bin"), noise(8 << 20, 7)).expect("w");
+    for i in 0..6u64 {
+        std::fs::write(s.join(format!("s{i}.bin")), noise(3_000, 100 + i)).expect("w");
+    }
+    let want = tree(&d.join("src"));
+    seal(&d, "t.sg1", &["--mode", "reflection"], false);
+    let raw = std::fs::read(d.join("t.sg1")).expect("r");
+    let total = raw.len();
+    let mut runs = 0;
+    for frac in [20usize, 10] {
+        for k in 32..40usize {
+            let a = total * k / 40;
+            let n = total / frac;
+            if a + n > total {
+                continue;
+            }
+            runs += 1;
+            let mut b = raw.clone();
+            b[a..a + n].fill(0);
+            let name = format!("d-{frac}-{k}.sg1");
+            std::fs::write(d.join(&name), &b).expect("w");
+            let out = format!("o-{frac}-{k}");
+            let o = sigil(
+                &d,
+                &["unseal", "--salvage", name.as_str(), "-o", out.as_str()],
+            );
+            let msg = text(&o);
+            assert!(matches!(code(&o), 0 | 2 | 7), "{name}: {msg}");
+            let p = d.join(&out);
+            if p.is_dir() {
+                for (k2, v) in tree(&p) {
+                    assert!(
+                        want.values().any(|w| *w == v),
+                        "{name}: {k2} ({} bytes) is not a whole source file\n{msg}",
+                        v.len()
+                    );
+                }
+            }
+        }
+    }
+    assert!(runs >= 10, "{runs}");
+}
