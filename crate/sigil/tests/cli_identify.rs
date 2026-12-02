@@ -559,24 +559,24 @@ fn the_card_names_the_kind_first_in_sections_and_falls_back_to_ascii() {
     let o = card_run(&d, "s.sg1", &utf8);
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     let e = err(&o);
-    let first: Vec<&str> = e.lines().take(3).collect();
-    assert!(first[0].starts_with('╭'), "{e}");
-    assert!(first[1].contains("SIGIL · Seal"), "{e}");
+    let first: Vec<&str> = e.lines().take(4).collect();
     assert!(
-        first[1].contains("NO LOCK") && first[1].contains("✔ HEALTHY"),
+        first[0] == "s.sg1 is healthy: 16 of 16 pieces intact (any 8 rebuild it).",
         "{e}"
     );
-    assert!(first[2].contains("IDENTITY"), "{e}");
+    assert!(first[1].starts_with('╭'), "{e}");
+    assert!(first[2].contains("SIGIL · Seal"), "{e}");
+    assert!(
+        first[2].contains("NO LOCK") && first[2].contains("✔ HEALTHY"),
+        "{e}"
+    );
+    assert!(first[3].contains("IDENTITY"), "{e}");
     // One plain Lock row (no bare yes / no, no second row answering the opposite question).
     assert!(row_has(&e, "Name", "photo.jpg"), "{e}");
-    assert!(
-        row_has(&e, "Lock", "none (anyone with the file can open it)"),
-        "{e}"
-    );
-    assert!(
-        row_has(&e, "Signed", "not signed (no .sig file beside it)"),
-        "{e}"
-    );
+    assert!(row_has(&e, "Lock", "none"), "{e}");
+    assert!(!e.contains("anyone with the file"), "{e}");
+    assert!(row_has(&e, "Signed", "not signed"), "{e}");
+    assert!(!e.contains("no .sig file"), "{e}");
     assert!(!e.contains("Without key") && !e.contains("UNLOCKED"), "{e}");
     no_bare_yes_no(&e);
     let order: Vec<usize> = ["IDENTITY", "PROTECTION", "INTEGRITY", "FEATURES", "Details"]
@@ -604,12 +604,15 @@ fn the_card_names_the_kind_first_in_sections_and_falls_back_to_ascii() {
     let o = card_run(&d, "w.sg1", &utf8);
     let e = err(&o);
     assert!(
-        e.lines().nth(1).is_some_and(|l| l.contains("LOCKED")),
+        e.lines()
+            .find(|l| l.contains("SIGIL ·"))
+            .is_some_and(|l| l.contains("LOCKED")),
         "{e}"
     );
     assert!(row_has(&e, "Name, size", "hidden inside the lock"), "{e}");
+    assert!(row_has(&e, "Lock", "Ward passphrase"), "{e}");
     assert!(
-        row_has(&e, "Lock", "Ward passphrase, needed to open"),
+        !e.contains("needed to open") && !e.contains("Talisman"),
         "{e}"
     );
     assert!(!e.contains("photo.jpg"), "{e}");
@@ -619,7 +622,10 @@ fn the_card_names_the_kind_first_in_sections_and_falls_back_to_ascii() {
     let o = card_run(&d, "s.sg1", &[("LC_ALL", "C"), ("LANG", "C")]);
     let e = err(&o);
     assert!(e.is_ascii(), "{e}");
-    assert!(e.starts_with("+---") && e.contains("[ok] HEALTHY"), "{e}");
+    assert!(
+        e.starts_with("s.sg1 is healthy:") && e.contains("+---") && e.contains("[ok] HEALTHY"),
+        "{e}"
+    );
     assert!(
         e.contains("SIGIL - Seal") && e.contains("Label          4 copies"),
         "{e}"
@@ -631,7 +637,12 @@ fn the_card_names_the_kind_first_in_sections_and_falls_back_to_ascii() {
     );
     let e = err(&o);
     assert!(e.contains("\x1b[1;32m✔ HEALTHY\x1b[0m"), "{e:?}");
-    // Color is for health only: the lock badge and the lock row keep the normal color.
+    // The lead line is plain; color is for health (and the brand title), never the lock.
+    let lead = e.lines().next().unwrap_or("");
+    assert!(
+        lead.starts_with("s.sg1 is healthy:") && !lead.contains('\x1b'),
+        "{lead:?}"
+    );
     assert!(e.contains("\x1b[1mNO LOCK\x1b[0m"), "{e:?}");
     let lock = e.lines().find(|l| l.contains("Lock ")).unwrap_or_default();
     assert!(
@@ -658,7 +669,13 @@ fn the_card_marks_damage_with_a_symbol_and_a_word() {
     let e = err(&o);
     assert!(
         e.lines()
-            .nth(1)
+            .next()
+            .is_some_and(|l| l == "cut.sg1 is not recoverable from this copy alone."),
+        "{e}"
+    );
+    assert!(
+        e.lines()
+            .find(|l| l.contains("SIGIL ·"))
             .is_some_and(|l| l.contains("✗ NOT RECOVERABLE")),
         "{e}"
     );
@@ -668,7 +685,13 @@ fn the_card_marks_damage_with_a_symbol_and_a_word() {
     let e = err(&o);
     assert!(
         e.lines()
-            .nth(1)
+            .next()
+            .is_some_and(|l| l == "piece-002.sgp is the 3rd of 16 pieces; any 12 rebuild it."),
+        "{e}"
+    );
+    assert!(
+        e.lines()
+            .find(|l| l.contains("SIGIL ·"))
             .is_some_and(|l| l.contains("PIECE") && l.contains("✔ PIECE OK")),
         "{e}"
     );
@@ -680,7 +703,13 @@ fn the_card_marks_damage_with_a_symbol_and_a_word() {
         e.contains("✔ this piece is fine: any 12 of the 16 rebuild it"),
         "{e}"
     );
-    assert!(e.contains("checks it as if it were the whole file"), "{e}");
+    assert!(!e.contains("checks it as if it were the whole file"), "{e}");
+    // Command advice stays under "What you can try", not in the lead or the card.
+    let card = e.split("What you can try").next().unwrap_or(&e);
+    assert!(
+        !card.contains("sigil gather") && !card.contains("run:"),
+        "{e}"
+    );
     assert!(!e.contains("checks out"), "{e}");
 }
 
@@ -800,12 +829,21 @@ fn the_minimal_view_shows_kind_health_lock_and_a_true_structure() {
     );
     assert!(e.lines().all(|l| l.len() <= 56), "{e}");
 
-    // --details: the full card and the report, as before.
+    // --details: a plain lead, the full card, and the report scripts still read.
     let o = minimal_run(&d, &["--details", "s.sg1"], &[("SIGIL_SUMMARY", "card")]);
+    let e = err(&o);
     assert!(
-        err(&o).contains("IDENTITY") && out(&o).starts_with("ok  v2"),
-        "{}",
-        err(&o)
+        e.lines()
+            .next()
+            .is_some_and(|l| l.starts_with("s.sg1 is healthy:") && l.contains("any 8 rebuild it")),
+        "{e}"
+    );
+    assert!(
+        e.contains("IDENTITY")
+            && e.contains("SIGIL · Seal")
+            && !e.contains("Archive")
+            && out(&o).starts_with("ok  v2"),
+        "{e}"
     );
     // --json is unchanged.
     let o = minimal_run(&d, &["--json", "s.sg1"], &[]);

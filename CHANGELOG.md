@@ -67,6 +67,14 @@
 
 ### Messages
 
+- `sigil scry --details` now starts with one plain line (the file name, whether it is
+  healthy, and how many pieces are intact). The card under it states facts only: no
+  "anyone with the file can open it", no 16-byte label note, and no command advice
+  (`sigil gather`, `run: sigil mend`). Titles stay `SIGIL ·` and the type; they never
+  say "Archive". Colour is still only for health and the brand title (the lead line
+  and the lock are not coloured). The technical report scripts read on stdout is
+  unchanged.
+
 - Default `sigil scry` view: the title is `SIGIL ·` and the type in use (`Reflection`,
   `Seal`, `Glyph`, `Tome`, `Codex`, and the other kinds), not `Archive ·`. The word
   "Archive" is not used in the scry view (docs still say "Sigil Archive"). The
