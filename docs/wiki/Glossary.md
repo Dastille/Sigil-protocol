@@ -1,6 +1,6 @@
 # Glossary
 
-*Version 1.1, 26 November 2026. Sigil's own names first, then the general terms they rest on.*
+*Sigil's own names first, then the general terms they rest on.*
 
 | Word | Meaning |
 |---|---|

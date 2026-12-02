@@ -21,10 +21,10 @@ Workshop names still work: `seal` / `unseal` / `scry` mean the same as inscribe 
 ### Wrap a file, check it, get it back
 
 ```
-./sigil inscribe -o out.sg1 file.bin          # Reflection by default
-./sigil inscribe --mode seal -o out.sg1 file.bin   # harder damage, bigger Sigil
-./sigil scry out.sg1
-./sigil de-scribe -o file.bin out.sg1
+sigil inscribe -o out.sg1 file.bin          # Reflection by default
+sigil inscribe --mode seal -o out.sg1 file.bin   # harder damage, bigger Sigil
+sigil scry out.sg1
+sigil de-scribe -o file.bin out.sg1
 ```
 
 `-o` is optional. Without it, inscribe writes the input's name plus `.sg1` next to it
@@ -34,11 +34,12 @@ to the archive under the file name stored in it (`file.bin`), or the archive's n
 restores into a folder named after the archive. The result line shows the name it picked.
 If that name is taken, nothing is written: choose one with `-o`.
 
-No command writes over a file that is already there. If `out.sg1` or `file.bin`
-exists, Sigil stops with exit 1, names the file and writes nothing; pick another name
-with `-o`, or add `--force` (`-f`) to replace it on purpose. The file you are wrapping
-or opening is never replaced, not even with `--force`. The same goes for `gather -o`,
-`keygen` (the key and its `.pub`) and `seal-folder-names`.
+No command writes over a file that is already there unless you add `--force`. If
+`out.sg1` or `file.bin` exists, Sigil stops with exit 1, names the file and writes
+nothing; pick another name with `-o`, or add `--force` (`-f`) to replace it on purpose.
+The file you started from is never replaced, not even with `--force`. The same goes
+for `gather -o`, `keygen` (the key and its `.pub`), `sign`, `scatter`, `deluge`,
+`seal --pieces` and `seal-folder-names`.
 
 De-scribe is all-or-nothing: it writes into a hidden work folder next to `file.bin`
 and moves the file into place only after the whole file checks out (length and SHA-256
@@ -54,17 +55,17 @@ either way).
 Folder:
 
 ```
-./sigil inscribe -o tree.sg1 ./myfolder
-./sigil de-scribe -o ./restored tree.sg1
+sigil inscribe -o tree.sg1 ./myfolder
+sigil de-scribe -o ./restored tree.sg1
 ```
 
 ### Repair a damaged file
 
 ```
-./sigil mend --scan damaged.sg1      # look only: kind of damage, which repair, rough time
-./sigil mend damaged.sg1             # writes damaged.mended.sg1 next to it
-./sigil verify damaged.mended.sg1
-./sigil mend copy1.sg1 copy2.sg1 -o fixed.sg1   # two damaged copies pooled
+sigil mend --scan damaged.sg1      # look only: kind of damage, which repair, rough time
+sigil mend damaged.sg1             # writes damaged.mended.sg1 next to it
+sigil verify damaged.mended.sg1
+sigil mend copy1.sg1 copy2.sg1 -o fixed.sg1   # two damaged copies pooled
 ```
 
 Plain `mend` tries the quick repair, then the deeper repair for bit rot, on its own. It
@@ -93,12 +94,12 @@ when every star confirms against the facet list (`length framing rebuilt`). Test
 ### Keep versions of a live file (vault tip + dirty edit → re-seal)
 
 ```
-./sigil vault track ./notes.txt
+sigil vault track ./notes.txt
 # edit notes.txt …
-./sigil vault commit ./notes.txt
-./sigil vault status ./notes.txt
-./sigil vault versions ./notes.txt
-./sigil vault restore --version 1 ./notes.txt
+sigil vault commit ./notes.txt
+sigil vault status ./notes.txt
+sigil vault versions ./notes.txt
+sigil vault restore --version 1 ./notes.txt
 ```
 
 `vault restore` never throws away unsaved work. If `notes.txt` has edits that match no
@@ -110,9 +111,9 @@ since the last save are saved as a new version before the folder is replaced.
 Edit through an export tree, then seal a **new** tip (old seals stay untouched):
 
 ```
-./sigil mount ./notes.txt ./view --vault --export-dir /tmp/sigil-dirty --writable
+sigil mount ./notes.txt ./view --vault --export-dir /tmp/sigil-dirty --writable
 # edit files under /tmp/sigil-dirty …
-./sigil vault commit --from-export /tmp/sigil-dirty
+sigil vault commit --from-export /tmp/sigil-dirty
 ```
 
 Full story: [VAULT-MOUNT-NEST.md](VAULT-MOUNT-NEST.md) · retention (full vs light + Frost Rune): [VAULT-RETENTION.md](VAULT-RETENTION.md) · remembered encrypt-to people: [VAULT-RECIPIENTS.md](VAULT-RECIPIENTS.md)
@@ -120,17 +121,17 @@ Full story: [VAULT-MOUNT-NEST.md](VAULT-MOUNT-NEST.md) · retention (full vs lig
 ### Browse a Sigil like a folder (mount / export)
 
 ```
-./sigil mount ./notes.txt ./view --vault --export-dir /tmp/view
+sigil mount ./notes.txt ./view --vault --export-dir /tmp/view
 # or FUSE when available:
-./sigil mount ./notes.txt ./view --vault
-./sigil umount ./view
+sigil mount ./notes.txt ./view --vault
+sigil umount ./view
 ```
 
 ### Peek inside a nested Sigil (breadcrumb path)
 
 ```
-./sigil path tree.sg1 --into photos
-./sigil path tree.sg1 --into photos -o ./extracted
+sigil path tree.sg1 --into photos
+sigil path tree.sg1 --into photos -o ./extracted
 ```
 
 ### Codex: one tidy folder per thing (`name.sigil/`)
@@ -138,10 +139,10 @@ Full story: [VAULT-MOUNT-NEST.md](VAULT-MOUNT-NEST.md) · retention (full vs lig
 A **Codex** is a `name.sigil/` folder that keeps one thing together — a Vault, a Constellation, or a signed log. It is not a Sigil Archive (a `.sg1` file) and it is not a **Tome** (a `.sg1` that holds a whole folder of files).
 
 ```
-./sigil tidy ./notes.txt --dry-run    # preview: old .sgv/ → notes.txt.sigil/
-./sigil tidy ./notes.txt
-./sigil doctor ./notes.txt.sigil
-./sigil gc ./notes.txt.sigil
+sigil tidy ./notes.txt --dry-run    # preview: old .sgv/ → notes.txt.sigil/
+sigil tidy ./notes.txt
+sigil doctor ./notes.txt.sigil
+sigil gc ./notes.txt.sigil
 ```
 
 On-disk Codex layout: [CODEX.md](CODEX.md)
@@ -149,14 +150,14 @@ On-disk Codex layout: [CODEX.md](CODEX.md)
 ### Append-only segment log (batches you can prove later)
 
 ```
-./sigil log init events --identity me.sgk
-./sigil log append events batch.json --identity me.sgk
-./sigil log ls events
-./sigil log verify events --signer me.pub
-./sigil log prove events --seq 3 -o r.proof
-./sigil log check-proof r.proof --file batch.json --signer me.pub
-./sigil log prove photos --path 2024/beach.jpg -o beach.proof   # by path, after `log add`
-./sigil log check-proof beach.proof --path 2024/beach.jpg --signer me.pub
+sigil log init events --identity me.sgk
+sigil log append events batch.json --identity me.sgk
+sigil log ls events
+sigil log verify events --signer me.pub
+sigil log prove events --seq 3 -o r.proof
+sigil log check-proof r.proof --file batch.json --signer me.pub
+sigil log prove photos --path 2024/beach.jpg -o beach.proof   # by path, after `log add`
+sigil log check-proof beach.proof --path 2024/beach.jpg --signer me.pub
 ```
 
 Guide: [SEGMENT-LOG.md](SEGMENT-LOG.md)
@@ -164,11 +165,11 @@ Guide: [SEGMENT-LOG.md](SEGMENT-LOG.md)
 ### Back up a folder into a log (only new or changed files)
 
 ```
-./sigil log init photos --identity me.sgk
-./sigil log add photos ./Photos --mode seal --to me.pub --identity me.sgk --dry-run   # preview
-./sigil log add photos ./Photos --mode seal --to me.pub --identity me.sgk
-./sigil log ls photos                                    # every file with its seq and path
-./sigil log read photos --seq 12 -o beach.jpg --identity me.sgk   # one file back
+sigil log init photos --identity me.sgk
+sigil log add photos ./Photos --mode seal --to me.pub --identity me.sgk --dry-run   # preview
+sigil log add photos ./Photos --mode seal --to me.pub --identity me.sgk
+sigil log ls photos                                    # every file with its seq and path
+sigil log read photos --seq 12 -o beach.jpg --identity me.sgk   # one file back
 ```
 
 Run the same `log add` again whenever you like. It seals only files that are new or changed (it
@@ -186,9 +187,9 @@ backup on a drive someone else could pick up), create the log with a key (`--to`
 the INDEX is then private by default. A log created with no key keeps names in the clear.
 
 ```
-./sigil log init photos --identity me.sgk --to me.pub
-./sigil log add photos ./Photos --mode seal --to me.pub --identity me.sgk
-./sigil log ls photos --identity me.sgk                  # names and sizes need the key
+sigil log init photos --identity me.sgk --to me.pub
+sigil log add photos ./Photos --mode seal --to me.pub --identity me.sgk
+sigil log ls photos --identity me.sgk                  # names and sizes need the key
 ```
 
 Without the key the log's list shows only "sealed" rows; verify, mend and gc still work.
@@ -198,14 +199,14 @@ Guide: [SEGMENT-LOG.md](SEGMENT-LOG.md) ("Backing up a folder", "Private INDEX")
 ### Lock a Sigil to someone’s public key (encrypt-to)
 
 ```
-./sigil keygen --pass - -o me.sgk        # asks for a passphrase twice; also writes me.sgk.pub
-./sigil inscribe --to alice.pub -o gift.sg1 movie.mkv
-./sigil de-scribe --identity me.sgk -o movie.mkv gift.sg1   # asks for your passphrase
+sigil keygen --pass - -o me.sgk        # asks for a passphrase twice; also writes me.sgk.pub
+sigil inscribe --to alice.pub -o gift.sg1 movie.mkv
+sigil de-scribe --identity me.sgk -o movie.mkv gift.sg1   # asks for your passphrase
 ```
 
 `--pass -` locks your identity file with a passphrase, so a copy of the file alone
 opens nothing. In scripts use `--pass-file F` when making it and
-`--identity-pass-file F` when using it. On a terminal, plain `./sigil keygen -o me.sgk` asks for a passphrase
+`--identity-pass-file F` when using it. On a terminal, plain `sigil keygen -o me.sgk` asks for a passphrase
 by default; `--no-pass` writes the key without one (it warns: anyone who copies that file
 can open what is sent to you). Scripts are never asked. Guide: [PASSPHRASE-IDENTITY.md](PASSPHRASE-IDENTITY.md)
 
@@ -222,8 +223,8 @@ passphrase in a small file that only you can read, and point Sigil at the file.
 ```
 printf '%s\n' 'my secret' > ~/.sigil-pass
 chmod 600 ~/.sigil-pass                       # only you can read or change it
-./sigil seal --pass-file ~/.sigil-pass -o out.sg1 file.bin
-./sigil log add backup.sigil ~/Photos --pass-file ~/.sigil-pass
+sigil seal --pass-file ~/.sigil-pass -o out.sg1 file.bin
+sigil log add backup.sigil ~/Photos --pass-file ~/.sigil-pass
 ```
 
 What Sigil promises (each checked by `tests/cli_pass_file.rs`):
@@ -247,8 +248,8 @@ What Sigil promises (each checked by `tests/cli_pass_file.rs`):
 ### Unlock with a hardware passkey
 
 ```
-./sigil keygen --passkey -o me.sgk       # needs a build with --features passkey
-./sigil de-scribe --identity me.sgk -o movie.mkv gift.sg1   # touch + PIN
+sigil keygen --passkey -o me.sgk       # needs a build with --features passkey
+sigil de-scribe --identity me.sgk -o movie.mkv gift.sg1   # touch + PIN
 ```
 
 Guide: [PASSKEY.md](PASSKEY.md)
@@ -256,8 +257,8 @@ Guide: [PASSKEY.md](PASSKEY.md)
 ### Use an existing GnuPG / OpenPGP key
 
 ```
-./sigil import-pgp friend.asc --pub-out friend.pub
-./sigil import-pgp my-secret.asc -o me.sgk
+sigil import-pgp friend.asc --pub-out friend.pub
+sigil import-pgp my-secret.asc -o me.sgk
 ```
 
 Guide: [PGP-IMPORT.md](PGP-IMPORT.md)
@@ -265,8 +266,8 @@ Guide: [PGP-IMPORT.md](PGP-IMPORT.md)
 ### Frost Rune (split a Seal across sticks)
 
 ```
-./sigil frost place out.sg1 --drives 4 -o ./frost/
-./sigil frost mend ./frost -o healed.sg1
+sigil frost place out.sg1 --drives 4 -o ./frost/
+sigil frost mend ./frost -o healed.sg1
 ```
 
 Short note: [LRC-COLD-USB.md](LRC-COLD-USB.md)

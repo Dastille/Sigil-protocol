@@ -1,6 +1,6 @@
 # Sigil wiki
 
-*Plain-English guide for people who are not developers. Version 1.0, 23 November 2026.
+*Plain-English guide for people who are not developers.
 Every example on these pages is real output, captured on 23 November 2026 from Sigil
 built from the main branch on a Linux desktop.*
 
@@ -24,9 +24,10 @@ also lock a file with a passphrase or a key.
 
 ## Three things to remember
 
-1. **Sigil never writes over a file that is already there.** A repair makes a new copy
-   next to the damaged one. Wrapping or opening a file stops if the output name is taken,
-   unless you add `--force`; the file you are wrapping is never replaced.
+1. **Sigil does not write over a file that is already there unless you add `--force`.**
+   A repair writes a new copy next to the damaged one. Wrapping, opening, signing,
+   scattering, or writing pieces stops if the output name is taken, unless you add
+   `--force`. The file you started from is never replaced, not even with `--force`.
 2. **A result is kept only if it checks out.** Sigil compares the rebuilt file against
    fingerprints stored when it was made. If they do not match, nothing is written.
 3. **Sigil is not a backup schedule.** It makes one copy much harder to lose, but you still

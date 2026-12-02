@@ -110,6 +110,11 @@
   mistyped command or option; the vault help names the Codex (`NAME.sigil/`) instead of only
   the older `.sgv` folder; the README presents `inscribe` / `de-scribe` as the same
   commands under their own names rather than old names.
+- The wiki home page and START.md now match the no-overwrite rule: a file that is already
+  there is not replaced unless you add `--force`; the file you started from is never
+  replaced, even with `--force`. The wiki pages no longer carry stale "Version 1.0" /
+  "Version 1.1" stamps (the program is 0.9.0). START.md commands are written `sigil`,
+  not `./sigil`.
 - `verify --read-data` (and `--read-data-subset`) no longer prints `Status: healthy` before
   the deep read has run. The deep read now runs first, and the summary's status (and
   `--json` `about.status`) says what it found: `healthy; deep read opened N of M part(s)
