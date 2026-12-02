@@ -67,6 +67,12 @@
 
 ### Messages
 
+- `sigil -h` / `--help`: the command list now starts with the everyday commands (`seal`,
+  `unseal`, `scry`, `mend`, `open`, `verify`, `keygen`, `sign`, `scatter`, `gather`,
+  `deluge`, `vault`, `frost`), each with a one-line description; the rest follow in their
+  old order. The lab benchmark `bench-mds` is no longer listed (it still runs). `check` is
+  another name for `scry`. The full text of each command is unchanged in `sigil COMMAND
+  --help`. No format change; exit codes unchanged.
 - `keygen` on a terminal now asks for a passphrase (twice, hidden) by default, because a
   locked key costs nothing and an unlocked one can be used by anyone who copies it. The
   prompt comes after the existing-file check, so nobody types a passphrase for a run that
