@@ -344,19 +344,19 @@ fn health_work_pack(path: &Path) -> Health {
 }
 
 /// Health of a large-file pack: run the repair `sigil mend` would run, writing the
-/// healed copy nowhere (one star in memory at a time; no scratch file).
+/// healed copy nowhere (one part in memory at a time; no scratch file).
 fn health_pack_src<S: crate::packhead::Src>(src: &mut S) -> Health {
     let r = crate::work::mend_pack_src_to(src, &mut std::io::sink(), false);
     match r {
         Ok(rep) if rep.mended.is_empty() && rep.head == crate::HeadSource::Intact => Health::Ok,
         Ok(rep) if rep.head != crate::HeadSource::Intact => Health::Mendable(format!(
-            "pack head damaged but rebuildable from the facet list; {} chunk star(s) torn",
+            "file head damaged but rebuildable from the part list; {} part(s) torn",
             rep.mended.len()
         )),
-        Ok(rep) => Health::Mendable(format!(
-            "{} chunk star(s) torn but healable",
-            rep.mended.len()
-        )),
+        Ok(rep) => Health::Mendable(
+            crate::work::cut_reason(src)
+                .unwrap_or_else(|| format!("{} part(s) torn but healable", rep.mended.len())),
+        ),
         Err(e) => Health::Damaged(e.to_string()),
     }
 }
@@ -879,7 +879,7 @@ fn check_cold_kit(rep: &mut DoctorReport, dir: &Path, subject: &str, quick: bool
             Severity::Warn,
             "cold-broken",
             subject,
-            "cold folder holds neither a Frost Rune (on-disk KIT manifest) nor a plain .sg1 archive",
+            "cold folder holds neither a Frost Rune (on-disk KIT manifest) nor a plain .sg1 copy",
             Some("the cold copy is empty; re-prune from a backup or delete the folder".into()),
         ));
         return;
@@ -1107,7 +1107,7 @@ mod tests {
             bad[lo..hi].fill(0);
             fs::write(&p, &bad).unwrap();
             match health_file(&p) {
-                Health::Mendable(m) => assert!(m.contains("pack head"), "{m}"),
+                Health::Mendable(m) => assert!(m.contains("file head"), "{m}"),
                 other => panic!("bytes {lo}..{hi}: {other:?}"),
             }
         }

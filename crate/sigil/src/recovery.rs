@@ -287,7 +287,7 @@ pub fn assess_seal(seal: &[u8], mode: MendMode, budget: &mut ProbeBudget) -> Con
     // Will not open as-is: too few intact shards, or every shard passes its checksum but
     // the set does not match the archive's hash tree.
     let damaged = if live >= k {
-        format!("all {n} shards pass their checksums but do not match the archive's hash tree")
+        format!("all {n} shards pass their checksums but do not match the file's hash tree")
     } else {
         format!("live={live}/{n} need={k}")
     };
@@ -312,7 +312,7 @@ pub fn assess_seal(seal: &[u8], mode: MendMode, budget: &mut ProbeBudget) -> Con
     // Plain words for the "damaged" lines; `damaged` (with `live=X/N need=K`) stays the
     // NOT recoverable reason, as before.
     let plain = if live >= k {
-        "the shards do not match the archive's hash tree".to_string()
+        "the shards do not match the file's hash tree".to_string()
     } else {
         format!("{live} of {n} shards intact, {k} needed")
     };
@@ -346,7 +346,7 @@ pub fn assess_pack_path(
 fn assess_pack<S: Src>(src: &mut S, mode: MendMode, budget: &mut ProbeBudget) -> Condition {
     let l = match crate::work::mend_layout(src) {
         Ok(l) => l,
-        Err(e) => return Condition::Unrecoverable(format!("large-file archive unreadable: {e}")),
+        Err(e) => return Condition::Unrecoverable(e.to_string()),
     };
     if (l.stars.len() as u64) < u64::from(l.head.stars) {
         return Condition::Unrecoverable(format!(
@@ -363,10 +363,15 @@ fn assess_pack<S: Src>(src: &mut S, mode: MendMode, budget: &mut ProbeBudget) ->
         l.framing_rebuilt && l.cut.is_empty(),
     ) {
         (true, false) => Condition::Healthy,
-        (true, true) => Condition::Torn("length framing damaged (sigil mend rebuilds it)".into()),
-        (false, false) => Condition::Torn("archive head damaged (sigil mend rebuilds it)".into()),
+        (true, true) => {
+            Condition::Torn("the part lengths are damaged (sigil mend rebuilds them)".into())
+        }
+        (false, false) => {
+            Condition::Torn("the head of the file is damaged (sigil mend rebuilds it)".into())
+        }
         (false, true) => Condition::Torn(
-            "archive head and length framing damaged (sigil mend rebuilds them)".into(),
+            "the head of the file and its part lengths are damaged (sigil mend rebuilds them)"
+                .into(),
         ),
     };
     let total = u32::try_from(l.stars.len()).unwrap_or(u32::MAX);
@@ -387,7 +392,7 @@ fn assess_pack<S: Src>(src: &mut S, mode: MendMode, budget: &mut ProbeBudget) ->
     for i in 0..l.stars.len() {
         crate::tty_progress::check(u32::try_from(i + 1).unwrap_or(u32::MAX), total);
         let Ok(part) = l.read_star(src, i) else {
-            return Condition::Unrecoverable(format!("part {i} is cut off"));
+            return Condition::Unrecoverable(format!("part {} is cut off", i + 1));
         };
         let seal = if l.guarded {
             packhead::seal_part(&part)
@@ -399,12 +404,13 @@ fn assess_pack<S: Src>(src: &mut S, mode: MendMode, budget: &mut ProbeBudget) ->
                 Ok((h, _, _)) if &h.digest == f => {}
                 _ => {
                     return Condition::Unrecoverable(format!(
-                        "part {i} does not match the archive's index (swapped or damaged)"
+                        "part {} does not match the part list (swapped or damaged)",
+                        i + 1
                     ))
                 }
             }
         }
-        worst = worst.worse(assess_seal(seal, mode, budget).within(&format!("part {i}")));
+        worst = worst.worse(assess_seal(seal, mode, budget).within(&format!("part {}", i + 1)));
         if matches!(worst, Condition::Unrecoverable(_)) {
             return worst;
         }
@@ -420,11 +426,7 @@ fn assess_pack<S: Src>(src: &mut S, mode: MendMode, budget: &mut ProbeBudget) ->
 pub fn assess_pack_headers(input: &Path) -> Result<Condition> {
     let c = match crate::work::check_pack_headers(input) {
         Ok(c) => c,
-        Err(e) => {
-            return Ok(Condition::Unrecoverable(format!(
-                "large-file archive unreadable: {e}"
-            )))
-        }
+        Err(e) => return Ok(Condition::Unrecoverable(e.to_string())),
     };
     if let Some(p) = c.cut_part {
         // Every part is there but one is short: `unseal` and `mend` pad it and its
@@ -442,12 +444,14 @@ pub fn assess_pack_headers(input: &Path) -> Result<Condition> {
     }
     if let Some(&i) = c.bad_headers.first() {
         return Ok(Condition::Unrecoverable(format!(
-            "part {i} header could not be read"
+            "part {} header could not be read",
+            i.saturating_add(1)
         )));
     }
     if let Some(&i) = c.mismatched.first() {
         return Ok(Condition::Unrecoverable(format!(
-            "part {i} does not match the archive's index (swapped or damaged)"
+            "part {} does not match the part list (swapped or damaged)",
+            i.saturating_add(1)
         )));
     }
     Ok(Condition::Healthy)
@@ -460,11 +464,7 @@ pub fn assess_pack_headers(input: &Path) -> Result<Condition> {
 pub fn assess_pack_label(input: &Path) -> Result<Condition> {
     let c = match crate::work::check_pack_label(input) {
         Ok(c) => c,
-        Err(e) => {
-            return Ok(Condition::Unrecoverable(format!(
-                "large-file archive unreadable: {e}"
-            )))
-        }
+        Err(e) => return Ok(Condition::Unrecoverable(e.to_string())),
     };
     if let Some(p) = c.cut_part {
         // Every part is there but one is short: `unseal` and `mend` pad it and its
@@ -1097,7 +1097,7 @@ impl Remedy {
             Remedy::ManaAnswer => "Send that line to the sender, who runs: sigil deluge --channel <file.sg1> --answer \"<report-line>\" -o <mana-folder>".into(),
             Remedy::ManaExtra => "Or ask the sender for more mana: sigil deluge --channel <file.sg1> --extra <N> -o <mana-folder>".into(),
             Remedy::ManaPartial => format!(
-                "Save a progress receipt (no archive is written): sigil gather --partial -o <rebuilt.sg1> {t}"
+                "Save a progress receipt (no file is written): sigil gather --partial -o <rebuilt.sg1> {t}"
             ),
             Remedy::MorePieces => format!(
                 "Add more .sgp pieces to the folder (another drive, or ask the sender), then run: sigil gather {t} -o <rebuilt.sg1>"

@@ -932,7 +932,7 @@ pub fn unwrap_cek(
 
 /// Start of the error for a passphrase or key that does not unlock a Warded archive.
 /// [`crate::readdata::cause_of`] sorts errors by this text, so keep them in step.
-pub const WRONG_KEY: &str = "Wrong passphrase or key — this Sigil Archive is Warded";
+pub const WRONG_KEY: &str = "Wrong passphrase or key — this Sigil file is Warded";
 
 /// Offset of SGTO in a mark (right after keystone / single header).
 #[cfg(test)]

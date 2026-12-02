@@ -801,7 +801,7 @@ fn resync<S: Src>(cx: &Ctx<'_, '_>, src: &mut S, pos: u64, size: u64) -> Result<
                 hits += 1;
                 if hits > SCAN_HITS {
                     return Ok(Resync::Stopped(format!(
-                        "more than {SCAN_HITS} star markers in one damaged stretch at byte {pos}"
+                        "more than {SCAN_HITS} part markers in one damaged stretch at byte {pos}"
                     )));
                 }
                 // A clean member head that ends right before this star?

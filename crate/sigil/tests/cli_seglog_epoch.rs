@@ -119,7 +119,7 @@ fn backup_log_rollover_restore_and_add() {
         "{v}"
     );
     let ls = ok(&d, &["log", "ls", "bk2"]);
-    assert!(ls.contains("epoch: continues archive"), "{ls}");
+    assert!(ls.contains("epoch: continues old log"), "{ls}");
     let ls = ok(&d, &["log", "ls", "bk2", "--json"]);
     assert!(
         ls.contains("\"op\":\"epoch\"") && ls.contains("\"prev_size\":4"),
@@ -138,7 +138,7 @@ fn backup_log_rollover_restore_and_add() {
         ],
     );
     assert!(
-        c.contains("epoch OK") && c.contains("archive checked"),
+        c.contains("epoch OK") && c.contains("old log checked"),
         "{c}"
     );
     let c = ok(
@@ -183,7 +183,7 @@ fn backup_log_rollover_restore_and_add() {
         ],
     );
     assert!(
-        e.contains("before the epoch cut") && e.contains("archive"),
+        e.contains("before the epoch cut") && e.contains("old log"),
         "{e}"
     );
     ok(

@@ -17,6 +17,16 @@
 
 ### Safety
 
+- Plainer wording for large-file Sigils, with no change to what is checked or written.
+  Messages no longer say "archive", "star", "chunk star", "SGFC" or "work pack": a
+  large-file Sigil that is cut short or damaged and cannot be rebuilt now says "the file
+  is cut short or damaged at part 10 of 10 and can't be rebuilt" (part numbers start at
+  1). `sigil mend` reports "healed 1 part(s): 10" and "10 parts verified, part list ok".
+  `scry` on a cut file that can be restored leads with the reason ("needs repair: the
+  end of the file is cut off (part 10 of 10 is short)", or "bytes are missing inside the
+  file") instead of "torn but healable", and the `--details` lead reads "needs repair"
+  (it said "is needs repair"). "Sigil Archive" in program output is now "Sigil file".
+  JSON field names, the `--archive` option and file formats are unchanged.
 - A large-file pack cut short by a few bytes now opens when its own repair can
   restore it. When the end of the file is cut off, or bytes are missing inside one
   part, and the pack head is intact, `unseal`, `mend` and `scry --details` find the

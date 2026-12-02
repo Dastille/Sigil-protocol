@@ -56,7 +56,7 @@ static JSON_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 static SCRY_MINIMAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The minimal view was shown to a person at a terminal, so the technical report (and the
-/// error headline it repeats) stays behind `--details`: 1 for an archive ("What you can
+/// error headline it repeats) stays behind `--details`: 1 for a Sigil ("What you can
 /// try" is still printed), 2 for a piece, packet or Codex folder (its card already says
 /// what to do). Exit codes are unchanged.
 static MINIMAL_SHOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -428,7 +428,7 @@ use std::process::{Command, Stdio};
     display_name = "SIGIL",
     version = concat!(env!("CARGO_PKG_VERSION"), " (commit ", env!("SIGIL_GIT_COMMIT"), ")"),
     about = "Wrap a file so a damaged copy can still be restored, and so you can tell if it was swapped.",
-    long_about = "Inscribe makes a .sg1 Sigil Archive. Scry checks it without unpacking. De-scribe gets the original back.\nDefault redundancy style is Reflection (~1.3× size, ~25% repair). Seal is opt-in for worse damage.\nFriendly start page (recipes + guide links): docs/START.md in the repo.\nNo command replaces an existing output unless you add --force; the input itself is never replaced.\nExit codes: 0 ok; 1 error, wrong or missing key, or the output already exists (nothing written); 2 not recoverable / too damaged (nothing written; includes a damaged Tome folder list) or usage error; 3 nothing could be checked; 4 repair skipped (too long, or you said no); 5 damaged, `sigil mend` repairs it (checked in memory; cannot open as-is); 6 damaged, repair not checked (time limit SIGIL_SCRY_PROBE_SECS, default 3 s): run `sigil mend`; 7 `unseal --salvage` saved only part (see its report file); 130 stopped with Ctrl-C.",
+    long_about = "Inscribe makes a .sg1 Sigil file. Scry checks it without unpacking. De-scribe gets the original back.\nDefault redundancy style is Reflection (~1.3× size, ~25% repair). Seal is opt-in for worse damage.\nFriendly start page (recipes + guide links): docs/START.md in the repo.\nNo command replaces an existing output unless you add --force; the input itself is never replaced.\nExit codes: 0 ok; 1 error, wrong or missing key, or the output already exists (nothing written); 2 not recoverable / too damaged (nothing written; includes a damaged Tome folder list) or usage error; 3 nothing could be checked; 4 repair skipped (too long, or you said no); 5 damaged, `sigil mend` repairs it (checked in memory; cannot open as-is); 6 damaged, repair not checked (time limit SIGIL_SCRY_PROBE_SECS, default 3 s): run `sigil mend`; 7 `unseal --salvage` saved only part (see its report file); 130 stopped with Ctrl-C.",
     after_long_help = "See docs/START.md in the repo for a plain-English map of everyday commands."
 )]
 struct Cli {
@@ -581,13 +581,13 @@ enum Cmd {
         input: PathBuf,
         /// Where to write; `-` streams one file's bytes to stdout. Default: next to the
         /// archive, under the file name stored in it (`photo.sg1` → `photo.jpg`), or the
-        /// archive's name without `.sg1` (a Tome → that folder; a locked file whose name is
+        /// file's name without `.sg1` (a Tome → that folder; a locked file whose name is
         /// hidden). Never replaces a file.
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Replace OUTPUT (or, for a Tome, files already in the OUTPUT folder) if already
         /// there. Without it Sigil lists them, refuses and writes nothing (exit 1). The
-        /// archive being opened is never replaced, not even with --force.
+        /// file being opened is never replaced, not even with --force.
         #[arg(short = 'f', long)]
         force: bool,
         /// Machine-readable result on stdout (one JSON line); not with `-o -`
@@ -602,7 +602,7 @@ enum Cmd {
         /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
-        /// Identity file (.sgk) to unlock a Warded Sigil Archive (repeatable). Tried before failing passphrase-required.
+        /// Identity file (.sgk) to unlock a Warded Sigil file (repeatable). Tried before failing passphrase-required.
         #[arg(long = "identity")]
         identity: Vec<PathBuf>,
         /// Per-file Ward passphrase for one member of a Tome: --ward photos/cat.jpg=secret (repeatable; --ward-file keeps it off the command line)
@@ -653,7 +653,7 @@ enum Cmd {
         #[arg(long = "exact-modes", conflicts_with = "salvage")]
         exact_modes: bool,
     },
-    /// Check a .sg1 Sigil Archive without writing anything: shards, Merkle binding, header copies
+    /// Check a .sg1 Sigil file without writing anything: shards, Merkle binding, header copies
     /// (and with --read-data, the original bytes). Exit 0 ok, 1 key problem/error, 2 NOT recoverable,
     /// 5 damaged but repairable with `sigil mend`, 6 damaged and the repair not checked in time.
     /// Starts with the same plain summary as `scry` (in a terminal, or SIGIL_SUMMARY=1)
@@ -688,7 +688,7 @@ enum Cmd {
         #[arg(long = "ward-file", value_name = "PATH=PWFILE")]
         ward_file: Vec<String>,
     },
-    /// Check a .sg1 Sigil Archive without unpacking it or needing a key: how many pieces are intact
+    /// Check a .sg1 Sigil file without unpacking it or needing a key: how many pieces are intact
     /// and how many are needed, the hash tree, the header copies.
     /// Exit 0 ok (a `needs repair` line means `unseal` still works and `sigil mend` restores full redundancy);
     /// 5 damaged but repairable with `sigil mend` (cannot open as-is, e.g. scattered bit rot;
@@ -1229,7 +1229,7 @@ enum Cmd {
     /// Walk nested .sg1 seals (breadcrumb) without unpacking the durable store. Aliases: walk, ls.
     #[command(visible_aliases = ["walk", "ls"])]
     Path {
-        /// Outer .sg1 (Tome or single-file Sigil Archive)
+        /// Outer .sg1 (Tome or single-file Sigil file)
         input: PathBuf,
         /// Machine-readable view on stdout (one JSON line: trail, kind, name, entries); not with
         /// --pretty. For a log / constellation / vault folder use their own listing commands
@@ -1567,13 +1567,13 @@ enum VaultCmd {
         /// How many newest versions to keep (≥ 1)
         #[arg(long)]
         keep: u32,
-        /// Before deleting a version seal, archive it under DIR/vN/ (Frost Rune placement or plain .sg1)
+        /// Before deleting a version seal, keep a copy of it under DIR/vN/ (Frost Rune placement or plain .sg1)
         #[arg(long)]
         cold: Option<PathBuf>,
         /// Light retention: allow dropping seals without --cold (discards history)
         #[arg(long = "force-drop")]
         force_drop: bool,
-        /// Archive into this Codex's own `cold/` folder (a Codex / `name.sigil/` folder only)
+        /// Keep the copy in this Codex's own `cold/` folder (a Codex / `name.sigil/` folder only)
         #[arg(long = "cold-here", conflicts_with = "cold")]
         cold_here: bool,
     },
@@ -1588,10 +1588,10 @@ enum VaultCmd {
         /// Version number to remove (see `vault versions`)
         #[arg(long)]
         version: u32,
-        /// Archive the seal under DIR/vN/ first (Frost Rune placement or plain .sg1)
+        /// Keep a copy of the seal under DIR/vN/ first (Frost Rune placement or plain .sg1)
         #[arg(long)]
         cold: Option<PathBuf>,
-        /// Archive into this Codex's own `cold/` folder (a Codex / `name.sigil/` folder only)
+        /// Keep the copy in this Codex's own `cold/` folder (a Codex / `name.sigil/` folder only)
         #[arg(long = "cold-here", conflicts_with = "cold")]
         cold_here: bool,
         /// Discard without a cold folder (light retention)
@@ -2085,7 +2085,7 @@ enum LogCmd {
         pad: bool,
     },
     /// Close a log at its HEAD and start a NEW epoch log (seqs from 1) whose first line links to it
-    /// through a signed card. OLD is only read and becomes the archive; sigil never deletes it.
+    /// through a signed card. OLD is only read and becomes the old log; sigil never deletes it.
     Epoch {
         /// Machine-readable summary on stdout (`sigil-log-epoch=1`); a failure prints
         /// `"ok":false` with the error and keeps the exit code
@@ -2121,7 +2121,7 @@ enum LogCmd {
         #[arg(long = "card-out")]
         card_out: Option<PathBuf>,
     },
-    /// Check an epoch log's link: its epoch line, the signed card and (with --archive) the archived
+    /// Check an epoch log's link: its epoch line, the signed card and (with --archive) the old log
     /// log's root at the cut. Exit 0 ok, 2 does not verify.
     CheckEpoch {
         /// Machine-readable result on stdout (`sigil-log-check-epoch=1`)
@@ -2131,7 +2131,7 @@ enum LogCmd {
         /// The epoch card file (default: EPOCH.card inside the log)
         #[arg(long)]
         card: Option<PathBuf>,
-        /// The archived log: check card → root → archive
+        /// The old log: check card → root → old log
         #[arg(long)]
         archive: Option<PathBuf>,
         /// Require the log and card signed by this key (64-hex, .pub or .sgk)
@@ -4108,10 +4108,7 @@ fn show_brand_banner() {
 /// list (it still runs); `check` is another name for `scry`.
 fn cli_command() -> clap::Command {
     const ORDER: &[(&str, &str)] = &[
-        (
-            "seal",
-            "Inscribe a file or folder into a .sg1 Sigil Archive",
-        ),
+        ("seal", "Inscribe a file or folder into a .sg1 Sigil file"),
         (
             "unseal",
             "De-scribe a .sg1 back to the original file or folder",
@@ -4611,7 +4608,7 @@ fn about_non_archive(input: &Path) {
         }
         What::Piece => {
             let st = match about.piece.as_ref().and_then(|p| p.intact) {
-                Some(true) => (Tone::Good, "this piece checks out; a piece is not a whole archive, so the check below fails: gather enough pieces with `sigil gather`"),
+                Some(true) => (Tone::Good, "this piece checks out; a piece is not a whole Sigil, so the check below fails: gather enough pieces with `sigil gather`"),
                 Some(false) => (Tone::Bad, "this piece is damaged; use other pieces"),
                 None => (Tone::Neutral, "this piece could not be checked"),
             };
@@ -4634,7 +4631,7 @@ fn about_non_archive(input: &Path) {
                 Some(n as u64)
             });
             let st = if about.mana.is_some() {
-                (Tone::Good, "this packet checks out; a packet is not a whole archive, so the check below fails: gather enough packets with `sigil gather`")
+                (Tone::Good, "this packet checks out; a packet is not a whole Sigil, so the check below fails: gather enough packets with `sigil gather`")
             } else {
                 (
                     Tone::Bad,
@@ -4714,6 +4711,12 @@ fn scry_verdict(
             }
         }
         let target = star.or(mend_target).unwrap_or(input);
+        if let Some(why) = st
+            .and_then(|s| s.repair.as_deref())
+            .filter(|r| r.ends_with(" is short)"))
+        {
+            about.note = Some(why.to_string());
+        }
         Some(print_about(
             about,
             input,
@@ -5942,7 +5945,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             || sigil::is_plain_dir_pack(&input) =>
         {
             return Err(
-                "--max-secs works on one single Sigil Archive or large-file archive at a time (not several copies, Tomes, or atlas bags)".into(),
+                "--max-secs works on one single Sigil file or large-file Sigil at a time (not several copies, Tomes, or atlas bags)".into(),
             );
         }
         Cmd::Mend {
@@ -5967,7 +5970,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     || sigil::is_work_pack(p)
                 {
                     return Err(format!(
-                        "{} is a Tome, atlas bag, or large-file archive; mend those one copy at a time",
+                        "{} is a Tome, atlas bag, or large-file Sigil; mend those one copy at a time",
                         p.display()
                     )
                     .into());
@@ -9578,14 +9581,14 @@ fn mend_pack_report(
         rep.stars, rep.facets_checked
     ));
     say!(
-        "mended work pack {} → {} ({healed}; {} stars verified{}{})",
+        "mended large-file Sigil {} → {} ({healed}; {} parts verified{}{})",
         input.display(),
         output.display(),
         rep.stars,
         if rep.facets_checked {
-            ", facets ok"
+            ", part list ok"
         } else {
-            ", no facet trailer"
+            ", no part list"
         },
         if rep.soft_used { ", soft salvage" } else { "" }
     );

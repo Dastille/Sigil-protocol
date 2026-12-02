@@ -91,9 +91,9 @@ fn expect_total(head: &WorkHead, star0: Option<&crate::privacy::SealMeta>) -> Re
     if !total_hidden(head) {
         return Ok(head.orig_total);
     }
-    star0
-        .map(|m| m.group_total)
-        .ok_or_else(|| crate::Error::Msg("pack total hidden and first star unreadable".into()))
+    star0.map(|m| m.group_total).ok_or_else(|| {
+        crate::Error::Msg("the total size is hidden and the first part is unreadable".into())
+    })
 }
 
 pub struct WorkHead {
@@ -581,7 +581,7 @@ pub fn scry_facets(input: &Path) -> Result<Vec<Facet>> {
         let len_u64 = u64::from_le_bytes(lenb);
         if len_u64 > file_len {
             return Err(crate::Error::Msg(
-                "work pack star length exceeds file size".into(),
+                "a part length in the file is larger than the file itself".into(),
             ));
         }
         let len = len_u64 as usize;
@@ -599,7 +599,9 @@ pub fn scry_facets(input: &Path) -> Result<Vec<Facet>> {
             if leftover > 0
                 && std::io::Seek::seek(&mut reader, SeekFrom::Current(leftover as i64)).is_err()
             {
-                return Err(crate::Error::Msg("work pack star is cut off".into()));
+                return Err(crate::Error::Msg(
+                    "the file is cut short inside a part".into(),
+                ));
             }
             (
                 h.digest,
@@ -736,7 +738,8 @@ pub fn index_pack_keys(
     let mut off = 0u64;
     for (l, len) in locs.iter_mut().zip(lens) {
         l.orig_off = off;
-        l.orig_len = u32::try_from(len).map_err(|_| crate::Error::Msg("star too large".into()))?;
+        l.orig_len =
+            u32::try_from(len).map_err(|_| crate::Error::Msg("a part is too large".into()))?;
         off += len;
     }
     head.orig_total = total;
@@ -787,6 +790,24 @@ fn cut_part(input: &Path) -> Option<u32> {
     let l = packhead::resync_frames(&mut src).ok()?;
     let &(i, _) = l.cut.first()?;
     u32::try_from(i + 1).ok()
+}
+
+/// Plain reason a pack that is cut short needs repair: where the cut is and which part
+/// is short. `None` when the pack is not cut short. Walks the length frames only (one
+/// small read per part), so call it only after a repair already found work to do.
+pub(crate) fn cut_reason<S: Src>(src: &mut S) -> Option<String> {
+    let l = packhead::resync_frames(src).ok()?;
+    let &(i, _) = l.cut.first()?;
+    let what = if i + 1 == l.stars.len() {
+        "the end of the file is cut off"
+    } else {
+        "bytes are missing inside the file"
+    };
+    Some(format!(
+        "{what} (part {} of {} is short)",
+        i + 1,
+        l.stars.len()
+    ))
 }
 
 fn check_pack_headers_walk(input: &Path) -> Result<PackHeaderCheck> {
@@ -1266,27 +1287,31 @@ pub struct PackMendReport {
 pub fn pack_mend_summary(rep: &PackMendReport) -> String {
     let mut parts: Vec<String> = Vec::new();
     if rep.framing_rebuilt {
-        parts.push("length framing rebuilt".into());
+        parts.push("part lengths rebuilt".into());
     }
     if rep.facets_rebuilt {
-        parts.push("facet list rebuilt".into());
+        parts.push("part list rebuilt".into());
     }
     if rep.guards_restored > 0 {
-        parts.push(format!("restored {} star guard(s)", rep.guards_restored));
+        parts.push(format!("restored {} part guard(s)", rep.guards_restored));
     }
     match rep.head {
         crate::packhead::HeadSource::FacetList => {
-            parts.push("pack head rebuilt from the facet list".into())
+            parts.push("file head rebuilt from the part list".into())
         }
         crate::packhead::HeadSource::Guard => {
-            parts.push("pack head restored from a guard copy".into())
+            parts.push("file head restored from a guard copy".into())
         }
         crate::packhead::HeadSource::Intact => {}
     }
     if !rep.mended.is_empty() {
-        let list: Vec<String> = rep.mended.iter().map(|i| i.to_string()).collect();
+        let list: Vec<String> = rep
+            .mended
+            .iter()
+            .map(|i| i.saturating_add(1).to_string())
+            .collect();
         parts.push(format!(
-            "healed {} chunk star(s): {}",
+            "healed {} part(s): {}",
             rep.mended.len(),
             list.join(", ")
         ));
@@ -1304,13 +1329,15 @@ fn mend_chunk_star(i: u32, stars: u32, star: &[u8], soft: bool) -> Result<Option
     }
     let (healed, used_soft) = crate::pieces::mend_bytes_ex(star, soft).map_err(|e| {
         crate::Error::Msg(format!(
-            "chunk star {i} of {stars} is too damaged to mend: {e}"
+            "part {} of {stars} is too damaged to mend: {e}",
+            i + 1
         ))
     })?;
     match crate::verify(&healed) {
         Ok((_, true, _, _, _)) => Ok(Some((healed, used_soft))),
         _ => Err(crate::Error::Msg(format!(
-            "chunk star {i} of {stars} did not verify clean after mend"
+            "part {} of {stars} did not verify clean after mend",
+            i + 1
         ))),
     }
 }
@@ -1435,7 +1462,8 @@ fn mend_pack_layout_to<S: Src, W: Write>(
             let (h, _, _) = crate::locate_header(&star)?;
             if h.digest != f[i as usize] {
                 return Err(crate::Error::Msg(format!(
-                    "chunk star {i} true-name does not match the pack facet (swapped star or damaged trailer); refusing"
+                    "part {} does not match the part list (swapped part or damaged list); refusing",
+                    i + 1
                 )));
             }
         }
@@ -1530,7 +1558,8 @@ pub fn mend_pack_to<W: Write>(
                         let (h, _, _) = crate::locate_header(&healed)?;
                         if h.digest != f[i as usize] {
                             return Err(crate::Error::Msg(format!(
-                                "mended star {i} does not match the pack's facet true-name"
+                                "mended part {} does not match the part list",
+                                i + 1
                             )));
                         }
                     }
@@ -1542,7 +1571,8 @@ pub fn mend_pack_to<W: Write>(
                     Ok(p) => p,
                     Err(_) => {
                         return Err(crate::Error::Msg(format!(
-                            "star {i} of {} is too damaged to mend: {e}",
+                            "part {} of {} is too damaged to mend: {e}",
+                            i + 1,
                             l.head.stars
                         )))
                     }
@@ -1556,7 +1586,8 @@ pub fn mend_pack_to<W: Write>(
         if let Some(f) = facets {
             if !facet_ok(cur, &plain, &f[i as usize])? {
                 return Err(crate::Error::Msg(format!(
-                    "star {i} true-name does not match the pack facet (swapped or reordered star); refusing"
+                    "part {} does not match the part list (swapped or reordered part); refusing",
+                    i + 1
                 )));
             }
         }
@@ -1891,22 +1922,25 @@ pub(crate) fn open_star_checked<S: Src>(
     let n = l.head.stars;
     if l.stars.get(i) != Some(&(off, len)) {
         return Err(crate::Error::Msg(format!(
-            "star {i} of {n} is not where the pack layout puts it"
+            "part {} of {n} is not where the file layout puts it",
+            i + 1
         )));
     }
     // Zero-padded to its declared length when it was cut short (see `packhead::resync`).
     let star = l.read_star(src, i)?;
     let (plain, meta) = crate::unseal_meta_keys(&star, pass, companions, identities)
-        .map_err(|e| crate::Error::Msg(format!("star {i} of {n}: {e}")))?;
+        .map_err(|e| crate::Error::Msg(format!("part {} of {n}: {e}", i + 1)))?;
     if let Some(f) = l.facets() {
         let want = f.get(i).ok_or_else(|| {
             crate::Error::Msg(format!(
-                "chunk star {i} has no entry in the pack facet list; refusing"
+                "part {} has no entry in the part list; refusing",
+                i + 1
             ))
         })?;
         if crate::locate_header(&star)?.0.digest != *want {
             return Err(crate::Error::Msg(format!(
-                "chunk star {i} true-name does not match the pack facet (swapped or reordered star); refusing"
+                "part {} does not match the part list (swapped or reordered part); refusing",
+                i + 1
             )));
         }
     }
@@ -2044,7 +2078,7 @@ pub fn payload_label_keys(
         }
         let first = locs
             .first()
-            .ok_or_else(|| crate::Error::Msg("pack has no stars".into()))?;
+            .ok_or_else(|| crate::Error::Msg("the file has no parts".into()))?;
         let mut f = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
         f.seek(SeekFrom::Start(first.file_off))
             .map_err(|e| crate::Error::Msg(e.to_string()))?;
@@ -2183,7 +2217,7 @@ pub fn path_report(text: String, condition: &crate::recovery::Condition) -> Stri
 pub(crate) fn work_head_line(head: &WorkHead) -> String {
     let hidden = total_hidden(head);
     format!(
-        "work  name={} orig={} chunk={} stars={} overture={}/{} (first ~{} MiB to start)",
+        "work  name={} orig={} chunk={} parts={} overture={}/{} (first ~{} MiB to start)",
         if hidden {
             "(locked)"
         } else {
@@ -2376,18 +2410,18 @@ mod tests {
         assert_eq!(crate::work::pack_mend_summary(&base), "no damage");
         let mut r = base;
         r.framing_rebuilt = true;
-        assert_eq!(crate::work::pack_mend_summary(&r), "length framing rebuilt");
+        assert_eq!(crate::work::pack_mend_summary(&r), "part lengths rebuilt");
         r.mended = vec![1, 3];
         assert_eq!(
             crate::work::pack_mend_summary(&r),
-            "length framing rebuilt; healed 2 chunk star(s): 1, 3"
+            "part lengths rebuilt; healed 2 part(s): 2, 4"
         );
         r.facets_rebuilt = true;
         r.head = HeadSource::Guard;
         r.guards_restored = 1;
         assert_eq!(
             crate::work::pack_mend_summary(&r),
-            "length framing rebuilt; facet list rebuilt; restored 1 star guard(s); pack head restored from a guard copy; healed 2 chunk star(s): 1, 3"
+            "part lengths rebuilt; part list rebuilt; restored 1 part guard(s); file head restored from a guard copy; healed 2 part(s): 2, 4"
         );
     }
 
@@ -2472,7 +2506,7 @@ mod tests {
             .err()
             .unwrap()
             .to_string();
-        assert!(e.contains("star 2"), "{e}");
+        assert!(e.contains("part 3"), "{e}");
 
         // Repairable framing (SGFC + stars intact) is rebuilt byte-identically.
         let mut framing = pack.clone();
@@ -2491,7 +2525,7 @@ mod tests {
             .err()
             .unwrap()
             .to_string();
-        assert!(e.contains("framing"), "{e}");
+        assert!(e.contains("part 2 of"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2583,7 +2617,7 @@ mod tests {
         for s in 0..=(h.n - h.k) as usize {
             smash_shard(&mut over, spans[3].0, spans[3].1, s);
         }
-        check(&over, "chunk star 3");
+        check(&over, "part 4 of");
         // Length framing: repairable when SGFC + star confirm it.
         let mut fr = pack.clone();
         fr[spans[2].0 - 8..spans[2].0].copy_from_slice(&(1u64 << 40).to_le_bytes());
@@ -2595,7 +2629,7 @@ mod tests {
         // framing — the check is not weakened.
         let fr_len = fr.len();
         fr[fr_len - 32 * spans.len() - 8] = b'X';
-        check(&fr, "framing");
+        check(&fr, "part 3 of");
         // Trailer: every star's guard proves the order, so a guarded pack's
         // facet list is rebuilt (old packs still refuse; see packhead tests).
         let mut tr = pack.clone();
@@ -2659,7 +2693,7 @@ mod tests {
         let e = unseal_path_keys(&p, &out, None, &[], &[])
             .unwrap_err()
             .to_string();
-        assert!(e.contains("facet"), "{e}");
+        assert!(e.contains("part list"), "{e}");
         assert!(!out.exists());
     }
 

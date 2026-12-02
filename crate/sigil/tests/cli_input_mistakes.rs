@@ -1,8 +1,8 @@
 //! CLI: the most common input mistakes get a plain message that names the path and says
 //! what to do, with the same exit codes as before: a missing input ("Can't find X. Check
 //! the name", checked before any passphrase prompt), a missing output folder, a folder
-//! where a Sigil Archive file is expected (a Codex points to `sigil doctor`), and a file
-//! that is not a Sigil Archive at all. A damaged but repairable archive is never reworded:
+//! where a Sigil file is expected (a Codex points to `sigil doctor`), and a file
+//! that is not a Sigil file at all. A damaged but repairable archive is never reworded:
 //! scry, mend and unseal behave exactly as before on it.
 mod common;
 use std::fs;
@@ -194,7 +194,7 @@ fn a_constellation_folder_still_opens() {
 fn a_file_that_is_not_a_sigil_archive_says_so() {
     let d = common::scratch("mistake-notsigil");
     seal_photo(&d);
-    let msg = "photo.jpg is not a Sigil Archive (.sg1). To wrap it: sigil inscribe photo.jpg";
+    let msg = "photo.jpg is not a Sigil file (.sg1). To wrap it: sigil inscribe photo.jpg";
     for (args, code) in [
         (vec!["scry", "photo.jpg"], 1),
         (vec!["verify", "photo.jpg"], 1),
@@ -209,7 +209,7 @@ fn a_file_that_is_not_a_sigil_archive_says_so() {
     }
     let t = expect(&d, &["mend", "--json", "photo.jpg"], 2, &[]);
     assert!(
-        t.contains("\"error\":\"photo.jpg is not a Sigil Archive"),
+        t.contains("\"error\":\"photo.jpg is not a Sigil file"),
         "{t}"
     );
 }
@@ -235,7 +235,7 @@ fn a_damaged_but_repairable_archive_is_not_reworded() {
             0,
             &["needs repair", "keystone=recovered"],
         );
-        assert!(!t.contains("not a Sigil Archive"), "{t}");
+        assert!(!t.contains("not a Sigil file"), "{t}");
         let out = format!("{name}.fixed");
         expect(&d, &["mend", "-o", &out, name], 0, &["mended"]);
         expect(&d, &["verify", &out], 0, &[]);
@@ -253,7 +253,7 @@ fn a_damaged_but_repairable_archive_is_not_reworded() {
     expect(&d, &["inscribe", "-o", "album.sg1", "album"], 0, &[]);
     wipe_front(&d, "album.sg1", "album-hdr0.bin", 160);
     let o = sigil(&d, &["scry", "album-hdr0.bin"]);
-    assert!(!text(&o).contains("not a Sigil Archive"), "{}", text(&o));
+    assert!(!text(&o).contains("not a Sigil file"), "{}", text(&o));
 }
 
 #[test]
@@ -268,15 +268,15 @@ fn a_wiped_sigil_file_keeps_its_damage_message() {
         1,
         &["no Keystone, trailer, or Ember"],
     );
-    assert!(!t.contains("not a Sigil Archive"), "{t}");
+    assert!(!t.contains("not a Sigil file"), "{t}");
     let t = expect(
         &d,
         &["mend", "wiped.sg1"],
         2,
         &["too damaged", "combine them"],
     );
-    assert!(!t.contains("not a Sigil Archive"), "{t}");
-    // Zero-filled under any name is damage too, not "not a Sigil Archive".
+    assert!(!t.contains("not a Sigil file"), "{t}");
+    // Zero-filled under any name is damage too, not "not a Sigil file".
     wipe_front(&d, "photo.jpg.sg1", "wiped.dat", len);
     let t = expect(
         &d,
@@ -284,7 +284,7 @@ fn a_wiped_sigil_file_keeps_its_damage_message() {
         1,
         &["no Keystone, trailer, or Ember"],
     );
-    assert!(!t.contains("not a Sigil Archive"), "{t}");
+    assert!(!t.contains("not a Sigil file"), "{t}");
     expect(
         &d,
         &["mend", "wiped.dat"],

@@ -894,7 +894,7 @@ fn read_sealed_body<R: Read>(reader: &mut R) -> Result<Vec<u8>> {
 /// it are refused) without reading the body.
 pub fn sealed_dir_body_loc(input: &Path) -> Result<Option<(u32, u64, u64)>> {
     let mut reader = BufReader::new(File::open(input).map_err(io)?);
-    let (ver, n) = read_head(&mut reader, "not a Tome archive (SGDR)")?;
+    let (ver, n) = read_head(&mut reader, "not a Tome (SGDR)")?;
     if !has_body(ver) {
         return Ok(None);
     }
@@ -925,7 +925,7 @@ pub(crate) fn tome_details(
     identities: &[Identity],
 ) -> Result<Option<crate::details::Details>> {
     let mut reader = BufReader::new(File::open(input).map_err(io)?);
-    let (ver, _) = read_head(&mut reader, "not a Tome archive (SGDR)")?;
+    let (ver, _) = read_head(&mut reader, "not a Tome (SGDR)")?;
     drop(reader);
     if ver != DIR_VER_PROTECTED_DETAILS && ver != DIR_VER_SEALED_DETAILS {
         return Ok(None);
@@ -1032,7 +1032,8 @@ enum SpoolFile {
 }
 
 /// Error for a member cut off before its stated length.
-const TRUNCATED_MEMBER: &str = "truncated Tome (cut off mid-archive; incomplete copy or transfer)";
+const TRUNCATED_MEMBER: &str =
+    "truncated Tome (cut off partway through; incomplete copy or transfer)";
 
 /// A member length that runs past the end of the file while later members follow.
 const LENGTH_PAST_END: &str =
@@ -1211,7 +1212,7 @@ fn copy_bounded<R: Read + ?Sized, W: Write>(r: &mut R, w: &mut W) -> Result<u64>
 /// For a sealed-directory (v2) pack: `Some((member_count, body))`; `None` for v1.
 pub fn sealed_dir_body(input: &Path) -> Result<Option<(u32, Vec<u8>)>> {
     let mut reader = BufReader::new(File::open(input).map_err(io)?);
-    let (ver, n) = read_head(&mut reader, "not a Tome archive (SGDR)")?;
+    let (ver, n) = read_head(&mut reader, "not a Tome (SGDR)")?;
     if !has_body(ver) {
         return Ok(None);
     }
@@ -1365,7 +1366,7 @@ pub fn unseal_dir_only_keys_opts(
 ) -> Result<(u32, Option<String>)> {
     crate::refuse_empty_open_pass(pass)?;
     let mut reader = BufReader::new(File::open(input).map_err(io)?);
-    let (ver, n) = read_head(&mut reader, "not a Tome archive (SGDR)")?;
+    let (ver, n) = read_head(&mut reader, "not a Tome (SGDR)")?;
     drop(reader);
     if has_body(ver) {
         if is_warded(ver) && pass.is_none() && identities.is_empty() {
@@ -1629,7 +1630,7 @@ pub fn unseal_dir_mend_keys_opts(
     if raw.len() >= 5 && raw[0..4] == DIR_MAGIC && has_body(raw[4]) {
         let ver = raw[4];
         let mut cur = Cursor::new(&raw[..]);
-        let (_, n) = read_head(&mut cur, "not a Tome archive (SGDR)")?;
+        let (_, n) = read_head(&mut cur, "not a Tome (SGDR)")?;
         let body = read_sealed_body(&mut cur)?;
         let (mut inner, healed_body) = if body.starts_with(&crate::work::WORK_MAGIC) {
             let mut v = Vec::new();
@@ -1684,7 +1685,7 @@ pub fn mend_sealed_dir(input: &Path, output: &Path, soft: bool) -> Result<String
     // count from the inner list's own head inside the healed body.
     let (ver, mut n, stored_len) = {
         let mut reader = BufReader::new(File::open(input).map_err(io)?);
-        let (ver, n) = read_head(&mut reader, "not a Tome archive (SGDR)")?;
+        let (ver, n) = read_head(&mut reader, "not a Tome (SGDR)")?;
         if !has_body(ver) {
             return Err(crate::Error::Msg(
                 "not a Tome with a body (Warded or protected)".into(),
@@ -1923,7 +1924,7 @@ fn index_v1<S: Src>(src: &mut S) -> Result<Vec<(String, u64, u64)>> {
     let mut head = [0u8; 9];
     src.read_at(0, &mut head)?;
     if head[0..4] != DIR_MAGIC {
-        return Err(crate::Error::Msg("not a Tome archive (SGDR)".into()));
+        return Err(crate::Error::Msg("not a Tome (SGDR)".into()));
     }
     v1_only(head[4])?;
     if head[4] != DIR_VER_PLAIN {
@@ -1964,7 +1965,7 @@ fn index_v1<S: Src>(src: &mut S) -> Result<Vec<(String, u64, u64)>> {
                 return Err(crate::tome_guard::damaged(LENGTH_PAST_END));
             }
             return Err(crate::Error::Msg(
-                "truncated Tome (cut off mid-archive; incomplete copy or transfer)".into(),
+                "truncated Tome (cut off partway through; incomplete copy or transfer)".into(),
             ));
         }
         let rel = String::from_utf8_lossy(&name).into_owned();
@@ -2084,7 +2085,7 @@ fn parse_sgdr_entries(raw: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
         ));
     }
     if raw[0..4] != DIR_MAGIC {
-        return Err(crate::Error::Msg("not a Tome archive (SGDR)".into()));
+        return Err(crate::Error::Msg("not a Tome (SGDR)".into()));
     }
     v1_only(raw[4])?;
     if raw[4] != DIR_VER_PLAIN {
@@ -2125,7 +2126,7 @@ fn parse_sgdr_entries(raw: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
                 return Err(crate::tome_guard::damaged(LENGTH_PAST_END));
             }
             return Err(crate::Error::Msg(
-                "truncated Tome (cut off mid-archive; incomplete copy or transfer)".into(),
+                "truncated Tome (cut off partway through; incomplete copy or transfer)".into(),
             ));
         }
         let star = raw[off..off + slen].to_vec();
@@ -2710,7 +2711,7 @@ pub(crate) fn unlock_dir_bytes(
         return Err(crate::Error::Msg(HIDDEN_HINT.into()));
     }
     let mut reader = Cursor::new(&data[..]);
-    let (_, n) = read_head(&mut reader, "not a Tome archive (SGDR)")?;
+    let (_, n) = read_head(&mut reader, "not a Tome (SGDR)")?;
     let body = read_sealed_body(&mut reader)?;
     open_body(n, &body, pass, &[], identities)
 }
@@ -2745,7 +2746,7 @@ pub(crate) fn fill_sizes_v1_bytes(
         return Ok(());
     }
     let mut reader = Cursor::new(inner);
-    let (ver, n) = read_head(&mut reader, "not a Tome archive (SGDR)")?;
+    let (ver, n) = read_head(&mut reader, "not a Tome (SGDR)")?;
     v1_only(ver)?;
     for _ in 0..n {
         let mut lb = [0u8; 2];
@@ -2761,7 +2762,7 @@ pub(crate) fn fill_sizes_v1_bytes(
             .filter(|e| *e <= inner.len())
             .ok_or_else(|| {
                 crate::Error::Msg(
-                    "truncated Tome (cut off mid-archive; incomplete copy or transfer)".into(),
+                    "truncated Tome (cut off partway through; incomplete copy or transfer)".into(),
                 )
             })?;
         reader.set_position(end as u64);
@@ -2822,11 +2823,11 @@ pub(crate) fn locate_entry_star<R: Read + Seek>(
         reader.seek(SeekFrom::Start(skip)).map_err(io)?;
         skip
     };
-    let (ver, n) = read_head(reader, "not a Tome archive (SGDR)")?;
+    let (ver, n) = read_head(reader, "not a Tome (SGDR)")?;
     v1_only(ver)?;
     let truncated = || {
         crate::Error::Msg(
-            "truncated Tome (cut off mid-archive; incomplete copy or transfer)".into(),
+            "truncated Tome (cut off partway through; incomplete copy or transfer)".into(),
         )
     };
     let mut pos = base + 9;
@@ -2877,7 +2878,7 @@ fn read_up_to<R: Read + ?Sized>(r: &mut R, buf: &mut [u8]) -> Result<usize> {
 
 fn read_entry_star_from<R: Read>(reader: &mut R, want: &str) -> Result<Vec<u8>> {
     let want = want.trim().trim_start_matches("./");
-    let (ver, n) = read_head(reader, "not a Tome archive (SGDR)")?;
+    let (ver, n) = read_head(reader, "not a Tome (SGDR)")?;
     v1_only(ver)?;
     for _ in 0..n {
         let mut lb = [0u8; 2];
@@ -2898,7 +2899,7 @@ fn read_entry_star_from<R: Read>(reader: &mut R, want: &str) -> Result<Vec<u8>> 
                 .map_err(io)?;
             if star.len() != slen {
                 return Err(crate::Error::Msg(
-                    "truncated Tome (cut off mid-archive; incomplete copy or transfer)".into(),
+                    "truncated Tome (cut off partway through; incomplete copy or transfer)".into(),
                 ));
             }
             return Ok(star);
@@ -3734,7 +3735,7 @@ pub struct PickedStar {
 /// Member count of any folder pack (plain or sealed), without a key.
 pub fn dir_member_count(input: &Path) -> Result<u32> {
     let mut reader = BufReader::new(File::open(input).map_err(io)?);
-    let (_, n) = read_head(&mut reader, "not a Tome archive (SGDR)")?;
+    let (_, n) = read_head(&mut reader, "not a Tome (SGDR)")?;
     Ok(n)
 }
 
@@ -3748,7 +3749,7 @@ pub fn dir_pick_stars(
     picks: &[u32],
 ) -> Result<Vec<PickedStar>> {
     fn walk<R: Read>(reader: &mut R, picks: &[u32]) -> Result<Vec<PickedStar>> {
-        let (ver, n) = read_head(reader, "not a Tome archive (SGDR)")?;
+        let (ver, n) = read_head(reader, "not a Tome (SGDR)")?;
         v1_only(ver)?;
         let mut out = Vec::new();
         for i in 0..n {
@@ -3768,7 +3769,8 @@ pub fn dir_pick_stars(
                     .map_err(io)?;
                 if star.len() as u64 != slen {
                     return Err(crate::Error::Msg(
-                        "truncated Tome (cut off mid-archive; incomplete copy or transfer)".into(),
+                        "truncated Tome (cut off partway through; incomplete copy or transfer)"
+                            .into(),
                     ));
                 }
                 out.push(PickedStar {
@@ -3781,7 +3783,8 @@ pub fn dir_pick_stars(
                     .map_err(io)?;
                 if got != slen {
                     return Err(crate::Error::Msg(
-                        "truncated Tome (cut off mid-archive; incomplete copy or transfer)".into(),
+                        "truncated Tome (cut off partway through; incomplete copy or transfer)"
+                            .into(),
                     ));
                 }
             }

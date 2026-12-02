@@ -340,7 +340,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
             let codex = a.codex.as_ref();
             c.title = "SIGIL · Constellation".into();
             c.identity
-                .push(row("Type", "constellation, a named list of archived files"));
+                .push(row("Type", "constellation, a named list of stored files"));
             if let Some(n) = codex.and_then(|c| c.name.as_deref()) {
                 c.identity.push(row("Name", crate::shown::name(n)));
             }
@@ -1003,7 +1003,14 @@ fn lead_line(a: &About, file: Option<&str>) -> String {
             }
         }
         // The part count is on the `file` row (as in the default view), not repeated here.
-        What::LargeFile => format!("{who} is {}.", health_word(a)),
+        What::LargeFile => match (a.tone, &a.note) {
+            (Tone::Warn, Some(why)) => format!("{who} needs repair: {why}."),
+            (Tone::Warn, None) => format!("{who} needs repair."),
+            (Tone::Neutral, _) if health_word(a) == "label checks out" => {
+                format!("{who}: the label checks out.")
+            }
+            _ => format!("{who} is {}.", health_word(a)),
+        },
         What::Constellation | What::Atlas => {
             let kind = if a.what == What::Atlas {
                 "an atlas"
@@ -3087,6 +3094,7 @@ mod tests {
             status: Some("healthy".into()),
             tone: Tone::Good,
             live: None,
+            note: None,
             tome_files: Vec::new(),
             tome_empty: Vec::new(),
             sky: None,
@@ -3995,6 +4003,26 @@ mod tests {
         assert_eq!(
             s.lines().next(),
             Some("cut.sg1 is not recoverable from this copy alone.")
+        );
+    }
+
+    #[test]
+    fn a_large_file_lead_reads_as_a_sentence_and_names_a_cut() {
+        let mut a = about(What::LargeFile, Some(label(12, 16, Lock::None)));
+        a.tone = Tone::Warn;
+        a.status = Some("opens as it is, but needs repair".into());
+        assert_eq!(lead_line(&a, Some("film.sg1")), "film.sg1 needs repair.");
+        a.note = Some("the end of the file is cut off (part 8 of 8 is short)".into());
+        assert_eq!(
+            lead_line(&a, Some("film.sg1")),
+            "film.sg1 needs repair: the end of the file is cut off (part 8 of 8 is short)."
+        );
+        a.note = None;
+        a.tone = Tone::Neutral;
+        a.status = Some("label checks out".into());
+        assert_eq!(
+            lead_line(&a, Some("film.sg1")),
+            "film.sg1: the label checks out."
         );
     }
 

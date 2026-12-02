@@ -171,7 +171,7 @@ pub fn deluge_force(
 ) -> Result<u8> {
     if file.len() >= 4 && &file[0..4] == b"SGWK" {
         return Err(crate::Error::Msg(
-            "this is a work pack of many Sigils. Deluge each star.sg1.".into(),
+            "this is a large-file pack of many Sigils. Deluge each star.sg1.".into(),
         ));
     }
     let (h, prefix, _) = locate_header(file)?;

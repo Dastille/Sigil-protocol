@@ -1195,7 +1195,7 @@ impl VaultFs {
             .layout
             .stars
             .get(i)
-            .ok_or_else(|| crate::Error::Msg(format!("no star {i} in this member")))?;
+            .ok_or_else(|| crate::Error::Msg(format!("no part {} in this member", i + 1)))?;
         let mut src = self.home_src(&p.home)?;
         let (plain, _) = crate::work::open_star_checked(
             &mut src,
@@ -1209,7 +1209,8 @@ impl VaultFs {
         let want = p.spans.get(i).map(|s| s.1).unwrap_or(u64::MAX);
         if plain.len() as u64 != want {
             return Err(crate::Error::Msg(format!(
-                "star {i} changed since this member was opened; refusing"
+                "part {} changed since this member was opened; refusing",
+                i + 1
             )));
         }
         let plain = Arc::new(plain);

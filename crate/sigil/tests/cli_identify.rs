@@ -85,7 +85,7 @@ fn single_file_styles_are_named() {
             &d,
             file,
             0,
-            &[&format!("Sigil Archive ({style}) of photo.jpg"), "Status:"],
+            &[&format!("Sigil file ({style}) of photo.jpg"), "Status:"],
         );
         assert!(row(&o, "Repair data").contains(repair), "{}", err(&o));
         assert_eq!(row(&o, "Locked"), "no, anyone with the file can open it");
@@ -200,7 +200,7 @@ fn older_encrypted_archive_says_its_name_is_readable() {
     );
     assert!(row(&o, "Locked").starts_with("yes, Ward with a passphrase"));
     fs::copy(fx.join("tome-v1/tome-v1-seal.sg1"), d.join("t1.sg1")).expect("copy");
-    let o = scry(&d, "t1.sg1", 0, &["Tome (folder archive), 3 files"]);
+    let o = scry(&d, "t1.sg1", 0, &["Tome (folder), 3 files"]);
     assert!(row(&o, "Features").contains("old layout"), "{}", err(&o));
     assert!(
         row(&o, "Repair data").starts_with("each file: Seal"),
@@ -269,7 +269,7 @@ fn tome_layouts_are_named() {
         ),
         ("w.sg1", "Warded (file names hidden inside the lock)"),
     ] {
-        let o = scry(&d, file, 0, &["Tome (folder archive), 2 files"]);
+        let o = scry(&d, file, 0, &["Tome (folder), 2 files"]);
         assert!(row(&o, "Features").contains(feature), "{file}: {}", err(&o));
         assert_eq!(row(&o, "Status"), "healthy");
     }
@@ -305,7 +305,7 @@ fn large_file_archive_is_named() {
         &d,
         "m.sg1",
         0,
-        &["Sigil Archive (large file, 5 parts) of movie.bin, 293.0 KiB"],
+        &["Sigil file (large file, 5 parts) of movie.bin, 293.0 KiB"],
     );
     assert!(
         row(&o, "Repair data").starts_with("each part: Reflection"),
@@ -341,14 +341,14 @@ fn pieces_and_mana_are_named_not_called_damaged() {
         "pieces/piece-002.sgp",
         2,
         &[
-            "piece 3 of 16 of a Sigil Archive of photo.jpg",
+            "piece 3 of 16 of a Sigil file of photo.jpg",
             "any 12 pieces rebuild it",
             "checksum is good",
         ],
     );
     // Exit code and report unchanged (a piece alone cannot be opened); the summary explains.
     assert!(
-        row(&o, "Status").starts_with("this piece checks out; a piece is not a whole archive"),
+        row(&o, "Status").starts_with("this piece checks out; a piece is not a whole Sigil"),
         "{}",
         err(&o)
     );
@@ -386,9 +386,9 @@ fn pieces_and_mana_are_named_not_called_damaged() {
         &first,
         1,
         &[
-            "one Channel mana packet of a Sigil Archive of",
+            "one Channel mana packet of a Sigil file of",
             "(any ones; a few extra make it near-certain)",
-            "a packet is not a whole archive",
+            "a packet is not a whole Sigil",
         ],
     );
     let m = fs::read(d.join(&first)).expect("read");
@@ -477,7 +477,7 @@ fn verify_shows_the_same_summary() {
     let o = sigil(&d, &["verify", "a.sg1"]);
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     assert!(
-        err(&o).contains("What it is:          Sigil Archive (Seal) of photo.jpg"),
+        err(&o).contains("What it is:          Sigil file (Seal) of photo.jpg"),
         "{}",
         err(&o)
     );
