@@ -574,7 +574,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         };
         c.integrity.push(toned("Status", text, a.tone));
         let word = match (a.tone, part, a.what) {
-            _ if s.starts_with("headers check out") => "HEADERS OK",
+            _ if s.starts_with("label checks out") => "LABEL OK",
             (Tone::Good, false, _) => "HEALTHY",
             (Tone::Good, true, What::Mana) => "PACKET OK",
             (Tone::Good, true, _) => "PIECE OK",
@@ -1792,7 +1792,7 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
         .find(|(b, _, _)| b != "LOCKED" && b != "NO LOCK");
     let badge_text = badge.map(|(b, t, _)| {
         let word = badge_word(b);
-        if st.unicode && (*t == Tone::Good || *b == "HEADERS OK") {
+        if st.unicode && (*t == Tone::Good || *b == "LABEL OK") {
             format!("✔ {word}")
         } else {
             word
@@ -2348,7 +2348,7 @@ fn status_fact(tone: Tone, text: &str, missing: Option<u32>) -> Option<String> {
             None => "opens now".into(),
         }),
         Tone::Neutral if t.starts_with("this piece could not be checked") => None,
-        Tone::Neutral if t.starts_with("headers check out") => None,
+        Tone::Neutral if t.starts_with("label checks out") => None,
         _ => Some(t),
     }
 }
@@ -2472,7 +2472,7 @@ fn file_names_bag(root: &str, bag: &str) -> bool {
 fn badge_word(b: &str) -> String {
     match b {
         "HEALTHY" => "healthy".into(),
-        "HEADERS OK" => "headers check out".into(),
+        "LABEL OK" => "label checks out".into(),
         "PACKET OK" | "PIECE OK" => "ok".into(),
         "NEEDS REPAIR" => "needs repair".into(),
         "NOT RECOVERABLE" => "not recoverable".into(),

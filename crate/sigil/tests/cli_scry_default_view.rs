@@ -1,6 +1,7 @@
 //! Default `sigil scry` view: title is `SIGIL ·` and the type in use, no "Archive",
 //! no long `parts [1] [2] … [N]` row, `More:` does not repeat the path, and a
-//! large-file pack is checked by headers only (never called "healthy").
+//! large-file pack is checked by the pack head and first-part label only
+//! (never called "healthy").
 mod common;
 use std::fs;
 use std::path::Path;
@@ -58,6 +59,12 @@ fn spans(p: &[u8]) -> Vec<(usize, usize)> {
             s
         })
         .collect()
+}
+
+fn header_span() -> usize {
+    // KEYSTONE_SPAN = HEADER_SIZE * (1 + 3) = 640. Keep in lockstep with
+    // `header::{HEADER_SIZE, KEYSTONE_SPAN}`.
+    640
 }
 
 fn pack_of(dir: &Path, bytes: usize, chunk: &str, name: &str) -> Vec<(usize, usize)> {
@@ -136,7 +143,7 @@ fn large_file_default_view_omits_the_parts_list_and_does_not_say_healthy() {
     let e = err(&o);
     let head = e.lines().next().unwrap_or("");
     assert!(
-        head.starts_with("SIGIL · Reflection") && head.contains("✔ headers check out"),
+        head.starts_with("SIGIL · Reflection") && head.contains("✔ label checks out"),
         "{e}"
     );
     assert!(!e.contains("healthy"), "{e}");
@@ -165,11 +172,11 @@ fn default_scry_does_not_claim_healthy_when_only_headers_were_checked() {
     assert_eq!(
         o.status.code(),
         Some(0),
-        "headers still check out: {}",
+        "label still checks out: {}",
         err(&o)
     );
     let e = err(&o);
-    assert!(e.contains("✔ headers check out"), "{e}");
+    assert!(e.contains("✔ label checks out"), "{e}");
     assert!(!e.contains("healthy"), "{e}");
 
     // The full structural check still finds the damaged body. A torn pack that
@@ -180,4 +187,79 @@ fn default_scry_does_not_claim_healthy_when_only_headers_were_checked() {
         t.contains("\"health\":\"needs-repair\"") && t.contains("needs repair"),
         "verify must see the damage: {t}"
     );
+}
+
+#[test]
+fn default_scry_title_is_emerald_when_colour_is_on() {
+    let d = common::scratch("scry-emerald");
+    fs::write(d.join("photo.jpg"), b"hello-photo").unwrap();
+    let o = sigil(
+        &d,
+        &["inscribe", "--mode", "seal", "-o", "s.sg1", "photo.jpg"],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let o = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .current_dir(&d)
+        .args(common::pass_via_file(&["scry", "s.sg1"]))
+        .env("SIGIL_SUMMARY", "minimal")
+        .env("COLUMNS", "80")
+        .env("LC_ALL", "C.UTF-8")
+        .env("TERM", "xterm-256color")
+        .env("COLORTERM", "truecolor")
+        .env("CLICOLOR_FORCE", "1")
+        .env_remove("NO_COLOR")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run sigil");
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let e = err(&o);
+    assert!(
+        e.contains("\x1b[1;38;2;51;162;110mSIGIL"),
+        "default view title must be 24-bit emerald when colour is on: {e:?}"
+    );
+}
+
+#[test]
+fn default_scry_does_not_walk_later_part_headers() {
+    let d = common::scratch("scry-label-only");
+    let sp = pack_of(&d, 400_000, "65536", "pack.sg1");
+    assert!(sp.len() >= 6, "need several parts, got {}", sp.len());
+    let mut pack = fs::read(d.join("pack.sg1")).unwrap();
+    // Wipe the last part's header region. A default view that still walks every
+    // part header would refuse this pack; the label peek must not.
+    let (a, _) = *sp.last().unwrap();
+    let n = header_span();
+    pack[a..a + n].fill(0);
+    fs::write(d.join("pack.sg1"), &pack).unwrap();
+
+    let o = scry_min(&d, &["pack.sg1"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let e = err(&o);
+    assert!(e.contains("✔ label checks out"), "{e}");
+    assert!(!e.contains("healthy"), "{e}");
+
+    let o = sigil(&d, &["verify", "--json", "pack.sg1"]);
+    let t = format!("{}{}", out(&o), err(&o));
+    assert!(
+        t.contains("\"health\":\"needs-repair\"")
+            || t.contains("\"health\":\"unrecoverable\"")
+            || !o.status.success(),
+        "verify must see the damaged last header: {t}"
+    );
+}
+
+#[test]
+fn default_scry_sees_a_bad_first_part_label() {
+    let d = common::scratch("scry-first-label");
+    let sp = pack_of(&d, 400_000, "65536", "pack.sg1");
+    let mut pack = fs::read(d.join("pack.sg1")).unwrap();
+    let (a, _) = sp[0];
+    let n = header_span();
+    pack[a..a + n].fill(0);
+    fs::write(d.join("pack.sg1"), &pack).unwrap();
+
+    let o = scry_min(&d, &["pack.sg1"]);
+    let e = err(&o);
+    assert!(!e.contains("label checks out"), "{e}");
+    assert!(!e.contains("healthy"), "{e}");
 }

@@ -72,9 +72,10 @@
   "Archive" is not used in the scry view (docs still say "Sigil Archive"). The
   `parts [1] [2] … [N]` row is omitted unless a named part is damaged. The `More:`
   line is `sigil scry --details <file>` and does not repeat the path.
-- Default `sigil scry` of a large-file pack checks headers and labels only (bounded
-  reads). It does not hash part data, so it never says "healthy" for that check: the
-  badge is "headers check out". Piece checksums stay on `sigil scry --details`,
+- Default `sigil scry` of a large-file pack peeks the pack head and the first
+  part's label, plus a lower-bound size check (a few bounded reads). It does
+  not walk every part header and does not hash piece data. The status badge is
+  "label checks out", not "healthy". Piece checksums stay on `sigil scry --details`,
   `sigil scry --json` and `sigil verify`. A deep read of the original bytes stays on
   `sigil verify --read-data`. Exit codes and `--json` for those commands are unchanged.
 
