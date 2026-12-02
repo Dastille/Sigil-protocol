@@ -113,6 +113,40 @@ fn details_on_a_pack_says_the_part_count_once_in_plain_words() {
     }
     assert!(!s.contains("Archive"), "{s}");
 
+    // A start-up section smaller than the file is one row, with its exact size.
+    let o = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .current_dir(&*d)
+        .args([
+            "inscribe",
+            "--mode",
+            "reflection",
+            "--chunk",
+            "65536",
+            "--overture-mb",
+            "1",
+            "-o",
+            "early.sg1",
+            "pack.bin",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run sigil");
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let e = on_a_terminal(&d, "scry --details early.sg1");
+    assert!(
+        e.lines()
+            .any(|l| l.trim_start().starts_with("start-up")
+                && l.contains("first 16 parts (1.0 MiB)")),
+        "{e}"
+    );
+    assert_eq!(e.matches("64 parts").count(), 1, "{e}");
+    assert!(!e.contains("overture") && !e.contains("follow"), "{e}");
+
     // The default view still says the count once, on the same `file` row.
     let m = on_a_terminal(&d, "scry pack.sg1");
     assert_eq!(m.matches("64 parts").count(), 1, "{m}");

@@ -2008,19 +2008,52 @@ fn work_report_rows(text: &str, a: &About) -> Vec<(&'static str, String)> {
     }
     // The first parts that can be opened before the rest of the file is copied. When
     // that is every part, it is not a separate fact.
-    if let (Some(o), Some(c), Some(p)) = (start, chunk, parts) {
+    if let (Some(o), Some(p)) = (start, parts) {
         if o > 0 && o < p {
+            // Exact from the per-part list when it is there (parts can differ in size);
+            // otherwise at most that many full-size parts, and never more than the file.
+            let listed = start_up_bytes(text);
+            let size = match (listed, chunk) {
+                (Some(b), _) => Some(crate::pretty::human_bytes(b)),
+                (None, Some(c)) => {
+                    let most = o.saturating_mul(c);
+                    let most = orig.map_or(most, |n| most.min(n));
+                    Some(format!("~{}", crate::pretty::human_bytes(most)))
+                }
+                (None, None) => None,
+            };
+            let first = count(o, "part", "parts");
             rows.push((
                 "start-up",
-                format!(
-                    "first {} (~{})",
-                    count(o, "part", "parts"),
-                    crate::pretty::human_bytes(o.saturating_mul(c))
-                ),
+                match size {
+                    Some(z) => format!("first {first} ({z})"),
+                    None => format!("first {first}"),
+                },
             ));
         }
     }
     rows
+}
+
+/// Original bytes in the parts the report lists as the start-up section
+/// (`facet N  overture  off=…  LEN bytes  …`), or `None` when it lists none.
+fn start_up_bytes(text: &str) -> Option<u64> {
+    let mut total = 0u64;
+    let mut any = false;
+    for line in text.lines() {
+        let mut t = line.split_whitespace();
+        if t.next() != Some("facet") || t.nth(1) != Some("overture") {
+            continue;
+        }
+        let toks: Vec<&str> = t.collect();
+        let len = toks
+            .windows(2)
+            .find(|w| w[1] == "bytes")
+            .and_then(|w| w[0].parse::<u64>().ok())?;
+        total = total.saturating_add(len);
+        any = true;
+    }
+    any.then_some(total)
 }
 
 fn classic_report_human(line: &str) -> Option<String> {
@@ -4081,12 +4114,20 @@ mod tests {
             name: Some("pack".into()),
             size: Some(1000),
         });
-        let report = "work  name=pack orig=1000 chunk=1048576 stars=12 overture=2/12 (first ~2 MiB to start)\nfacet     0  overture  off=0  10 bytes  ok\nfacet     1  follow  off=10  10 bytes  ok";
+        let report = "work  name=pack orig=1000 chunk=1048576 stars=12 overture=2/12 (first ~2 MiB to start)\nfacet     0  overture  off=0  10 bytes  ok\nfacet     1  overture  off=10  10 bytes  ok\nfacet     2  follow  off=20  10 bytes  ok";
         let s = technical_human(report, &a);
         // Count, name and size are on the `file` row; only the other facts are here.
         assert!(!s.contains("12 parts") && !s.contains("original"), "{s}");
         assert!(s.contains("up to 1.0 MiB each"), "{s}");
+        // Exact from the part list (parts can differ in size).
+        assert!(s.contains("first 2 parts (20 B)"), "{s}");
+        // Without a part list: at most that many full parts, never more than the file.
+        let bare = "work  name=pack orig=104857600 chunk=1048576 stars=100 overture=2/100 (first ~2 MiB to start)";
+        let s = technical_human(bare, &a);
         assert!(s.contains("first 2 parts (~2.0 MiB)"), "{s}");
+        let small = "work  name=pack orig=1000 chunk=1048576 stars=12 overture=2/12 (first ~2 MiB to start)";
+        let s = technical_human(small, &a);
+        assert!(s.contains("first 2 parts (~1000 B)"), "{s}");
         for gone in ["overture", "follow", "facet", "chunk", "--json"] {
             assert!(!s.contains(gone), "{gone} in {s}");
         }
