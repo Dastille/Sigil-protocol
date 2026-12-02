@@ -4,8 +4,9 @@
 //! names the step that is running: reading the part list ([`part`]), checking each
 //! part's pieces ([`check`]) and checking whether a repair is needed ([`repair`]).
 //! It is overwritten in place at most a few times a second (always when the step
-//! changes) and is cleared when [`finish`] runs. Nothing is written when disabled,
-//! so tests and piped runs stay quiet.
+//! changes; a quick part-list pass after a longer step is not drawn) and is cleared
+//! when [`finish`] runs. Nothing is written when disabled, so tests and piped runs
+//! stay quiet.
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -74,11 +75,23 @@ fn text(step: u32, done: u32, total: u32) -> String {
     }
 }
 
+/// `None` for a quick part-list pass once a longer step has been shown (not drawn);
+/// else whether the step changed. The long steps are always drawn, so a second large
+/// file checked in the same run still shows its own count.
+fn forward(prev: u32, step: u32) -> Option<bool> {
+    (step != 1 || prev <= 1).then_some(step != prev)
+}
+
 fn tick(step: u32, done: u32, total: u32) {
     if !ON.load(Ordering::Relaxed) || total == 0 {
         return;
     }
-    let changed = STEP.swap(step, Ordering::Relaxed) != step;
+    // A quick part-list pass after the piece check (the status needs it) does not
+    // bring "reading part" back for a fraction of a second.
+    let Some(changed) = forward(STEP.load(Ordering::Relaxed), step) else {
+        return;
+    };
+    STEP.store(step, Ordering::Relaxed);
     let now = Instant::now();
     let due = if let Ok(mut g) = LAST_TICK.lock() {
         let last = *g;
@@ -142,5 +155,18 @@ mod tests {
         assert_eq!(text(2, 3, 50), "checking part 3 of 50");
         assert_eq!(text(3, 50, 50), "checking for repairs, part 50 of 50");
         assert!(text(3, u32::MAX, u32::MAX).len() <= 80);
+    }
+
+    #[test]
+    fn a_quick_part_list_pass_does_not_flash_after_the_check() {
+        // reading -> checking -> (reading again: hidden) -> repairs
+        assert_eq!(forward(0, 1), Some(true));
+        assert_eq!(forward(1, 2), Some(true));
+        assert_eq!(forward(2, 2), Some(false));
+        assert_eq!(forward(2, 1), None);
+        assert_eq!(forward(2, 3), Some(true));
+        assert_eq!(forward(3, 1), None);
+        // A second large file: its piece check is drawn again.
+        assert_eq!(forward(3, 2), Some(true));
     }
 }
