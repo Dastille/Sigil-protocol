@@ -3282,15 +3282,19 @@ fn verify_cmd(
     } else if scry_default_view()
         && (sigil::is_work_pack(&input) || sigil::is_damaged_work_pack_or_limit(&input))
     {
-        // Default `scry` on a large-file pack: headers and labels only, bounded
-        // reads. The full piece check stays on `scry --details`, `scry --json`
-        // and `verify`; a deep read of the original bytes stays on
-        // `verify --read-data`.
+        // Default `scry` on a large-file pack: pack head and first-part label
+        // only, plus a size lower bound (a few bounded reads). Walking every
+        // part header seeks past each body. The full piece check stays on
+        // `scry --details`, `scry --json` and `verify`; a deep read of the
+        // original bytes stays on `verify --read-data`.
         let text = sigil::scry_path_brief(&input).unwrap_or_default();
-        let condition = sigil::recovery::assess_pack_headers(&input)?;
+        let condition = sigil::recovery::assess_pack_label(&input)?;
         let text = sigil::path_report(text, &condition);
         HEADER_ONLY.set(condition.opens_as_is());
-        let st = sigil::status::scry_status_assessed(&input, &condition).ok();
+        // Do not call `scry_status_assessed` here: it indexes every part (a
+        // seek past each body). The card takes pack facts from the head via
+        // `identify::about`. `--json` and `--details` still use the full path.
+        let st = None;
         scry_verdict(
             &input,
             text,
@@ -4272,7 +4276,7 @@ fn about_status(
     let mend = sigil::mend_out::mend_command(target);
     if condition.exit_code() == 0 {
         if HEADER_ONLY.get() {
-            return (Tone::Neutral, "headers check out".into());
+            return (Tone::Neutral, "label checks out".into());
         }
         if let Some((ok, deep)) = DEEP_READ_STATUS.with(|c| c.borrow().clone()) {
             let repair = st.is_some_and(|s| s.verdict == sigil::status::Verdict::NeedsRepair);

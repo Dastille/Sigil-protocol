@@ -148,6 +148,7 @@ pub fn scry_status_assessed(
         bad
     } else if crate::is_work_pack(input) {
         st.kind = "work-pack";
+        // Walks every part. The default `scry` view must not call this.
         let (head, locs) = crate::index_pack(input)?;
         st.pack = Some(PackFacts {
             parts_total: head.stars,

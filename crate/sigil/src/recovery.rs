@@ -427,6 +427,33 @@ pub fn assess_pack_headers(input: &Path) -> Result<Condition> {
     Ok(Condition::Healthy)
 }
 
+/// Pack head and first-part label only (plus a size lower bound). A clean
+/// result ([`Condition::Healthy`]) means that peek checked out — not that later
+/// part headers or piece data were read. Callers of the default `scry` view
+/// must not call that "healthy".
+pub fn assess_pack_label(input: &Path) -> Result<Condition> {
+    let c = match crate::work::check_pack_label(input) {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(Condition::Unrecoverable(format!(
+                "large-file archive unreadable: {e}"
+            )))
+        }
+    };
+    if c.truncated {
+        return Ok(Condition::Unrecoverable(format!(
+            "pack is shorter than the {} declared parts require",
+            c.parts_declared
+        )));
+    }
+    if !c.first_header_ok {
+        return Ok(Condition::Unrecoverable(
+            "first part header could not be read".into(),
+        ));
+    }
+    Ok(Condition::Healthy)
+}
+
 /// Assess a classic `.sg1` or large-file archive on disk with plain `sigil mend`'s repair.
 pub fn assess_path(input: &Path, budget: &mut ProbeBudget) -> Result<Condition> {
     // A pack whose official head is gone is still a large-file archive when

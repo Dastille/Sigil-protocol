@@ -833,6 +833,74 @@ pub fn check_pack_headers(input: &Path) -> Result<PackHeaderCheck> {
     })
 }
 
+/// Result of [`check_pack_label`]: the pack head, the first part's label, and a
+/// lower-bound size check. Later part headers are not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackLabelCheck {
+    /// Parts the pack head declares.
+    pub parts_declared: u32,
+    /// The first part's header parsed from a bounded peek.
+    pub first_header_ok: bool,
+    /// The file is shorter than the declared parts can occupy (head + first
+    /// part + a minimum size for each remaining part).
+    pub truncated: bool,
+}
+
+/// Pack head, first part label, and a size lower bound. A few bounded reads;
+/// never walks later parts and never reads a part body. This is the default
+/// `scry` path for a large-file pack: walking every part header means a seek
+/// past each body, which is tens of seconds on a multi-thousand-part pack
+/// stored on a spinning disk.
+///
+/// This is not a headers-or-data verdict. Piece checksums, later part headers,
+/// and the hash tree are not checked.
+pub fn check_pack_label(input: &Path) -> Result<PackLabelCheck> {
+    let mut f = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    let file_len = f
+        .metadata()
+        .map_err(|e| crate::Error::Msg(e.to_string()))?
+        .len();
+    let head = read_head(&mut f)?;
+    let mut lenb = [0u8; 8];
+    if f.read_exact(&mut lenb).is_err() {
+        return Ok(PackLabelCheck {
+            parts_declared: head.stars,
+            first_header_ok: false,
+            truncated: true,
+        });
+    }
+    let star_len = u64::from_le_bytes(lenb);
+    let pos = f
+        .stream_position()
+        .map_err(|e| crate::Error::Msg(e.to_string()))?;
+    if star_len < crate::header::HEADER_SIZE as u64 || pos.saturating_add(star_len) > file_len {
+        return Ok(PackLabelCheck {
+            parts_declared: head.stars,
+            first_header_ok: false,
+            truncated: true,
+        });
+    }
+    let peek_n = (star_len as usize).min(crate::header::KEYSTONE_SPAN + 64);
+    let mut peek = vec![0u8; peek_n];
+    if f.read_exact(&mut peek).is_err() {
+        return Ok(PackLabelCheck {
+            parts_declared: head.stars,
+            first_header_ok: false,
+            truncated: true,
+        });
+    }
+    let first_header_ok = crate::locate_header(&peek).is_ok();
+    let after_first = pos.saturating_add(star_len);
+    let rest_min =
+        u64::from(head.stars.saturating_sub(1)) * (8 + crate::header::HEADER_SIZE as u64);
+    let truncated = file_len < after_first.saturating_add(rest_min);
+    Ok(PackLabelCheck {
+        parts_declared: head.stars,
+        first_header_ok,
+        truncated,
+    })
+}
+
 /// [`scry_path`] without listing every part: the pack head line only, or the
 /// ordinary first line of a single-file Sigil. For the default view, which does
 /// not print this report.
