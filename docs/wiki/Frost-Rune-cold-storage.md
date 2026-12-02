@@ -1,6 +1,6 @@
 # Frost Rune: cold storage
 
-*Version 1.0, 23 November 2026. Output captured from Sigil built from the main branch on 23 November 2026.*
+*Output captured from Sigil built from the main branch on 23 November 2026.*
 
 **Frost Rune** spreads one Sigil across several USB drives (or disks) that you store
 unplugged ("cold"). With the default four drives, any two are enough to get your file

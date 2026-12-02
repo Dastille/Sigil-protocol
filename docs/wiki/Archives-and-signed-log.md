@@ -1,6 +1,6 @@
 # Archives and the signed log
 
-*Version 1.1, 26 November 2026. Output captured from Sigil built from the main branch; the Codex wording in the verify line was updated on 26 November 2026.*
+*Output captured from Sigil built from the main branch; the Codex wording in the verify line was updated on 26 November 2026.*
 
 A **segment log** is an archive that only grows. Each time you back up a folder, Sigil
 wraps every new or changed file as its own Sigil (a **segment**) and adds a line to the

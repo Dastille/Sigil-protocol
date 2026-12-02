@@ -1,6 +1,6 @@
 # Frequently asked questions
 
-*Version 1.0, 25 November 2026.*
+*25 November 2026.*
 
 **How much bigger does Sigil make my files?**
 About a third bigger in the default Reflection mode (a 2 270 725-byte photo became
