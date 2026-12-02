@@ -200,7 +200,7 @@ fn default_scry_title_is_emerald_when_colour_is_on() {
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     let o = Command::new(env!("CARGO_BIN_EXE_sigil"))
         .current_dir(&d)
-        .args(common::pass_via_file(&["scry", "s.sg1"]))
+        .args(common::pass_via_file(["scry", "s.sg1"]))
         .env("SIGIL_SUMMARY", "minimal")
         .env("COLUMNS", "80")
         .env("LC_ALL", "C.UTF-8")
