@@ -267,14 +267,18 @@ impl PackLayout {
         let &(off, len) = self
             .stars
             .get(i)
-            .ok_or_else(|| msg(format!("star {i} of {n} is not in the pack")))?;
+            .ok_or_else(|| msg(format!("part {} of {n} is not in the file", i + 1)))?;
         let full = usize::try_from(self.declared_len(i).max(len))
-            .map_err(|_| msg(format!("star {i} of {n} is too large to open")))?;
+            .map_err(|_| msg(format!("part {} of {n} is too large to open", i + 1)))?;
         let have = usize::try_from(len)
-            .map_err(|_| msg(format!("star {i} of {n} is too large to open")))?;
+            .map_err(|_| msg(format!("part {} of {n} is too large to open", i + 1)))?;
         let mut star = vec![0u8; full];
-        src.read_at(off, &mut star[..have])
-            .map_err(|_| msg(format!("work pack truncated inside star {i} of {n}")))?;
+        src.read_at(off, &mut star[..have]).map_err(|_| {
+            msg(format!(
+                "the file is cut short inside part {} of {n}",
+                i + 1
+            ))
+        })?;
         Ok(star)
     }
 }
@@ -312,8 +316,8 @@ fn tile<S: Src>(src: &mut S, start: u64, n: u32, limit: u64) -> Result<Vec<(u64,
         }
         let damaged = || {
             msg(format!(
-                "work pack truncated or framing damaged at star {i} of {n} \
-                 (length missing or past the end); not RS-coded, refusing"
+                "the file is cut short or damaged at part {} of {n} and can't be rebuilt",
+                i + 1
             ))
         };
         if off.checked_add(8).is_none_or(|e| e > limit) {
@@ -472,16 +476,16 @@ fn from_facets<S: Src>(src: &mut S) -> Result<PackLayout> {
         }
         if found.is_some() {
             return Err(msg(
-                "pack head damaged and the stars fit more than one head length; refusing",
+                "the head of the file is damaged and its parts fit more than one head length; refusing",
             ));
         }
         found = Some((head_len, stars, hdrs));
     }
     let (_, stars, hdrs) = found.ok_or_else(|| {
-        msg("pack head damaged and the stars do not match the SGFC facet list; refusing")
+        msg("the head of the file is damaged and its parts do not match the part list; refusing")
     })?;
     let orig_total = hdrs.iter().try_fold(0u64, |a, (l, _)| a.checked_add(*l));
-    let orig_total = orig_total.ok_or_else(|| msg("pack star lengths overflow"))?;
+    let orig_total = orig_total.ok_or_else(|| msg("the part lengths overflow"))?;
     let chunk_size = hdrs
         .iter()
         .map(|(l, _)| *l)
@@ -750,9 +754,10 @@ fn apply_guards<S: Src>(src: &mut S, l: &mut PackLayout) -> Result<bool> {
             // the guard of each star it heals, which shifts every later star.
             if g.index as usize != i {
                 return Err(msg(format!(
-                    "chunk star {i} is out of place (its guard says it is star {}); \
-                     swapped or reordered stars; refusing",
-                    g.index
+                    "part {} is out of place (its guard says it is part {}); \
+                     parts are swapped or reordered; refusing",
+                    i + 1,
+                    g.index.saturating_add(1)
                 )));
             }
             let same_pack = pack_id.is_none_or(|id| id == g.pack_id);
@@ -760,9 +765,11 @@ fn apply_guards<S: Src>(src: &mut S, l: &mut PackLayout) -> Result<bool> {
             match head {
                 None if same_pack => head = Some(&g.head),
                 Some(h) if same_pack && h == g.head.as_slice() => {}
-                _ => return Err(msg(
-                    "chunk stars carry different pack heads (stars from different packs); refusing",
-                )),
+                _ => {
+                    return Err(msg(
+                        "parts carry different file heads (parts from different files); refusing",
+                    ))
+                }
             }
         }
         let Some(head) = head else { return Ok(false) };
@@ -1097,8 +1104,9 @@ impl<'a> ScanBudget<'a> {
 
 fn budget_exceeded(i: u32, n: u32) -> crate::Error {
     msg(format!(
-        "work pack framing scan limit reached at star {i} of {n} \
-         (could not confirm the star against SGFC within the time and size budget); refusing"
+        "the search for part {} of {n} ran past its time and size limit \
+         (could not confirm it against the part list); refusing",
+        i + 1
     ))
 }
 
@@ -1160,10 +1168,12 @@ fn try_rebuild_framing_with_clock<S: Src>(
 /// SGFC list is intact at EOF, and both parts when it is not.
 fn framing_or_trailer_error<S: Src>(src: &mut S) -> crate::Error {
     match find_facet_list(src) {
-        Ok(_) => msg("work pack framing damaged (length prefixes do not tile); \
-             SGFC list is intact but stars could not be confirmed; refusing"),
-        Err(_) => msg("work pack framing and SGFC facet trailer damaged; \
-             cannot confirm stars, refusing"),
+        Ok(_) => msg("the part lengths in the file are damaged; \
+             the part list is intact but the parts could not be confirmed; refusing"),
+        Err(_) => msg(
+            "the part lengths and the part list in the file are damaged; \
+             cannot confirm the parts, refusing",
+        ),
     }
 }
 
@@ -1452,14 +1462,15 @@ fn confirm_star_len<S: Src>(
     if let Some(g) = star_guard(ctx.src, star_start, cand_len) {
         if g.index != i {
             return Err(msg(format!(
-                "chunk star {i} is out of place (its guard says it is star {}); \
-                 swapped or reordered stars; refusing",
-                g.index
+                "part {} is out of place (its guard says it is part {}); \
+                 parts are swapped or reordered; refusing",
+                i + 1,
+                g.index.saturating_add(1)
             )));
         }
         if g.head != ctx.head_bytes || ctx.pack_id_opt.is_some_and(|id| id != g.pack_id) {
             return Err(msg(
-                "chunk stars carry different pack heads (stars from different packs); refusing",
+                "parts carry different file heads (parts from different files); refusing",
             ));
         }
         let Ok((d, _, _)) = star_header(ctx.src, star_start, cand_len) else {
@@ -1467,8 +1478,9 @@ fn confirm_star_len<S: Src>(
         };
         if d != *facets_i {
             return Err(msg(format!(
-                "chunk star {i} true-name does not match the pack facet \
-                 (swapped star or damaged trailer); refusing"
+                "part {} does not match the part list \
+                 (swapped part or damaged list); refusing",
+                i + 1
             )));
         }
         *ctx.guard_len_opt = Some(ctx.gl_default);
@@ -1515,14 +1527,14 @@ fn rebuild_framing_with_head<S: Src>(
 ) -> Result<PackLayout> {
     let n = head.stars;
     if n == 0 {
-        return Err(msg("work pack has 0 stars; refusing"));
+        return Err(msg("the file declares no parts; refusing"));
     }
     let (trailer_off, facets) = find_facet_list(src).map_err(|_| {
-        msg("work pack framing and SGFC facet trailer damaged; cannot confirm stars, refusing")
+        msg("the part lengths and the part list in the file are damaged; cannot confirm the parts, refusing")
     })?;
     if facets.len() != n as usize {
         return Err(msg(format!(
-            "work pack head says {n} stars but SGFC facet list has {}; refusing",
+            "the file head says {n} parts but the part list has {}; refusing",
             facets.len()
         )));
     }
@@ -1543,18 +1555,21 @@ fn rebuild_framing_with_head<S: Src>(
         }
         let Some(star_start) = pos.checked_add(8) else {
             return Err(msg(format!(
-                "work pack truncated or framing damaged at star {i} of {n}; refusing"
+                "the file is cut short or damaged at part {} of {n} and can't be rebuilt",
+                i + 1
             )));
         };
         let min_rem = (n - 1 - i) as u64 * (8 + MIN_STAR_BYTES);
         let Some(max_end) = trailer_off.checked_sub(min_rem) else {
             return Err(msg(format!(
-                "work pack truncated or framing damaged at star {i} of {n}; refusing"
+                "the file is cut short or damaged at part {} of {n} and can't be rebuilt",
+                i + 1
             )));
         };
         if star_start + MIN_STAR_BYTES > max_end {
             return Err(msg(format!(
-                "work pack truncated or framing damaged at star {i} of {n}; refusing"
+                "the file is cut short or damaged at part {} of {n} and can't be rebuilt",
+                i + 1
             )));
         }
         let max_len = max_end - star_start;
@@ -1592,13 +1607,15 @@ fn rebuild_framing_with_head<S: Src>(
                     &mut budget,
                 ) else {
                     return Err(msg(format!(
-                        "chunk star {i} of {n} could not be confirmed against SGFC after framing rebuild; refusing"
+                        "part {} of {n} could not be confirmed against the part list after rebuilding the lengths; refusing",
+                        i + 1
                     )));
                 };
                 if h.digest != *facet {
                     return Err(msg(format!(
-                        "chunk star {i} true-name does not match the pack facet \
-                         (swapped star or damaged trailer); refusing"
+                        "part {} does not match the part list \
+                         (swapped part or damaged list); refusing",
+                        i + 1
                     )));
                 }
             }
@@ -1741,8 +1758,9 @@ fn rebuild_framing_with_head<S: Src>(
         }
         let Some(cand_len) = chosen else {
             return Err(msg(format!(
-                "work pack framing damaged at star {i} of {n} \
-                 (could not locate or confirm star {i} against SGFC); refusing"
+                "the file is damaged at part {p} of {n} \
+                 (could not find or confirm part {p} against the part list); refusing",
+                p = i + 1
             )));
         };
         if raw_len != Some(cand_len) {
@@ -2291,7 +2309,7 @@ pub(crate) mod tests {
         let mut bad = pack.clone();
         bad[..4].fill(0);
         let e = open(&dir, &bad, Some("not the pass")).unwrap_err();
-        assert!(e.contains("star 0"), "{e}");
+        assert!(e.contains("part 1 of"), "{e}");
         assert!(open(&dir, &bad, None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2760,7 +2778,7 @@ pub(crate) mod tests {
         tw[n - 32 * 4 - 8] = b'X';
         refused(&tw, "twin splice, facet list damaged");
         let e = open(&dir, &tw, None).unwrap_err();
-        assert!(e.contains("different packs"), "{e}");
+        assert!(e.contains("different files"), "{e}");
         // Truncated at many points, head intact or wiped.
         let n = pack.len();
         for wipe in [false, true] {
@@ -2868,7 +2886,7 @@ pub(crate) mod tests {
         );
         assert_eq!(rep.mended, vec![1]);
         assert_eq!(fixed, pack);
-        assert!(crate::work::pack_mend_summary(&rep).contains("length framing rebuilt"));
+        assert!(crate::work::pack_mend_summary(&rep).contains("part lengths rebuilt"));
 
         // 2. Bit-flipped u64 length on star 2 (-4096), which used to blame SGFC.
         let mut flipped = pack.clone();
@@ -2915,7 +2933,7 @@ pub(crate) mod tests {
         let e = mend_pack_path(&p, &dir.join("tr-out.sg1"), false)
             .unwrap_err()
             .to_string();
-        assert!(e.contains("framing") || e.contains("truncated"), "{e}");
+        assert!(e.contains("cut short") || e.contains("damaged"), "{e}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3039,8 +3057,8 @@ pub(crate) mod tests {
                 }
                 Err(s) => {
                     assert!(
-                        s.contains("framing")
-                            || s.contains("truncated")
+                        s.contains("cut short")
+                            || s.contains("damaged")
                             || s.contains("refusing")
                             || s.contains("swapped")
                             || s.contains("out of place")

@@ -254,3 +254,78 @@ fn an_encrypted_pack_cut_short_opens_only_with_its_key_and_only_exact() {
         }
     }
 }
+
+/// Words a person at the terminal should never meet for a cut pack.
+fn no_jargon(t: &str, what: &str) {
+    let low = t.to_lowercase().replace("to start", "");
+    for w in ["archive", "star", "sgfc", "work pack", "framing"] {
+        assert!(!low.contains(w), "{what}: says {w:?}:\n{t}");
+    }
+}
+
+#[test]
+fn a_cut_pack_is_described_in_plain_words_everywhere() {
+    let d = common::scratch("pack-cut-words");
+    let (plain, pack) = sealed(&d, &[]);
+    let _ = plain;
+    // Restorable cuts: the repair lead names the cut, not "torn but healable".
+    for (what, bad, lead, part) in [
+        (
+            "1% tail",
+            tail_cut(&pack, 1),
+            "the end of the file is cut off",
+            "part 8 of 8 is short",
+        ),
+        (
+            "64 KiB middle",
+            middle_cut(&pack, 64 << 10),
+            "bytes are missing inside the file",
+            "part 5 of 8 is short",
+        ),
+    ] {
+        std::fs::write(d.join("x.sg1"), &bad).unwrap();
+        for args in [&["scry", "--details", "x.sg1"][..], &["scry", "x.sg1"][..]] {
+            let t = text(&sigil(&d, args));
+            no_jargon(&t, what);
+            assert!(
+                t.contains(&format!("needs repair: {lead} ({part})")),
+                "{what}: {t}"
+            );
+            assert!(!t.contains("torn but healable"), "{what}: {t}");
+        }
+        let _ = std::fs::remove_file(d.join("m.sg1"));
+        let t = text(&sigil(&d, &["mend", "x.sg1", "-o", "m.sg1"]));
+        no_jargon(&t, what);
+        assert!(t.contains("healed 1 part(s):"), "{what}: {t}");
+    }
+    // Cuts that cannot be rebuilt say so in one plain sentence, with the part.
+    for (what, bad) in [
+        ("20% tail", tail_cut(&pack, 20)),
+        ("3 MiB middle", middle_cut(&pack, 3 << 20)),
+    ] {
+        std::fs::write(d.join("x.sg1"), &bad).unwrap();
+        for args in [
+            &["scry", "--details", "x.sg1"][..],
+            &["unseal", "-o", "out.bin", "x.sg1"][..],
+            &["mend", "x.sg1", "-o", "m2.sg1"][..],
+        ] {
+            let t = text(&sigil(&d, args));
+            no_jargon(&t, what);
+            assert!(
+                t.contains("the file is cut short or damaged at part ")
+                    && t.contains(" of 8 and can't be rebuilt"),
+                "{what} {args:?}: {t}"
+            );
+        }
+    }
+    // A cut inside the last part that its own repair cannot fill: plain words too.
+    std::fs::write(d.join("x.sg1"), tail_cut(&pack, 5)).unwrap();
+    for args in [
+        &["scry", "--details", "x.sg1"][..],
+        &["mend", "x.sg1", "-o", "m3.sg1"][..],
+    ] {
+        let t = text(&sigil(&d, args));
+        no_jargon(&t, "5% tail");
+        assert!(!d.join("m3.sg1").exists(), "{t}");
+    }
+}

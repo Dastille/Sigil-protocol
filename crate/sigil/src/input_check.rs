@@ -151,12 +151,12 @@ pub fn folder(path: &Path) -> Option<(String, Vec<String>)> {
     }
     Some((
         format!(
-            "{} is a folder, not a file; this command reads a Sigil Archive (.sg1)",
+            "{} is a folder, not a file; this command reads a Sigil file (.sg1)",
             shown(path)
         ),
         vec![
             format!(
-                "To wrap the folder into a Sigil Archive (a Tome): sigil inscribe {}",
+                "To wrap the folder into a Sigil file (a Tome): sigil inscribe {}",
                 word(path)
             ),
             format!(
@@ -191,7 +191,7 @@ pub fn not_a_sigil(path: &Path) -> Option<String> {
         return None;
     }
     Some(format!(
-        "{} is not a Sigil Archive (.sg1). To wrap it: sigil inscribe {}",
+        "{} is not a Sigil file (.sg1). To wrap it: sigil inscribe {}",
         shown(path),
         word(path)
     ))
@@ -324,7 +324,7 @@ mod tests {
         let jpg = d.join("photo.jpg");
         fs::write(&jpg, b"\xff\xd8\xff\xe0 plain picture bytes").unwrap();
         let m = not_a_sigil(&jpg).unwrap();
-        assert!(m.contains("is not a Sigil Archive (.sg1). To wrap it: sigil inscribe "));
+        assert!(m.contains("is not a Sigil file (.sg1). To wrap it: sigil inscribe "));
         // A Sigil-style name is never called "not a Sigil", whatever it holds.
         let sg1 = d.join("wiped.sg1");
         fs::write(&sg1, vec![0u8; 4096]).unwrap();

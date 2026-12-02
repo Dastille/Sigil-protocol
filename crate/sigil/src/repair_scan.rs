@@ -366,12 +366,13 @@ pub fn scan_path(path: &Path) -> Result<RepairScan> {
         let mut seals = Vec::with_capacity(layout.stars.len());
         for (i, &(off, len)) in layout.stars.iter().enumerate() {
             let size = usize::try_from(len)
-                .map_err(|_| crate::Error::Msg(format!("chunk star {i} is too large")))?;
+                .map_err(|_| crate::Error::Msg(format!("part {} is too large", i + 1)))?;
             let mut buf = vec![0u8; size];
             src.read_at(off, &mut buf)?;
             let s = scan_seal(&buf).map_err(|e| {
                 crate::Error::Msg(format!(
-                    "chunk star {i} of {}: map unreadable ({e})",
+                    "part {} of {}: map unreadable ({e})",
+                    i + 1,
                     layout.stars.len()
                 ))
             })?;

@@ -391,7 +391,7 @@ fn keys_wrong_or_missing_exit_1_and_fail_closed() {
         assert_eq!(o.status.code(), Some(1), "{args:?}: {}", all(&o));
         let t = all(&o);
         assert!(
-            t.contains("Wrong passphrase or key — this Sigil Archive is Warded"),
+            t.contains("Wrong passphrase or key — this Sigil file is Warded"),
             "{t}"
         );
         assert!(!t.contains("CEK") && !t.contains("damaged"), "{t}");
@@ -399,7 +399,7 @@ fn keys_wrong_or_missing_exit_1_and_fail_closed() {
     }
     let o = sigil(&d, &["unseal", "-o", "out.bin", "locked.sg1"]);
     assert_eq!(o.status.code(), Some(1), "{}", all(&o));
-    assert!(all(&o).contains("passphrase or --identity required — this Sigil Archive is Warded"));
+    assert!(all(&o).contains("passphrase or --identity required — this Sigil file is Warded"));
     assert_eq!(
         hints(&o),
         s(&[
@@ -752,7 +752,7 @@ fn channel_pieces_and_frost_shortage_hints_run() {
         "Make a one-line report of what is missing: sigil gather --report mana",
         "Send that line to the sender, who runs: sigil deluge --channel <file.sg1> --answer \"<report-line>\" -o <mana-folder>",
         "Or ask the sender for more mana: sigil deluge --channel <file.sg1> --extra <N> -o <mana-folder>",
-        "Save a progress receipt (no archive is written): sigil gather --partial -o <rebuilt.sg1> mana",
+        "Save a progress receipt (no file is written): sigil gather --partial -o <rebuilt.sg1> mana",
     ]);
     assert_eq!(hints(&o), want);
     let o = sigil(&d, &["gather", "--partial", "mana", "-o", "rebuilt.sg1"]);

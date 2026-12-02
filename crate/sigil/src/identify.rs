@@ -367,6 +367,9 @@ pub struct About {
     pub tone: Tone,
     /// Intact pieces `scry` found (of the label's total), when it checked them.
     pub live: Option<u32>,
+    /// Why a file that needs repair needs it, when that is worth saying in the lead
+    /// (a large-file pack cut short).
+    pub note: Option<String>,
     /// A Tome's files as `scry` already listed them: `(relative path, bytes)`.
     pub tome_files: Vec<(String, u64)>,
     /// Empty folders recorded in the Tome's file details, when readable without a key.
@@ -489,6 +492,7 @@ impl About {
             status: None,
             tone: Tone::Neutral,
             live: None,
+            note: None,
             tome_files: Vec::new(),
             tome_empty: Vec::new(),
             sky: None,
@@ -837,7 +841,7 @@ pub fn rows(a: &About) -> Vec<(&'static str, String)> {
             } else {
                 ""
             };
-            r.push(("What it is", format!("Sigil Archive{style}{n}{hint}")));
+            r.push(("What it is", format!("Sigil file{style}{n}{hint}")));
         }
         What::LargeFile => {
             let lf = a.large.as_ref();
@@ -845,11 +849,11 @@ pub fn rows(a: &About) -> Vec<(&'static str, String)> {
                 .map(|f| named(f.name.as_deref(), f.size, f.name.is_none()))
                 .unwrap_or_default();
             let parts = lf.map(|f| format!(", {} parts", f.parts)).unwrap_or_default();
-            r.push(("What it is", format!("Sigil Archive (large file{parts}){n}")));
+            r.push(("What it is", format!("Sigil file (large file{parts}){n}")));
         }
         What::Tome => {
             let files = a.members.map(files_count).unwrap_or_default();
-            r.push(("What it is", format!("Tome (folder archive){files}")));
+            r.push(("What it is", format!("Tome (folder){files}")));
             let (layout, details) = tome_layout(a.tome_version);
             features.push(layout.into());
             if let Some(d) = details {
@@ -922,16 +926,16 @@ pub fn rows(a: &About) -> Vec<(&'static str, String)> {
                 };
                 r.push((
                     "What it is",
-                    format!("{which} of a Sigil Archive{of}; any {} pieces rebuild it with `sigil gather`", p.need),
+                    format!("{which} of a Sigil file{of}; any {} pieces rebuild it with `sigil gather`", p.need),
                 ));
             }
-            None => r.push(("What it is", "one piece of a Sigil Archive (its header could not be read)".into())),
+            None => r.push(("What it is", "one piece of a Sigil file (its header could not be read)".into())),
         },
         What::Mana => match &a.mana {
             Some(m) => r.push((
                 "What it is",
                 format!(
-                    "one Channel mana packet of a Sigil Archive of {}; about {} {} (any ones; a few extra make it near-certain) rebuild it with `sigil gather`",
+                    "one Channel mana packet of a Sigil file of {}; about {} {} (any ones; a few extra make it near-certain) rebuild it with `sigil gather`",
                     crate::pretty::human_bytes(m.info.archive_len),
                     m.info.source_symbols,
                     if m.info.source_symbols == 1 { "packet" } else { "packets" }

@@ -62,7 +62,10 @@ fn mend_work_pack_cli() {
     let o = sigil(&dir, &["mend", "big.sg1", "-o", "fixed.sg1"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let out = String::from_utf8_lossy(&o.stdout);
-    assert!(out.contains("healed") && out.contains("facets ok"), "{out}");
+    assert!(
+        out.contains("healed") && out.contains("part list ok"),
+        "{out}"
+    );
     let o = sigil(&dir, &["de-scribe", "-o", "back.bin", "fixed.sg1"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(std::fs::read(dir.join("back.bin")).unwrap(), data);

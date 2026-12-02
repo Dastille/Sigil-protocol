@@ -184,7 +184,7 @@ fn scry_or_refuse(mark: &Path) -> Result<()> {
         let (head, locs) = index_pack(mark)?;
         if locs.len() as u32 != head.stars {
             return Err(crate::Error::Msg(format!(
-                "too damaged to boot: work pack incomplete, {} of {} stars readable. Sigil will not guess.",
+                "too damaged to boot: the file is incomplete, {} of {} parts readable. Sigil will not guess.",
                 locs.len(),
                 head.stars
             )));

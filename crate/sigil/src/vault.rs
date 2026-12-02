@@ -1925,7 +1925,7 @@ pub fn prune_with(
         let is_light = matches!(chart.retention, RetentionPolicy::Light { .. });
         if is_light && cold.is_none() && !force_drop {
             return Err(crate::Error::Msg(
-                "light retention prune would drop version seals — pass --cold DIR                  (Frost Rune placement / archive) or --force-drop to discard without a cold folder"
+                "light retention prune would drop version seals — pass --cold DIR                  (Frost Rune placement or a plain copy) or --force-drop to discard without a cold folder"
                     .into(),
             ));
         }
@@ -2043,7 +2043,7 @@ fn cold_archive_version(vault_dir: &Path, entry: &VersionEntry, cold_root: &Path
     let seal_path = seal_path_in(vault_dir, &entry.seal);
     let bytes = fs::read(&seal_path).map_err(|e| {
         crate::Error::Msg(format!(
-            "read seal {} for cold archive: {e}",
+            "read seal {} for the cold copy: {e}",
             seal_path.display()
         ))
     })?;
@@ -2814,7 +2814,7 @@ mod tests {
             .err()
             .unwrap()
             .to_string();
-        assert!(e.contains("big.bin") && e.contains("star 1"), "{e}");
+        assert!(e.contains("big.bin") && e.contains("part 2"), "{e}");
         assert_eq!(fs::read(&v1).unwrap(), torn);
         assert!(!live.exists() || tree_map(&live).is_empty());
         let _ = fs::remove_dir_all(&dir);
@@ -3303,7 +3303,7 @@ mod tests {
         // Seal → kit place should leave KIT under cold/v1
         assert!(
             crate::kit::is_kit_dir(&cold.join("v1")) || cold.join("v1").join("v1.sg1").is_file(),
-            "cold/v1 should be kit or plain archive"
+            "cold/v1 should be kit or plain file"
         );
         assert!(!version_seal_path(&live, 1).unwrap().is_file());
         assert!(version_seal_path(&live, 3).unwrap().is_file());

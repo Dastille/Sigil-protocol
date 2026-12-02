@@ -443,7 +443,7 @@ impl ProofCheck {
                 &hex32(to)[..16]
             ),
             Op::Epoch(l) => format!(
-                "epoch link to archive {} at {}:{}",
+                "epoch link to old log {} at {}:{}",
                 l.prev_log,
                 l.prev_size,
                 hex32(&l.prev_root)

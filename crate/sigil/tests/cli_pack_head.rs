@@ -52,7 +52,7 @@ fn old_pack_with_wiped_magic_unseals_and_mends_back_byte_exact() {
 
     let o = sigil(&dir, &["mend", "torn.sg1", "-o", "fixed.sg1"]);
     assert!(o.status.success(), "{}", text(&o));
-    assert!(text(&o).contains("pack head rebuilt"), "{}", text(&o));
+    assert!(text(&o).contains("file head rebuilt"), "{}", text(&o));
     assert_eq!(std::fs::read(dir.join("fixed.sg1")).unwrap(), pack);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -111,7 +111,7 @@ fn new_pack_with_head_and_facet_list_wiped_comes_back_byte_exact() {
     assert!(o.status.success(), "{}", text(&o));
     let t = text(&o);
     assert!(
-        t.contains("restored from a guard copy") && t.contains("facet list rebuilt"),
+        t.contains("restored from a guard copy") && t.contains("part list rebuilt"),
         "{t}"
     );
     assert_eq!(std::fs::read(dir.join("fixed.sg1")).unwrap(), pack);
@@ -165,7 +165,7 @@ fn new_pack_with_wiped_length_prefix_mends_and_prints_framing_rebuilt() {
     let o = sigil(&dir, &["mend", "torn.sg1", "-o", "fixed.sg1"]);
     assert!(o.status.success(), "{}", text(&o));
     let t = text(&o);
-    assert!(t.contains("length framing rebuilt"), "{t}");
+    assert!(t.contains("part lengths rebuilt"), "{t}");
     assert_eq!(std::fs::read(dir.join("fixed.sg1")).unwrap(), pack);
 
     let o = sigil(&dir, &["unseal", "fixed.sg1", "-o", "out.bin"]);
@@ -191,7 +191,7 @@ fn truncated_pack_with_wiped_length_is_refused_and_names_the_part() {
     let o = sigil(&dir, &["mend", "torn.sg1", "-o", "m.sg1"]);
     assert!(!o.status.success(), "{}", text(&o));
     let t = text(&o);
-    assert!(t.contains("framing") || t.contains("truncated"), "{t}");
+    assert!(t.contains("cut short") || t.contains("damaged"), "{t}");
     assert!(!dir.join("m.sg1").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -221,7 +221,7 @@ fn wrong_passphrase_on_encrypted_large_pack_stays_fail_closed_after_framing_mend
     std::fs::write(dir.join("torn.sg1"), &bad).unwrap();
     let o = sigil(&dir, &["mend", "torn.sg1", "-o", "fixed.sg1"]);
     assert!(o.status.success(), "{}", text(&o));
-    assert!(text(&o).contains("length framing rebuilt"), "{}", text(&o));
+    assert!(text(&o).contains("part lengths rebuilt"), "{}", text(&o));
     let o = sigil(
         &dir,
         &[

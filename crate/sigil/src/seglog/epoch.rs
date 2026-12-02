@@ -72,7 +72,7 @@ impl EpochReport {
     /// Human-readable summary.
     pub fn render(&self) -> String {
         let mut s = format!(
-            "log epoch: new epoch {} ({}) started\n  archive {} closed at {}:{}\n  epoch card {} sha256 {}{}\n  {} live entr{} copied, {} skipped (deleted or not data); new HEAD {}:{}\n",
+            "log epoch: new epoch {} ({}) started\n  old log {} closed at {}:{}\n  epoch card {} sha256 {}{}\n  {} live entr{} copied, {} skipped (deleted or not data); new HEAD {}:{}\n",
             self.dest.display(),
             self.dest_id,
             self.prev_id,
@@ -90,7 +90,7 @@ impl EpochReport {
             self.dest_size,
             hex32(&self.dest_root),
         );
-        s.push_str("  the archive was only read; history before the cut (restore --at, old receipts) needs it. Deleting it is your call, not sigil's.\n");
+        s.push_str("  the old log was only read; history before the cut (restore --at, old receipts) needs it. Deleting it is your call, not sigil's.\n");
         s
     }
 }
@@ -239,7 +239,7 @@ fn epoch_inner(
         }) if *log_id == log.id && *size == head.seq && *root == head.root => {}
         _ => {
             return Err(err(
-                "internal: the epoch card does not pin the archive's HEAD (the log changed under the lock?)",
+                "internal: the epoch card does not pin the old log's HEAD (the log changed under the lock?)",
             )
             .into())
         }
@@ -373,10 +373,10 @@ fn build(
         }
         let data = rd
             .member(e.seq)
-            .map_err(|x| err(format!("archive entry {}: {x}", e.seq)))?;
+            .map_err(|x| err(format!("old log entry {}: {x}", e.seq)))?;
         if rd.keyed_seen && !wraps {
             return Err(err(
-                "the archive's segments are encrypted: give --pass-file and/or --to so the copies in the new epoch are encrypted too (no silent downgrade to clear segments)",
+                "the old log's segments are encrypted: give --pass-file and/or --to so the copies in the new epoch are encrypted too (no silent downgrade to clear segments)",
             )
             .into());
         }
@@ -456,9 +456,9 @@ pub(crate) fn card_problem(
             log_id, size, root, ..
         }] if *log_id == link.prev_log && *size == link.prev_size && *root == link.prev_root => None,
         [CardChild::Log { .. }] => Some(
-            "the epoch card's child is not the archive the epoch line names (prev-log / prev-size / prev-root differ)".into(),
+            "the epoch card's child is not the old log the epoch line names (prev-log / prev-size / prev-root differ)".into(),
         ),
-        _ => Some("an epoch card has exactly one child: the archived log".into()),
+        _ => Some("an epoch card has exactly one child: the old log".into()),
     }
 }
 
@@ -472,7 +472,7 @@ pub(crate) fn card_finding(log: &Log, link: &EpochLink) -> Option<Finding> {
                 Severity::Warn,
                 "epoch-card-missing",
                 EPOCH_CARD_FILE,
-                "no epoch card in this log (the signed epoch line still names the archive)",
+                "no epoch card in this log (the signed epoch line still names the old log)",
                 Some("keep the card from `log epoch --card-out` and check it with `sigil log check-epoch --card`"),
             ))
         }
@@ -531,7 +531,7 @@ impl EpochCheck {
     /// Human-readable summary.
     pub fn render(&self) -> String {
         let mut s = format!(
-            "epoch OK: log {} continues archive {} at {}:{}\n  epoch card signed by {}\n",
+            "epoch OK: log {} continues old log {} at {}:{}\n  epoch card signed by {}\n",
             self.log_id,
             self.link.prev_log,
             self.link.prev_size,
@@ -540,10 +540,10 @@ impl EpochCheck {
         );
         match self.archive_size {
             Some(n) => s.push_str(&format!(
-                "  archive checked: its first {} entries have the pinned root (now {n} entries)\n",
+                "  old log checked: its first {} entries have the pinned root (now {n} entries)\n",
                 self.link.prev_size
             )),
-            None => s.push_str("  archive not given: the link is checked up to the card (give --archive OLD for card → root → archive)\n"),
+            None => s.push_str("  old log not given: the link is checked up to the card (give --archive OLD for card → root → old log)\n"),
         }
         for n in &self.notes {
             s.push_str(&format!("  note: {n}\n"));
@@ -626,20 +626,20 @@ pub fn check_epoch(path: &Path, opts: &EpochCheckOpts<'_>) -> Result<EpochCheck>
     };
     let mut archive_size = None;
     if let Some(a) = opts.archive {
-        let old = Log::open(a).map_err(|e| bad(format!("archive {}: {e}", a.display())))?;
+        let old = Log::open(a).map_err(|e| bad(format!("old log {}: {e}", a.display())))?;
         if old.id != link.prev_log {
             return Err(bad(format!(
-                "archive {} has log id {}, but the epoch line names {}",
+                "old log {} has log id {}, but the epoch line names {}",
                 a.display(),
                 old.id,
                 link.prev_log
             )));
         }
         let have = log_prefix_ok(&old, link.prev_size, &link.prev_root)
-            .map_err(|m| bad(format!("archive {}: {m}", a.display())))?;
+            .map_err(|m| bad(format!("old log {}: {m}", a.display())))?;
         if have > link.prev_size {
             notes.push(format!(
-                "the archive has {} entr{} appended after the cut; they belong to no epoch",
+                "the old log has {} entr{} appended after the cut; they belong to no epoch",
                 have - link.prev_size,
                 if have - link.prev_size == 1 {
                     "y"
@@ -653,7 +653,7 @@ pub fn check_epoch(path: &Path, opts: &EpochCheckOpts<'_>) -> Result<EpochCheck>
         match (old.signer, next_signer) {
             (Some(_), Some(s)) if s != card_signer && head_signer != Some(card_signer) => {
                 return Err(bad(format!(
-                    "the epoch card is signed by {}…, but the archive's signer at the cut is {}…",
+                    "the epoch card is signed by {}…, but the old log's signer at the cut is {}…",
                     &hex32(&card_signer)[..16],
                     &hex32(&s)[..16]
                 )))
@@ -664,7 +664,7 @@ pub fn check_epoch(path: &Path, opts: &EpochCheckOpts<'_>) -> Result<EpochCheck>
     } else if let Some(h) = head_signer {
         if h != card_signer {
             return Err(bad(format!(
-                "the epoch card is signed by {}…, not by the archive's HEAD signer {}… (if the archive handed its key over at its last entry, check with --archive)",
+                "the epoch card is signed by {}…, not by the old log's HEAD signer {}… (if the old log handed its key over at its last entry, check with --archive)",
                 &hex32(&card_signer)[..16],
                 &hex32(&h)[..16]
             )));
@@ -684,7 +684,7 @@ pub(crate) fn before_cut(entries: &[Entry], at: u64) -> Result<()> {
     if let Some((e, l)) = entries.first().and_then(|e| e.epoch_link().map(|l| (e, l))) {
         if at < e.time {
             return Err(err(format!(
-                "{} is before the epoch cut ({}): this log holds only the live state at the cut; restore from the archive log {} (first {} entries)",
+                "{} is before the epoch cut ({}): this log holds only the live state at the cut; restore from the old log {} (first {} entries)",
                 iso_utc(at),
                 iso_utc(e.time),
                 l.prev_log,
@@ -818,7 +818,7 @@ mod tests {
         let old = signed_log(&d, &id);
         let before = snapshot(&old);
         let r = epoch(&old, &d.join("ev2"), &opts(&id)).unwrap();
-        assert_eq!(snapshot(&old), before, "the archive is only read");
+        assert_eq!(snapshot(&old), before, "the old log is only read");
         assert_eq!((r.prev_size, r.dest_size), (4, 3));
         assert_eq!(r.copied, vec![(1, 2), (3, 3)]);
         assert_eq!(r.skipped, vec![2, 4]);
@@ -1256,10 +1256,10 @@ mod tests {
             assert!(r.is_err(), "step {step}: the simulated crash stops the run");
             let mut after = snapshot(&old);
             after.remove(Path::new(LOCK_FILE));
-            assert_eq!(after, before, "step {step}: archive untouched");
+            assert_eq!(after, before, "step {step}: old log untouched");
             assert!(
                 errors(&old).is_empty(),
-                "step {step}: archive still verifies"
+                "step {step}: old log still verifies"
             );
             let new = d.join("n.sigil");
             let temps = fs::read_dir(&d)

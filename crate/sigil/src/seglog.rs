@@ -2460,7 +2460,7 @@ impl Listing {
                     &hex32(to)[..16]
                 ),
                 Op::Epoch(l) => format!(
-                    "epoch: continues archive {} at {}:{}…  (history before the cut is in the archive)",
+                    "epoch: continues old log {} at {}:{}…  (history before the cut is in the old log)",
                     l.prev_log,
                     l.prev_size,
                     &hex32(&l.prev_root)[..16]

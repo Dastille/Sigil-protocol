@@ -632,7 +632,7 @@ pub(crate) struct Pinned {
 }
 
 /// Message when a pinned window no longer matches (the file changed under us).
-const CHANGED: &str = "the archive changed while it was being opened; nothing was kept";
+const CHANGED: &str = "the file changed while it was being opened; nothing was kept";
 
 impl Pinned {
     fn new() -> Self {
@@ -857,7 +857,7 @@ pub(crate) fn open<W: Write>(
                 Err(e) => {
                     if identities.is_empty() && pz.is_empty() {
                         return Err(msg(format!(
-                            "{} — this Sigil Archive is Warded",
+                            "{} — this Sigil file is Warded",
                             crate::KEY_REQUIRED
                         )));
                     }
@@ -872,7 +872,7 @@ pub(crate) fn open<W: Write>(
                     return Err(msg(crate::NO_RECIPIENTS));
                 }
                 return Err(msg(format!(
-                    "{} — this Sigil Archive is Warded",
+                    "{} — this Sigil file is Warded",
                     crate::KEY_REQUIRED
                 )));
             }

@@ -1143,7 +1143,7 @@ fn unseal_meta(
                 Err(e) => {
                     if identities.is_empty() && p.is_empty() {
                         return Err(Error::Msg(format!(
-                            "{KEY_REQUIRED} — this Sigil Archive is Warded"
+                            "{KEY_REQUIRED} — this Sigil file is Warded"
                         )));
                     }
                     return Err(e);
@@ -1160,7 +1160,7 @@ fn unseal_meta(
                     return Err(Error::Msg(NO_RECIPIENTS.into()));
                 }
                 return Err(Error::Msg(format!(
-                    "{KEY_REQUIRED} — this Sigil Archive is Warded"
+                    "{KEY_REQUIRED} — this Sigil file is Warded"
                 )));
             }
             derive_key(p, &h.salt)
