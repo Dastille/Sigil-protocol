@@ -110,10 +110,19 @@ fn vault_gc_tidy_sign_as_json() {
         "{j}"
     );
     assert!(j.contains("\"recipients\":0"), "{j}");
-    let j = json(&d, &["vault", "status", "missing.txt", "--json"], 0);
+    // Not tracked is exit 1 (with a hint), and the status fields are still there.
+    let j = json(&d, &["vault", "status", "missing.txt", "--json"], 1);
     assert!(
         j.contains("\"tip\":0,\"drift\":\"missing-vault\",\"live_sha256\":null"),
         "{j}"
+    );
+    assert!(j.contains("not kept in a vault"), "{j}");
+    let (c, out, err) = run(&d, &["vault", "status", "missing.txt"]);
+    assert_eq!(c, 1, "{out}{err}");
+    assert!(
+        err.contains("missing.txt is not kept in a vault")
+            && err.contains("sigil vault track missing.txt"),
+        "{err}"
     );
 
     let j = json(&d, &["gc", "n.txt", "--json"], 0);

@@ -17,7 +17,7 @@ Think Bitcoin: **full** node vs **light/pruned** node.
 # optional: --mode seal  --pass-file house.txt  --to alice.pub
 
 ./sigil vault status ./notes.txt
-# drift: match | changed | missing-seal | missing-live | missing-vault
+# drift: match | changed | missing-seal | missing-live | missing-vault (not tracked: exit 1)
 
 # Edit the live file, then seal a new version (tip moves)
 ./sigil vault commit ./notes.txt

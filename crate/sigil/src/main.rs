@@ -423,7 +423,7 @@ use std::process::{Command, Stdio};
     display_name = "SIGIL",
     version = concat!(env!("CARGO_PKG_VERSION"), " (commit ", env!("SIGIL_GIT_COMMIT"), ")"),
     about = "Wrap a file so a damaged copy can still be restored, and so you can tell if it was swapped.",
-    long_about = "Inscribe makes a .sg1 Sigil Archive. Scry checks it without unpacking. De-scribe gets the original back.\nDefault redundancy style is Reflection (~1.3× size, ~25% repair). Seal is opt-in for worse damage.\nFriendly start page (recipes + guide links): docs/START.md in the repo.\nNo command replaces an existing output unless you add --force; the input itself is never replaced.\nExit codes: 0 ok; 1 error, wrong or missing key, or the output already exists (nothing written); 2 not recoverable / too damaged (nothing written; includes a damaged Tome folder list) or usage error; 3 nothing could be checked; 4 repair skipped (too long, or you said no); 5 damaged, `sigil mend` repairs it (checked in memory; cannot open as-is); 6 damaged, repair not checked (time limit SIGIL_SCRY_PROBE_SECS, default 3 s): run `sigil mend`; 130 stopped with Ctrl-C.",
+    long_about = "Inscribe makes a .sg1 Sigil Archive. Scry checks it without unpacking. De-scribe gets the original back.\nDefault redundancy style is Reflection (~1.3× size, ~25% repair). Seal is opt-in for worse damage.\nFriendly start page (recipes + guide links): docs/START.md in the repo.\nNo command replaces an existing output unless you add --force; the input itself is never replaced.\nExit codes: 0 ok; 1 error, wrong or missing key, or the output already exists (nothing written); 2 not recoverable / too damaged (nothing written; includes a damaged Tome folder list) or usage error; 3 nothing could be checked; 4 repair skipped (too long, or you said no); 5 damaged, `sigil mend` repairs it (checked in memory; cannot open as-is); 6 damaged, repair not checked (time limit SIGIL_SCRY_PROBE_SECS, default 3 s): run `sigil mend`; 7 `unseal --salvage` saved only part (see its report file); 130 stopped with Ctrl-C.",
     after_long_help = "See docs/START.md in the repo for a plain-English map of everyday commands."
 )]
 struct Cli {
@@ -1211,7 +1211,7 @@ enum Cmd {
         #[arg(long)]
         pretty: bool,
     },
-    /// Version tip + drift detect for a live path (sidecar `.sgv` chart). Alias: backup.
+    /// Version tip + drift detect for a live path (its Codex, `NAME.sigil/`; an older `.sgv` folder still works). Alias: backup.
     #[command(visible_alias = "backup")]
     Vault {
         #[command(subcommand)]
@@ -1245,7 +1245,7 @@ enum Cmd {
         /// (repeatable; first line, owner-only permissions). Keeps it off the command line.
         #[arg(long = "ward-file", value_name = "PATH=PWFILE")]
         ward_file: Vec<String>,
-        /// Mount the vault tip seal for this live path / `.sgv` dir
+        /// Mount the vault tip seal for this live path / its Codex (`.sigil`, or an older `.sgv` folder)
         #[arg(long)]
         vault: bool,
         /// Materialize a tree here instead of FUSE (seal still intact)
@@ -1380,7 +1380,7 @@ enum VaultCmd {
     },
     /// Report drift of live bytes vs tip true-name (match | changed | missing-seal | missing-live).
     Status {
-        /// Live file or its `.sgv` chart dir
+        /// Live file or its Codex (`.sigil`, or an older `.sgv` folder)
         path: PathBuf,
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
@@ -1392,7 +1392,7 @@ enum VaultCmd {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
-        /// Live file or `.sgv` (optional when --from-export supplies the target via sidecar)
+        /// Live file or its Codex (`.sigil`, or an older `.sgv` folder); optional when --from-export supplies the target via sidecar
         path: Option<PathBuf>,
         /// Dirty export dir from `mount … --export-dir DIR --writable`
         #[arg(long = "from-export")]
@@ -1531,7 +1531,7 @@ enum VaultCmd {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
-        /// Live file / folder or its `.sgv` chart dir
+        /// Live file / folder or its Codex (`.sigil`, or an older `.sgv` folder)
         path: PathBuf,
         /// Replace the remembered set (.pub / .sgk / OpenPGP / hex pk); repeatable
         #[arg(long = "to", conflicts_with = "clear")]
@@ -1545,7 +1545,7 @@ enum VaultCmd {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
-        /// Live file or its `.sgv` chart dir
+        /// Live file or its Codex (`.sigil`, or an older `.sgv` folder)
         path: PathBuf,
         /// Keep every version seal in the chart (Bitcoin full-node style)
         #[arg(long, conflicts_with = "light")]
@@ -5100,7 +5100,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(note) = note {
                         eprintln!("note: {note}");
                     }
-                    Ok(format!("de-scribed {n} files → {}", output.display()))
+                    Ok(format!(
+                        "de-scribed {n} {} → {}",
+                        if n == 1 { "file" } else { "files" },
+                        output.display()
+                    ))
                 } else if is_constellation_input(&input) {
                     let n = sigil::unseal_constellation_keys(
                         &input,
@@ -5110,7 +5114,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         &only,
                         &identities,
                     )?;
-                    Ok(format!("de-scribed {n} files → {}", output.display()))
+                    Ok(format!(
+                        "de-scribed {n} {} → {}",
+                        if n == 1 { "file" } else { "files" },
+                        output.display()
+                    ))
                 } else {
                     if !only.is_empty() {
                         return Err("--only is for a Tome; this is a single file.".into());
@@ -6967,7 +6975,16 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             let st = vault_status(&path)?;
             if json {
                 json_extra(&format!(",\"status\":{}", st.to_json()));
-            } else {
+            }
+            if st.drift == sigil::VaultDrift::MissingVault {
+                // Not tracked is an answer a script must not mistake for "all fine".
+                return Err(hinted_err(
+                    format!("{} is not kept in a vault", path.display()),
+                    vec![format!("Start one: sigil vault track {}", path.display())],
+                    1,
+                ));
+            }
+            if !json {
                 say!("{}", vault_format_status(&st));
             }
         }

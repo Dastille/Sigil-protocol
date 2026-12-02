@@ -73,6 +73,16 @@
   and every Channel run ends with a plain line such as `50 spare packets beyond the 245
   needed (20.4% extra): survives losing about 10.0% of the packets on the way`. `--extra N`
   and `--loss P` behave as before; plain `deluge` still adds 16 pieces. No format change.
+- `sigil vault status` on a path that is not kept in a vault now exits 1 with
+  `… is not kept in a vault` and the hint `Start one: sigil vault track …`, instead of
+  exit 0 and `drift=missing-vault`. `--json` still carries the `status` fields
+  (`"drift":"missing-vault"`) with `"ok":false`.
+- `unseal` of a Tome that holds one file says `de-scribed 1 file`, not `1 files`.
+- Docs and help agree with the program: the exit-code lists (`sigil --help`, START.md, the
+  wiki Glossary) include 7 (`unseal --salvage` saved only part) and say that 2 is also a
+  mistyped command or option; the vault help names the Codex (`NAME.sigil/`) instead of only
+  the older `.sgv` folder; the README presents `inscribe` / `de-scribe` as the same
+  commands under their own names rather than old names.
 - `verify --read-data` (and `--read-data-subset`) no longer prints `Status: healthy` before
   the deep read has run. The deep read now runs first, and the summary's status (and
   `--json` `about.status`) says what it found: `healthy; deep read opened N of M part(s)

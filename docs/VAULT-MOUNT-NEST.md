@@ -43,7 +43,7 @@ Quick rule: **vault** owns versions; **mount** owns the OS view; **path** owns n
 
 ./sigil vault versions ./notes.txt
 ./sigil vault status ./notes.txt
-# drift: match | changed | missing-seal | missing-live | missing-vault
+# drift: match | changed | missing-seal | missing-live | missing-vault (not tracked: exit 1)
 ```
 
 Optional on track/commit: `--mode seal`, `--pass-file F`, `--to alice.pub`. Encrypt-to and passphrase Ward are additive (see below). Light retention / prune / cold: [VAULT-RETENTION.md](VAULT-RETENTION.md).
