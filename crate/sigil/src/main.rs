@@ -469,6 +469,7 @@ enum Cmd {
         json: bool,
         #[arg(long, value_enum, default_value = "reflection")]
         mode: ModeArg,
+        /// Encrypt with a passphrase. Use `-` to type it on the terminal (asked twice, hidden); a typed-out value is refused so it stays out of shell history. For scripts use --pass-file
         #[arg(value_parser = PassParser(true), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
@@ -517,8 +518,10 @@ enum Cmd {
         /// file details can read; builds from before that need --old-tome-layout.
         #[arg(long = "no-file-details")]
         no_file_details: bool,
+        /// A purpose label stored in the Sigil. It is a note, never an access control
         #[arg(long)]
         covenant: Option<String>,
+        /// Companion file the Sigil is tied to (repeatable): opening it needs the same file again, given with `unseal --bind`
         #[arg(long = "bind")]
         bind: Vec<PathBuf>,
         #[arg(long, default_value_t = DEFAULT_CHUNK)]
@@ -544,6 +547,7 @@ enum Cmd {
         /// Needs `--pass` / `--pass-file` / `--talisman` / `--to`. Single-file seals only for now.
         #[arg(long, default_value = "off", value_name = "MODE", value_parser = parse_pad_mode)]
         pad: Pad,
+        /// Write the Sigil as separate pieces in this folder instead of one .sg1 (a single file only, not a folder)
         #[arg(long)]
         pieces: Option<PathBuf>,
         /// rsync destination, e.g. user@host:/backup/  (your usual truck)
@@ -576,22 +580,26 @@ enum Cmd {
         /// Machine-readable result on stdout (one JSON line); not with `-o -`
         #[arg(long)]
         json: bool,
+        /// Passphrase that opens it. Use `-` to type it on the terminal (hidden). For scripts use --pass-file
         #[arg(value_parser = PassParser(false), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Identity file (.sgk) to unlock a Warded Sigil Archive (repeatable). Tried before failing passphrase-required.
         #[arg(long = "identity")]
         identity: Vec<PathBuf>,
+        /// Per-file Ward passphrase for one member of a Tome: --ward photos/cat.jpg=secret (repeatable; --ward-file keeps it off the command line)
         #[arg(long = "ward")]
         ward: Vec<String>,
         /// Per-file Ward passphrase from a file, like --pass-file: --ward-file photos/cat.jpg=PWFILE
         /// (repeatable; first line, owner-only permissions). Keeps it off the command line.
         #[arg(long = "ward-file", value_name = "PATH=PWFILE")]
         ward_file: Vec<String>,
+        /// Companion file the Sigil was sealed with --bind (repeatable); it must be the same file
         #[arg(long = "bind")]
         bind: Vec<PathBuf>,
         /// Pull only these paths out of a Tome (repeatable). e.g. --only photos/cat.jpg
@@ -656,8 +664,10 @@ enum Cmd {
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
+        /// Identity file (.sgk) that opens a Sigil sealed to it with --to (repeatable)
         #[arg(long = "identity")]
         identity: Vec<PathBuf>,
         /// Ward passphrase of a Tome member, for --read-data: --ward-file photos/cat.jpg=PWFILE
@@ -692,8 +702,10 @@ enum Cmd {
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
+        /// Identity file (.sgk) that opens a Sigil sealed to it with --to (repeatable)
         #[arg(long = "identity")]
         identity: Vec<PathBuf>,
     },
@@ -733,6 +745,7 @@ enum Cmd {
     /// links; any k pieces are enough for `sigil gather`
     Scatter {
         input: PathBuf,
+        /// Folder to write the pieces and manifest.txt into
         #[arg(short, long)]
         output: PathBuf,
         /// Replace piece files (and manifest.txt) already in OUTPUT with other contents
@@ -755,6 +768,7 @@ enum Cmd {
         #[arg(short = 'f', long)]
         force: bool,
         input: PathBuf,
+        /// Folder to write the pieces into
         #[arg(short, long)]
         output: PathBuf,
         /// How many extra pieces (max index 254; default 16). With --channel: extra packets
@@ -769,10 +783,13 @@ enum Cmd {
         /// folder is topped up in place; use `gather --report` + `deluge --channel --answer`).
         #[arg(long, conflicts_with = "fountain")]
         only_rain: bool,
+        /// Send it with rsync to this destination, e.g. user@host:/backup/
         #[arg(long)]
         rsync: Option<String>,
+        /// Send it with rclone to this destination, e.g. remote:bucket/path
         #[arg(long)]
         rclone: Option<String>,
+        /// Send it with `wormhole send` (needs magic-wormhole installed)
         #[arg(long)]
         wormhole: bool,
         /// Make one extra part, copy, see if they have enough, repeat until they do. Not with
@@ -802,6 +819,7 @@ enum Cmd {
     /// Rebuild a .sg1 from a folder of pieces (scatter / deluge / channel); any k of n will do
     Gather {
         input: PathBuf,
+        /// Where to write the rebuilt .sg1 (or, with --open, the original). Needed unless --report
         #[arg(short, long, required_unless_present = "report")]
         output: Option<PathBuf>,
         /// Replace OUTPUT if it is already there (without it: refused, nothing written, exit 1)
@@ -812,8 +830,10 @@ enum Cmd {
         /// `sigil deluge --channel --answer "<line>"` to send exactly what is missing.
         #[arg(long, conflicts_with_all = ["watch", "open"])]
         report: bool,
+        /// Also open the rebuilt Sigil to the original, so OUTPUT is the original (use --pass if it is locked)
         #[arg(long)]
         open: bool,
+        /// Passphrase that opens it. Use `-` to type it on the terminal (hidden). For scripts use --pass-file
         #[arg(value_parser = PassParser(false), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
@@ -950,21 +970,26 @@ enum Cmd {
     /// De-scribe to temp, open in the usual app, delete when you press Enter.
     Open {
         input: PathBuf,
+        /// Passphrase that opens it. Use `-` to type it on the terminal (hidden). For scripts use --pass-file
         #[arg(value_parser = PassParser(false), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
+        /// Identity file (.sgk) that opens a Sigil sealed to it with --to (repeatable)
         #[arg(long = "identity")]
         identity: Vec<PathBuf>,
+        /// Per-file Ward passphrase for one member of a Tome: --ward photos/cat.jpg=secret (repeatable; --ward-file keeps it off the command line)
         #[arg(long = "ward")]
         ward: Vec<String>,
         /// Per-file Ward passphrase from a file, like --pass-file: --ward-file photos/cat.jpg=PWFILE
         /// (repeatable; first line, owner-only permissions). Keeps it off the command line.
         #[arg(long = "ward-file", value_name = "PATH=PWFILE")]
         ward_file: Vec<String>,
+        /// Take only these paths out of a Tome (repeatable), e.g. --only photos/cat.jpg
         #[arg(long = "only")]
         only: Vec<String>,
         /// Don't delete the temp copy
@@ -977,6 +1002,7 @@ enum Cmd {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
+        /// Where to write the identity file (.sgk); its public half is written beside it
         #[arg(short, long)]
         output: PathBuf,
         /// Replace OUTPUT and its public half if already there. Without it Sigil refuses and
@@ -1048,6 +1074,7 @@ enum Cmd {
     #[command(visible_alias = "attest")]
     Sign {
         input: PathBuf,
+        /// Identity (.sgk) or key file whose signing key makes the attestation
         #[arg(long)]
         key: PathBuf,
         /// Replace an existing INPUT.sig made by another key or for other contents

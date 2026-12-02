@@ -67,6 +67,10 @@
 
 ### Messages
 
+- `sigil COMMAND -h` now says what every option of the everyday commands does (`--pass`,
+  `--talisman`, `--identity`, `--ward`, `--bind`, `--covenant`, `--pieces`, `--only`, `--key`,
+  `-o` on keygen/scatter/deluge/gather, `gather --open`, and the `deluge` send options). A
+  test fails if one of them has no description. Behaviour is unchanged.
 - `sigil -h` / `--help`: the command list now starts with the everyday commands (`seal`,
   `unseal`, `scry`, `mend`, `open`, `verify`, `keygen`, `sign`, `scatter`, `gather`,
   `deluge`, `vault`, `frost`), each with a one-line description; the rest follow in their
