@@ -432,7 +432,7 @@ pub fn assess_pack_headers(input: &Path) -> Result<Condition> {
         // Every part is there but one is short: `unseal` and `mend` pad it and its
         // own repair decides. Not known from the part list alone.
         return Ok(Condition::Unconfirmed {
-            why: format!("part {p} of {} is cut short", c.parts_declared),
+            why: format!("the file is cut short (part {p} of {})", c.parts_declared),
             skip: ProbeSkip::LabelOnly,
         });
     }
@@ -470,7 +470,7 @@ pub fn assess_pack_label(input: &Path) -> Result<Condition> {
         // Every part is there but one is short: `unseal` and `mend` pad it and its
         // own repair decides. Not known from the part list alone.
         return Ok(Condition::Unconfirmed {
-            why: format!("part {p} of {} is cut short", c.parts_declared),
+            why: format!("the file is cut short (part {p} of {})", c.parts_declared),
             skip: ProbeSkip::LabelOnly,
         });
     }

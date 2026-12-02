@@ -690,6 +690,52 @@ fn star_guard<S: Src>(src: &mut S, off: u64, len: u64) -> Option<Guard> {
     (g.seal_len.checked_add(glen) == Some(len)).then_some(g)
 }
 
+/// A cheap, read-only test for "this file has fewer bytes than were written": three
+/// small reads (the facet list marker at the end, then the last part's guard), never a
+/// part body and never a walk over the parts. `true` only when there is proof:
+/// the facet list that must end the file is not where the head says, or the last part
+/// starts earlier than its own guard recorded. `false` means "no proof", not "intact"
+/// (a pack without guards, or a guard that cannot be read, is left to the full checks).
+pub(crate) fn short_of_written<S: Src>(src: &mut S, head_len: u64, parts: u32) -> bool {
+    let size = src.size();
+    let tlen = 8u64.saturating_add(32u64.saturating_mul(u64::from(parts)));
+    let Some(trailer_off) = size.checked_sub(tlen).filter(|&t| t >= head_len) else {
+        return true;
+    };
+    let mut mark = [0u8; 8];
+    if src.read_at(trailer_off, &mut mark).is_err() {
+        return false;
+    }
+    if mark[..4] != *b"SGFC" || mark[4..8] != parts.to_le_bytes() {
+        return true;
+    }
+    let want = (trailer_off - head_len).min(MAX_GUARD as u64);
+    let mut tail = vec![0u8; want as usize];
+    if tail.len() < GUARD_FIXED || src.read_at(trailer_off - want, &mut tail).is_err() {
+        return false;
+    }
+    let n = tail.len();
+    let Some(glen) = le_u32(&tail, n - 8).map(u64::from) else {
+        return false;
+    };
+    let guard = n
+        .checked_sub(glen as usize)
+        .filter(|_| tail[n - 4..] == GUARD_TAIL)
+        .and_then(|from| tail.get(from..))
+        .and_then(parse_guard);
+    let Some(g) = guard.filter(|g| parts > 0 && g.index == parts - 1) else {
+        return false;
+    };
+    // Where the last part's 8-byte length sits now, against where it sat when written
+    // (moved by however much the head grew or shrank since).
+    let Some(now) = trailer_off.checked_sub(g.seal_len.saturating_add(glen).saturating_add(8))
+    else {
+        return true;
+    };
+    let was = i128::from(g.star_off) + i128::from(head_len) - g.head.len() as i128;
+    i128::from(now) < was
+}
+
 /// Bytes of seal at the front of a star (everything before its guard).
 pub(crate) fn seal_part(star: &[u8]) -> &[u8] {
     if let Some(g) = guard_of_star(star) {
@@ -3490,6 +3536,48 @@ pub(crate) mod tests {
         };
         let l2 = try_rebuild_framing(&mut t2, &b2[..hl], HeadSource::Intact).unwrap();
         assert_eq!(l2.stars.len(), sp.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn short_of_written_sees_a_cut_and_leaves_a_whole_pack_alone() {
+        let dir = tmp("short-of");
+        let pack = new_pack(&dir, "plain.bin", None, crate::Mode::Reflection);
+        let hl = head_len(&pack) as u64;
+        let n = layout(&mut MemSrc(&pack)).unwrap().head.stars;
+        assert!(
+            !short_of_written(&mut MemSrc(&pack), hl, n),
+            "a whole pack is not short"
+        );
+        let tail = pack[..pack.len() - pack.len() / 100].to_vec();
+        assert!(
+            short_of_written(&mut MemSrc(&tail), hl, n),
+            "a 1% tail cut is short"
+        );
+        let sp = star_ranges(&pack);
+        let (a, b) = sp[1];
+        let mid = a + (b - a) / 2;
+        let mut midcut = pack[..mid].to_vec();
+        midcut.extend_from_slice(&pack[mid + 1024..]);
+        assert!(
+            short_of_written(&mut MemSrc(&midcut), hl, n),
+            "a hole in a middle part is short"
+        );
+        // Packs written before guards: a missing end is still seen (the part list
+        // is not at the end of the file); a hole in the middle is not (no last-part
+        // guard to compare against).
+        let old = strip_guards(&pack);
+        let hl2 = head_len(&old) as u64;
+        let n2 = layout(&mut MemSrc(&old)).unwrap().head.stars;
+        assert!(
+            !short_of_written(&mut MemSrc(&old), hl2, n2),
+            "old whole pack"
+        );
+        let old_tail = old[..old.len() - old.len() / 100].to_vec();
+        assert!(
+            short_of_written(&mut MemSrc(&old_tail), hl2, n2),
+            "old pack tail cut"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -17,6 +17,11 @@
 
 ### Safety
 
+- Default `scry` on a large-file Sigil now notices when the file is shorter than it
+  was written (three small reads: the part list at the end of the file, then the last
+  part's guard). A cut file no longer says "label checks out"; it says "the file is
+  cut short (part 10 of 10)" and points at `sigil scry --details`. A whole file's
+  default output is unchanged. No format change; the check does not read part bodies.
 - Plainer wording for large-file Sigils, with no change to what is checked or written.
   Messages no longer say "archive", "star", "chunk star", "SGFC" or "work pack": a
   large-file Sigil that is cut short or damaged and cannot be rebuilt now says "the file
