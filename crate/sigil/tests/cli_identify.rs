@@ -561,7 +561,7 @@ fn the_card_names_the_kind_first_in_sections_and_falls_back_to_ascii() {
     let e = err(&o);
     let first: Vec<&str> = e.lines().take(3).collect();
     assert!(first[0].starts_with('╭'), "{e}");
-    assert!(first[1].contains("SIGIL ARCHIVE · Seal"), "{e}");
+    assert!(first[1].contains("SIGIL · Seal"), "{e}");
     assert!(
         first[1].contains("NO LOCK") && first[1].contains("✔ HEALTHY"),
         "{e}"
@@ -621,7 +621,7 @@ fn the_card_names_the_kind_first_in_sections_and_falls_back_to_ascii() {
     assert!(e.is_ascii(), "{e}");
     assert!(e.starts_with("+---") && e.contains("[ok] HEALTHY"), "{e}");
     assert!(
-        e.contains("SIGIL ARCHIVE - Seal") && e.contains("Label          4 copies"),
+        e.contains("SIGIL - Seal") && e.contains("Label          4 copies"),
         "{e}"
     );
     let o = card_run(
@@ -677,10 +677,10 @@ fn the_card_marks_damage_with_a_symbol_and_a_word() {
         "{e}"
     );
     assert!(
-        e.contains("✔ this piece is fine: any 12 of the 16 rebuild the archive"),
+        e.contains("✔ this piece is fine: any 12 of the 16 rebuild it"),
         "{e}"
     );
-    assert!(e.contains("checks it as if it were a whole archive"), "{e}");
+    assert!(e.contains("checks it as if it were the whole file"), "{e}");
     assert!(!e.contains("checks out"), "{e}");
 }
 
@@ -741,7 +741,7 @@ fn the_minimal_view_shows_kind_health_lock_and_a_true_structure() {
     let e = err(&o);
     let lines: Vec<&str> = e.lines().collect();
     assert!(
-        lines[0].starts_with("Archive · Seal") && lines[0].ends_with("✔ healthy"),
+        lines[0].starts_with("SIGIL · Seal") && lines[0].ends_with("✔ healthy"),
         "{e}"
     );
     assert!(row_has(&e, "file", "photo.jpg"), "{e}");
@@ -776,7 +776,7 @@ fn the_minimal_view_shows_kind_health_lock_and_a_true_structure() {
     assert!(pieces.contains("■ ■ ■ ■ ■ ■ ■ ■ □ □ □ □ □ □ □ □"), "{e}");
     assert!(!e.contains('◈') && !e.contains('•'), "{e}");
     assert!(!lines.iter().any(|l| l.starts_with("label")), "{e}");
-    assert!(e.contains("More: sigil scry --details s.sg1"), "{e}");
+    assert!(e.contains("More: sigil scry --details <file>"), "{e}");
     assert!(lines.iter().all(|l| l.chars().count() <= 80), "{e}");
 
     // Ward: lock is named; the file name stays hidden.
@@ -892,7 +892,7 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
     ok(&d, &["constellation", "add", "sky.sigil", "two.bin"]);
     let o = minimal_run(&d, &["sky.sigil"], &[]);
     let e = err(&o);
-    assert!(e.starts_with("Constellation"), "{e}");
+    assert!(e.starts_with("SIGIL · Constellation"), "{e}");
     assert!(e.contains("sky.sigil") && e.contains("2 stars"), "{e}");
     assert!(e.contains("star") && e.contains("one.bin"), "{e}");
     assert!(e.contains("two.bin"), "{e}");
@@ -913,7 +913,7 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
         .expect("an .sga bag");
     let o = minimal_run(&d, &[bag.to_str().unwrap_or("")], &[]);
     let e = err(&o);
-    assert!(e.starts_with("Atlas"), "{e}");
+    assert!(e.starts_with("SIGIL · Atlas"), "{e}");
     assert!(
         e.contains("sky") && e.contains("2 stars") && !e.contains("bag of"),
         "{e}"
@@ -1001,7 +1001,7 @@ fn the_minimal_view_draws_a_nested_tome_and_a_constellation_of_tomes() {
     fs::create_dir_all(d.join("album/scratch")).expect("mkdir empty");
     ok(&d, &["inscribe", "-o", "album.sg1", "album"]);
     let e = err(&minimal_run(&d, &["album.sg1"], &[]));
-    assert!(e.starts_with("Tome"), "{e}");
+    assert!(e.starts_with("SIGIL · Tome"), "{e}");
     assert!(!e.contains("folder archive"), "{e}");
     assert!(e.contains("album.sg1") && e.contains("Tome"), "{e}");
     assert!(!e.contains("restores as"), "{e}");
@@ -1045,7 +1045,7 @@ fn the_minimal_view_draws_a_nested_tome_and_a_constellation_of_tomes() {
     ok(&d, &["constellation", "add", "trips.sigil", "winter.sg1"]);
     ok(&d, &["constellation", "add", "trips.sigil", "spring.sg1"]);
     let e = err(&minimal_run(&d, &["trips.sigil"], &[]));
-    assert!(e.starts_with("Constellation"), "{e}");
+    assert!(e.starts_with("SIGIL · Constellation"), "{e}");
     assert!(
         e.contains("summer.sg1")
             && e.contains("winter.sg1")
@@ -1064,7 +1064,7 @@ fn the_minimal_view_draws_a_nested_tome_and_a_constellation_of_tomes() {
         &["constellation", "atlas", "trips.sigil", "-o", "trips.sga"],
     );
     let e = err(&minimal_run(&d, &["trips.sga"], &[]));
-    assert!(e.starts_with("Atlas"), "{e}");
+    assert!(e.starts_with("SIGIL · Atlas"), "{e}");
     assert!(
         e.contains("summer.sg1")
             && e.contains("winter.sg1")

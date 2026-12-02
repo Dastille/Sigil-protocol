@@ -584,16 +584,40 @@ pub fn scry_facets(input: &Path) -> Result<Vec<Facet>> {
             ));
         }
         let len = len_u64 as usize;
-        let mut star = vec![0u8; len];
+        // Prefer a bounded header peek. Only read the rest of the star when the
+        // front header (and its spare copies) cannot be parsed, so a spare
+        // copy deeper in the star can still be found.
+        let peek_n = len.min(crate::header::KEYSTONE_SPAN + 64);
+        let mut star = vec![0u8; peek_n];
         reader
             .read_exact(&mut star)
             .map_err(|e| crate::Error::Msg(e.to_string()))?;
-        let (digest, orig_len) = match crate::locate_header(&star) {
-            Ok((h, _, _)) => (
+        let leftover = len - peek_n;
+        let parsed = crate::locate_header(&star).ok();
+        let (digest, orig_len) = if let Some((h, _, _)) = parsed {
+            if leftover > 0
+                && std::io::Seek::seek(&mut reader, SeekFrom::Current(leftover as i64)).is_err()
+            {
+                return Err(crate::Error::Msg("work pack star is cut off".into()));
+            }
+            (
                 h.digest,
                 star_len_for(&h, head.chunk_size, remain, total_hidden(&head)),
-            ),
-            Err(_) => ([0u8; 32], remain.min(head.chunk_size as u64) as u32),
+            )
+        } else if leftover > 0 {
+            star.resize(len, 0);
+            reader
+                .read_exact(&mut star[peek_n..])
+                .map_err(|e| crate::Error::Msg(e.to_string()))?;
+            match crate::locate_header(&star) {
+                Ok((h, _, _)) => (
+                    h.digest,
+                    star_len_for(&h, head.chunk_size, remain, total_hidden(&head)),
+                ),
+                Err(_) => ([0u8; 32], remain.min(head.chunk_size as u64) as u32),
+            }
+        } else {
+            ([0u8; 32], remain.min(head.chunk_size as u64) as u32)
         };
         out.push(Facet {
             index: i,
@@ -715,6 +739,117 @@ pub fn index_pack_keys(
     }
     head.orig_total = total;
     Ok((head, locs))
+}
+
+/// Result of a bounded header/label check of a large-file pack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackHeaderCheck {
+    /// Parts the pack head says it has.
+    pub parts_declared: u32,
+    /// Parts whose length frame was present in the file.
+    pub parts_present: u32,
+    /// 0-based parts whose header could not be parsed from a bounded peek.
+    pub bad_headers: Vec<u32>,
+    /// 0-based parts whose header digest does not match the facet list.
+    pub mismatched: Vec<u32>,
+}
+
+/// Bounded header/label check of a large-file pack: the pack head, each part's
+/// length and header, and the facet list when present. Never reads a part body;
+/// if a header cannot be parsed from the front of the part, that part is reported
+/// unreadable rather than scanning the body for a spare copy.
+///
+/// This is not a data verdict: piece checksums and the hash tree are not checked.
+/// A lost pack head is reported as unreadable; it does not scan the file for a
+/// spare copy of the head.
+pub fn check_pack_headers(input: &Path) -> Result<PackHeaderCheck> {
+    let mut f = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    let file_len = f
+        .metadata()
+        .map_err(|e| crate::Error::Msg(e.to_string()))?
+        .len();
+    let head = read_head(&mut f)?;
+    let mut present = 0u32;
+    let mut bad_headers = Vec::new();
+    let mut digests: Vec<[u8; 32]> = Vec::new();
+    for i in 0..head.stars {
+        let mut lenb = [0u8; 8];
+        if f.read_exact(&mut lenb).is_err() {
+            break;
+        }
+        let star_len = u64::from_le_bytes(lenb);
+        let pos = match f.stream_position() {
+            Ok(o) => o,
+            Err(_) => break,
+        };
+        if star_len < crate::header::HEADER_SIZE as u64 || pos.saturating_add(star_len) > file_len {
+            break;
+        }
+        present += 1;
+        let peek_n = (star_len as usize).min(crate::header::KEYSTONE_SPAN + 64);
+        let mut peek = vec![0u8; peek_n];
+        if f.read_exact(&mut peek).is_err() {
+            bad_headers.push(i);
+            break;
+        }
+        match crate::locate_header(&peek) {
+            Ok((h, _, _)) => digests.push(h.digest),
+            Err(_) => {
+                bad_headers.push(i);
+                digests.push([0u8; 32]);
+            }
+        }
+        let leftover = star_len as i64 - peek_n as i64;
+        if leftover > 0 && std::io::Seek::seek(&mut f, SeekFrom::Current(leftover)).is_err() {
+            break;
+        }
+    }
+    let mut mismatched = Vec::new();
+    // Facet list at the end of the file, when present and well-formed.
+    if present == head.stars {
+        if let Ok(pos) = f.stream_position() {
+            let rest = file_len.saturating_sub(pos);
+            let want = 8u64 + 32 * u64::from(head.stars);
+            if rest == want {
+                let mut t = vec![0u8; rest as usize];
+                if f.read_exact(&mut t).is_ok()
+                    && t.starts_with(b"SGFC")
+                    && t[4..8] == head.stars.to_le_bytes()
+                {
+                    for (i, d) in t[8..].as_chunks::<32>().0.iter().enumerate() {
+                        if digests.get(i) != Some(d) && !bad_headers.contains(&(i as u32)) {
+                            mismatched.push(i as u32);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(PackHeaderCheck {
+        parts_declared: head.stars,
+        parts_present: present,
+        bad_headers,
+        mismatched,
+    })
+}
+
+/// [`scry_path`] without listing every part: the pack head line only, or the
+/// ordinary first line of a single-file Sigil. For the default view, which does
+/// not print this report.
+pub fn scry_path_brief(input: &Path) -> Result<String> {
+    let mut f = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    let mut mag = [0u8; 4];
+    f.read_exact(&mut mag)
+        .map_err(|e| crate::Error::Msg(e.to_string()))?;
+    if mag == WORK_MAGIC {
+        drop(f);
+        let mut reader =
+            BufReader::new(File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?);
+        let head = read_head(&mut reader)?;
+        return Ok(work_head_line(&head));
+    }
+    drop(f);
+    scry_path(input)
 }
 
 /// Star locations from a (possibly rebuilt) layout.

@@ -5,9 +5,9 @@
 //!
 //! ```text
 //! ╭──────────────────────────────────────────────────────────────╮
-//! │ SIGIL ARCHIVE · Seal                     NO LOCK  ✔ HEALTHY  │
+//! │ SIGIL · Seal                             NO LOCK  ✔ HEALTHY  │
 //! ├─ IDENTITY ───────────────────────────────────────────────────┤
-//! │   Type         Sigil Archive, one file                       │
+//! │   Type         one file                                      │
 //! │   Name         photo.jpg                                     │
 //! ├─ PROTECTION ─────────────────────────────────────────────────┤
 //! │   Lock         none (anyone with the file can open it)       │
@@ -139,7 +139,7 @@ pub struct Row {
 /// The card's content, before drawing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
-    /// Kind, in capitals: `SIGIL ARCHIVE · Seal`, `TOME`, `VAULT`.
+    /// Kind, in capitals: `SIGIL · Seal`, `SIGIL · Tome`, `SIGIL · Codex`.
     pub title: String,
     /// Short badges on the title line: lock state, then status. `true` puts the tone's
     /// symbol before the word.
@@ -310,12 +310,12 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         What::Archive => {
             let style = l.map(|l| crate::identify::style_name(l.mode));
             c.title = match style {
-                Some(s) => format!("SIGIL ARCHIVE · {s}"),
-                None => "SIGIL ARCHIVE".into(),
+                Some(s) => format!("SIGIL · {s}"),
+                None => "SIGIL".into(),
             };
             match l {
                 Some(l) => {
-                    c.identity.push(row("Type", "Sigil Archive, one file"));
+                    c.identity.push(row("Type", "one file"));
                     id_name_size(&mut c, l.name.as_deref(), l.size, l.private_label);
                     if l.name.as_deref() == Some(crate::identify::TOME_BODY_NAME) {
                         c.identity.push(row(
@@ -326,7 +326,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
                 }
                 None => {
                     c.identity
-                        .push(row("Type", "Sigil Archive (its label could not be read)"));
+                        .push(row("Type", "SIGIL (its label could not be read)"));
                 }
             }
         }
@@ -334,15 +334,15 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
             let lf = a.large.as_ref();
             let style = l.map(|l| crate::identify::style_name(l.mode));
             c.title = match style {
-                Some(st) => format!("SIGIL ARCHIVE · {st}"),
-                None => "SIGIL ARCHIVE".into(),
+                Some(st) => format!("SIGIL · {st}"),
+                None => "SIGIL".into(),
             };
             let parts = lf.map(|f| count(u64::from(f.parts), "part", "parts"));
             c.identity.push(row(
                 "Type",
                 match &parts {
-                    Some(p) => format!("Sigil Archive, one large file in {p}"),
-                    None => "Sigil Archive, one large file".into(),
+                    Some(p) => format!("one large file in {p}"),
+                    None => "one large file".into(),
                 },
             ));
             if let Some(f) = lf {
@@ -350,7 +350,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
             }
         }
         What::Tome => {
-            c.title = "TOME".into();
+            c.title = "SIGIL · Tome".into();
             c.identity
                 .push(row("Type", "Tome, a whole folder in one file"));
             if let Some(n) = a.members {
@@ -369,7 +369,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         }
         What::Constellation => {
             let codex = a.codex.as_ref();
-            c.title = "CONSTELLATION".into();
+            c.title = "SIGIL · Constellation".into();
             c.identity
                 .push(row("Type", "constellation, a named list of archived files"));
             if let Some(n) = codex.and_then(|c| c.name.as_deref()) {
@@ -380,7 +380,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
             }
         }
         What::Atlas => {
-            c.title = "ATLAS".into();
+            c.title = "SIGIL · Atlas".into();
             c.identity.push(row(
                 "Type",
                 "atlas bag, a constellation packed into one file",
@@ -391,7 +391,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         }
         What::CodexVault => {
             let x = a.codex.clone().unwrap_or_default();
-            c.title = "VAULT".into();
+            c.title = "SIGIL · Codex".into();
             let of = x.vault_of.unwrap_or("file or folder");
             c.identity.push(row(
                 "Type",
@@ -421,7 +421,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         }
         What::CodexLog => {
             let x = a.codex.clone().unwrap_or_default();
-            c.title = "SEGMENT LOG".into();
+            c.title = "SIGIL · Segment log".into();
             c.identity
                 .push(row("Type", "Codex segment log, entries added over time"));
             if let Some(n) = &x.name {
@@ -443,8 +443,8 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
             c.features.extend(x.features.iter().map(|s| s.to_string()));
         }
         What::Piece => {
-            c.title = "PIECE".into();
-            c.details_note = Some("checks it as if it were a whole archive");
+            c.title = "SIGIL · Piece".into();
+            c.details_note = Some("checks it as if it were the whole file");
             match &a.piece {
                 Some(p) => {
                     let nth = ordinal(p.number);
@@ -463,10 +463,10 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
                     ));
                     if let Some(pl) = &p.label {
                         match pl.name.as_deref().filter(|n| !n.is_empty()) {
-                            Some(n) => c.identity.push(row("Archive of", name_text(n))),
+                            Some(n) => c.identity.push(row("Of", name_text(n))),
                             None if pl.private_label => c
                                 .identity
-                                .push(row("Archive of", "name and size hidden inside the lock")),
+                                .push(row("Of", "name and size hidden inside the lock")),
                             None => {}
                         }
                         if let Some(s) = pl.size {
@@ -474,7 +474,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
                         }
                     }
                     let gather = format!(
-                        "any {} of the {} rebuild the archive (`sigil gather`)",
+                        "any {} of the {} rebuild it (`sigil gather`)",
                         p.need, p.total
                     );
                     part_status = Some(match p.intact {
@@ -487,24 +487,23 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
                 }
                 None => c.identity.push(row(
                     "Piece",
-                    "one piece of a Sigil Archive (its header could not be read)",
+                    "one piece of a SIGIL (its header could not be read)",
                 )),
             }
         }
         What::Mana => {
-            c.title = "MANA PACKET".into();
-            c.details_note = Some("checks it as if it were a whole archive");
+            c.title = "SIGIL · Mana Packet".into();
+            c.details_note = Some("checks it as if it were the whole file");
             match &a.mana {
                 Some(m) => {
                     c.identity.push(row(
                         "Type",
                         "one Channel mana packet, made by `sigil deluge --channel`",
                     ));
-                    c.identity
-                        .push(row("Archive size", size_text(m.info.archive_len)));
+                    c.identity.push(row("Size", size_text(m.info.archive_len)));
                     let about_n = count(m.info.source_symbols, "packet", "packets");
                     part_status = Some(format!(
-                        "this packet is fine: about {about_n} (any ones; a few extra make it near-certain) rebuild the archive (`sigil gather`)"
+                        "this packet is fine: about {about_n} (any ones; a few extra make it near-certain) rebuild it (`sigil gather`)"
                     ));
                 }
                 None => c.identity.push(row(
@@ -575,6 +574,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         };
         c.integrity.push(toned("Status", text, a.tone));
         let word = match (a.tone, part, a.what) {
+            _ if s.starts_with("headers check out") => "HEADERS OK",
             (Tone::Good, false, _) => "HEALTHY",
             (Tone::Good, true, What::Mana) => "PACKET OK",
             (Tone::Good, true, _) => "PIECE OK",
@@ -1792,7 +1792,7 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
         .find(|(b, _, _)| b != "LOCKED" && b != "NO LOCK");
     let badge_text = badge.map(|(b, t, _)| {
         let word = badge_word(b);
-        if *t == Tone::Good && st.unicode {
+        if st.unicode && (*t == Tone::Good || *b == "HEADERS OK") {
             format!("✔ {word}")
         } else {
             word
@@ -1940,7 +1940,7 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
                     &mut out,
                     st,
                     "of",
-                    &format!("{} archive", crate::pretty::human_bytes(m.info.archive_len)),
+                    &format!("{} SIGIL", crate::pretty::human_bytes(m.info.archive_len)),
                 );
             }
         }
@@ -2049,30 +2049,13 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
             }
         }
         What::LargeFile => {
-            if let Some(f) = &a.large {
-                let mut ln = Ln::new();
-                ln.add(st, DIM, &format!("{:<kw$} ", "parts", kw = TYPE_W));
-                let room = w.saturating_sub(LEFT);
-                let boxes: Vec<String> = (1..=f.parts).map(|i| format!("[{i}]")).collect();
-                let all = boxes.join(" ");
-                let text = if cols(&all) <= room {
-                    all
-                } else {
-                    let tail = format!(" {} [{}]", y.ell, f.parts);
-                    let mut s = String::new();
-                    for b in &boxes {
-                        if cols(&s) + cols(b) + 1 + cols(&tail) > room {
-                            break;
-                        }
-                        if !s.is_empty() {
-                            s.push(' ');
-                        }
-                        s.push_str(b);
-                    }
-                    format!("{s}{tail}")
-                };
-                ln.add(st, "", &text);
-                out.push(ln);
+            // The file line already says how many parts there are. A [1] [2] … [N]
+            // row adds nothing on a large file; a compact line is added only when
+            // the status names damaged parts.
+            if let Some(s) = a.status.as_deref() {
+                if let Some(parts) = damaged_parts_line(s) {
+                    add_key(&mut out, st, "parts", &parts);
+                }
             }
             if let Some(l) = l {
                 let cap = repair_caption(l, "");
@@ -2309,10 +2292,8 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
     let _ = used;
 
     out.push(Ln::new());
-    let hint = match file {
-        Some(f) => format!("More: sigil scry --details {}", crate::shown::name(f)),
-        None => "More: sigil scry --details <file>".to_string(),
-    };
+    // Never repeat the path: the user just typed it, and a long path wraps the line.
+    let hint = "More: sigil scry --details <file>".to_string();
     for part in wrap(&hint, w) {
         let mut ln = Ln::new();
         ln.add(st, DIM, &part);
@@ -2367,6 +2348,7 @@ fn status_fact(tone: Tone, text: &str, missing: Option<u32>) -> Option<String> {
             None => "opens now".into(),
         }),
         Tone::Neutral if t.starts_with("this piece could not be checked") => None,
+        Tone::Neutral if t.starts_with("headers check out") => None,
         _ => Some(t),
     }
 }
@@ -2403,19 +2385,28 @@ fn kind_title(title: &str) -> String {
     }
 }
 
-/// Kind word, plus a dim style qualifier when the file is a Sigil Archive (`Seal`,
-/// `Reflection`, `Glyph`). Other kinds have no qualifier.
+/// Kind word (`SIGIL`) and the type in use (`Seal`, `Tome`, `Codex`, …).
 fn kind_and_style(title: &str) -> (String, Option<String>) {
     let t = title.trim();
     let parts = t.split_once(" · ").or_else(|| t.split_once(" - "));
-    if let Some((head, style)) = parts {
+    if let Some((head, rest)) = parts {
         let head = head.trim();
-        let style = style.trim();
-        if head == "SIGIL ARCHIVE" || head == "ARCHIVE" || kind_title(head) == "Archive" {
-            return ("Archive".into(), Some(style.to_string()));
+        let rest = rest.trim();
+        let head = head.trim_start_matches("SIGIL ").trim();
+        if head.is_empty() || head == "ARCHIVE" || kind_title(head) == "Archive" {
+            return ("SIGIL".into(), Some(rest.to_string()));
         }
+        if kind_title(head) == "Sigil" || head.eq_ignore_ascii_case("SIGIL") {
+            return ("SIGIL".into(), Some(rest.to_string()));
+        }
+        return ("SIGIL".into(), Some(rest.to_string()));
     }
-    (kind_title(t), None)
+    let kind = kind_title(t.trim_start_matches("SIGIL ").trim());
+    if kind == "Archive" || kind.is_empty() {
+        ("SIGIL".into(), None)
+    } else {
+        ("SIGIL".into(), Some(kind))
+    }
 }
 
 /// A `run: sigil …` status becomes a dim `check` row; the path is the name as given.
@@ -2481,6 +2472,7 @@ fn file_names_bag(root: &str, bag: &str) -> bool {
 fn badge_word(b: &str) -> String {
     match b {
         "HEALTHY" => "healthy".into(),
+        "HEADERS OK" => "headers check out".into(),
         "PACKET OK" | "PIECE OK" => "ok".into(),
         "NEEDS REPAIR" => "needs repair".into(),
         "NOT RECOVERABLE" => "not recoverable".into(),
@@ -2498,6 +2490,25 @@ fn lock_fact(l: &Label) -> String {
         Lock::PassOrRecipients(n) => format!("Ward or identity key ({})", keys(n)),
         Lock::Locked => "locked".into(),
         Lock::Unknown => "unknown".into(),
+    }
+}
+
+/// A compact parts line from a status that names a damaged part, e.g.
+/// `part 3 header could not be read` → `3 unreadable`.
+fn damaged_parts_line(status: &str) -> Option<String> {
+    let t = status.trim();
+    // `part 12 header could not be read` / `part 3 does not match the archive's index…`
+    let rest = t.strip_prefix("part ")?;
+    let (n, why) = rest.split_once(' ')?;
+    let _ = n.parse::<u32>().ok()?;
+    if why.starts_with("header") {
+        Some(format!("{n} unreadable"))
+    } else if why.starts_with("does not match") {
+        Some(format!("{n} does not match the index"))
+    } else if why.contains("damaged") || why.contains("missing") {
+        Some(format!("{n} damaged"))
+    } else {
+        None
     }
 }
 
@@ -2531,12 +2542,12 @@ mod tests {
 
     fn sample() -> Card {
         Card {
-            title: "SIGIL ARCHIVE · Seal".into(),
+            title: "SIGIL · Seal".into(),
             badges: vec![
                 ("NO LOCK".into(), Tone::Neutral, false),
                 ("HEALTHY".into(), Tone::Good, true),
             ],
-            identity: vec![row("Type", "Sigil Archive, one file"), row("Name", "photo.jpg")],
+            identity: vec![row("Type", "one file"), row("Name", "photo.jpg")],
             protection: vec![row("Lock", "none (anyone with the file can open it)")],
             integrity: vec![
                 row("Repair data", "Seal: any 8 of its 16 pieces rebuild it (8 spare, so it survives losing about 50%)"),
@@ -3043,7 +3054,7 @@ mod tests {
         });
         let s = minimal(&lf, &plain(80, true), None);
         assert!(
-            s.contains("[1] [2] [3] [4] [5]") && !s.contains("[6]"),
+            s.contains("5 parts") && !s.contains("[1]") && !s.contains("[5]"),
             "{s}"
         );
         assert!(s.contains("12 needed · 4 spare"), "{s}");
@@ -3115,7 +3126,7 @@ mod tests {
         ];
         t.tome_empty = vec!["scratch".into()];
         let s = minimal(&t, &plain(80, true), Some("holiday.sg1"));
-        assert!(s.starts_with("Tome"), "{s}");
+        assert!(s.starts_with("SIGIL · Tome"), "{s}");
         assert!(!s.contains("folder archive"), "{s}");
         assert!(
             s.contains("Tome") && s.contains("holiday.sg1") && s.contains("4 files"),
@@ -3198,7 +3209,7 @@ mod tests {
             unique: 1,
         });
         let s = minimal(&sky, &plain(80, true), Some("trips.sigil"));
-        assert!(s.starts_with("Constellation"), "{s}");
+        assert!(s.starts_with("SIGIL · Constellation"), "{s}");
         assert!(
             s.contains("trips.sigil") && s.contains("summer.sg1") && !s.contains("trips.sigil ›"),
             "{s}"
@@ -3366,13 +3377,13 @@ mod tests {
         let s = strip(&minimal(&a, &colored(80, ColorDepth::True), Some("s.sg1")));
         let head = s.lines().next().unwrap_or("");
         assert!(
-            head.starts_with("Archive · Seal") || head.starts_with("Archive · Reflection"),
+            head.starts_with("SIGIL · Seal") || head.starts_with("SIGIL · Reflection"),
             "{s}"
         );
         assert!(head.contains("✔ healthy"), "{s}");
         let raw = minimal(&a, &colored(80, ColorDepth::True), Some("s.sg1"));
         assert!(
-            raw.contains("\x1b[1;38;2;51;162;110mArchive\x1b[0m"),
+            raw.contains("\x1b[1;38;2;51;162;110mSIGIL\x1b[0m"),
             "truecolor brand title: {raw:?}"
         );
         assert!(
@@ -3386,9 +3397,9 @@ mod tests {
             "healthy must not be coloured: {head_raw:?}"
         );
         let c256 = minimal(&a, &colored(80, ColorDepth::Ansi256), Some("s.sg1"));
-        assert!(c256.contains("\x1b[1;38;5;29mArchive\x1b[0m"), "{c256:?}");
+        assert!(c256.contains("\x1b[1;38;5;29mSIGIL\x1b[0m"), "{c256:?}");
         let basic = minimal(&a, &colored(80, ColorDepth::Basic), Some("s.sg1"));
-        assert!(basic.contains("\x1b[1;32mArchive\x1b[0m"), "{basic:?}");
+        assert!(basic.contains("\x1b[1;32mSIGIL\x1b[0m"), "{basic:?}");
         let plain_s = minimal(&a, &plain(80, true), Some("s.sg1"));
         assert!(
             !plain_s.contains('\x1b') && plain_s.contains("✔ healthy"),
@@ -3431,13 +3442,13 @@ mod tests {
         let s = minimal(&sky, &plain(80, true), Some("trips.sigil"));
         let head = s.lines().next().unwrap_or("");
         assert!(
-            head.starts_with("Constellation  trips.sigil · 2 stars"),
+            head.starts_with("SIGIL · Constellation  trips.sigil · 2 stars"),
             "{s}"
         );
         assert!(!s.contains("bag of"), "{s}");
         assert_eq!(
             s.matches("trips.sigil").count(),
-            2, // title + More: hint
+            1, // title only; More: does not repeat the path
             "{s}"
         );
         let mut v = about(What::CodexVault, None);
@@ -3469,7 +3480,7 @@ mod tests {
             head.contains("\x1b[1;38;5;214mneeds repair\x1b[0m"),
             "{head:?}"
         );
-        assert!(s.contains("\x1b[1;38;2;51;162;110mArchive\x1b[0m"), "{s:?}");
+        assert!(s.contains("\x1b[1;38;2;51;162;110mSIGIL\x1b[0m"), "{s:?}");
     }
 
     #[test]
