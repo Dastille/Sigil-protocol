@@ -1364,6 +1364,10 @@ fn mend_pack_layout_to<S: Src, W: Write>(
         // Ctrl-C: stop between stars; the caller removes any partial output.
         crate::repair_ctl::check()?;
         crate::repair_ctl::set_progress(i as u64, l.stars.len() as u64);
+        crate::tty_progress::repair(
+            u32::try_from(i + 1).unwrap_or(u32::MAX),
+            u32::try_from(l.stars.len()).unwrap_or(u32::MAX),
+        );
         let i = i as u32;
         let mut star = vec![0u8; len as usize];
         src.read_at(start, &mut star)?;
