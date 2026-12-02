@@ -1085,6 +1085,10 @@ See [docs/RELEASE-SIGNING-DESIGN.md](docs/RELEASE-SIGNING-DESIGN.md).
   drives with `sigil frost mend ./frost -o check.sg1 && sigil verify check.sg1`. `--scrub`
   cannot be combined with `--json` (refused). See
   [docs/research/COLD-HOT-BOX.md](docs/research/COLD-HOT-BOX.md).
+- `sigil scry --details` on a large-file pack: the progress line counts parts only while
+  the part headers are read (two quick passes), not during the piece check that follows,
+  which takes most of the time (about 90% of a measured 3.5-second run on a 200 MiB,
+  50-part Reflection pack). During that check the line stays at the last part.
 - `--pass -` needs a terminal: it never reads a piped stdin (use
   `--pass-file /dev/stdin` for that). Only `unseal` asks on its own when a key is
   missing. (`--pass VALUE`, `--seal-pass VALUE` and `--ward PATH=PASSWORD` on the command line are refused.)

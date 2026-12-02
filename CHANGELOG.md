@@ -67,6 +67,13 @@
 
 ### Messages
 
+- `sigil scry --details` on a large-file pack says the part count once, on the `file`
+  row (as in the default view); the lead is just the file name and whether it is healthy.
+  The Details section is now plain rows: `parts` (the largest a part can be) and, when it
+  is smaller than the whole file, `start-up` (how many of the first parts, and their size,
+  open before the rest is copied). The repeated count and size, the internal words
+  "overture", "follow parts" and "facets", and the `--json` pointer are gone. The report
+  scripts read on stdout and `--json` are unchanged.
 - `sigil scry --details` now starts with one plain line (the file name, whether it is
   healthy, and how many pieces are intact). The card under it states facts only: no
   "anyone with the file can open it", no 16-byte label note, and no command advice

@@ -1002,16 +1002,8 @@ fn lead_line(a: &About, file: Option<&str>) -> String {
                 None => format!("{who} is a Tome, {health}."),
             }
         }
-        What::LargeFile => {
-            let health = health_word(a);
-            match a.large.as_ref() {
-                Some(f) => format!(
-                    "{who} is {health}: {}.",
-                    count(u64::from(f.parts), "part", "parts")
-                ),
-                None => format!("{who} is {health}."),
-            }
-        }
+        // The part count is on the `file` row (as in the default view), not repeated here.
+        What::LargeFile => format!("{who} is {}.", health_word(a)),
         What::Constellation | What::Atlas => {
             let kind = if a.what == What::Atlas {
                 "an atlas"
@@ -1971,69 +1963,97 @@ fn technical_human(report: &str, a: &About) -> String {
 }
 
 fn work_report_human(text: &str, a: &About) -> String {
+    work_report_rows(text, a)
+        .into_iter()
+        .map(|(k, v)| format!("{k:<TYPE_W$} {v}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Facts from a large-file pack's technical report that the rows above do not
+/// already show. The part count, name and original size are on the `file` row, so
+/// they are not repeated; the per-part list stays in `--json` and in the report
+/// written when stdout is not a terminal.
+fn work_report_rows(text: &str, a: &About) -> Vec<(&'static str, String)> {
     let head = text.lines().next().unwrap_or(text);
     let mut orig = None;
     let mut chunk = None;
     let mut stars = None;
-    let mut overture = None;
+    let mut start = None;
     for tok in head.split_whitespace() {
         if let Some(v) = tok.strip_prefix("orig=") {
-            orig = Some(v);
+            orig = v.parse::<u64>().ok();
         } else if let Some(v) = tok.strip_prefix("chunk=") {
-            chunk = Some(v);
+            chunk = v.parse::<u64>().ok();
         } else if let Some(v) = tok.strip_prefix("stars=") {
-            stars = Some(v);
+            stars = v.parse::<u64>().ok();
         } else if let Some(v) = tok.strip_prefix("overture=") {
-            overture = Some(v.split('/').next().unwrap_or(v));
+            start = v.split('/').next().and_then(|n| n.parse::<u64>().ok());
         }
     }
-    let first_mib = head.find("first ~").and_then(|i| {
-        head[i + "first ~".len()..]
-            .split_whitespace()
-            .next()
-            .map(str::to_string)
-    });
-    let parts = a
-        .large
-        .as_ref()
-        .map(|f| u64::from(f.parts))
-        .or_else(|| stars.and_then(|s| s.parse().ok()))
-        .unwrap_or(0);
-    let mut lines = Vec::new();
-    let mut one = count(parts, "part", "parts");
-    if let Some(o) = orig {
-        if o != "(locked)" {
-            if let Ok(n) = o.parse::<u64>() {
-                one.push_str(&format!(" · original {}", crate::pretty::human_bytes(n)));
-            }
+    let parts = a.large.as_ref().map(|f| u64::from(f.parts)).or(stars);
+    let size_shown = a.large.as_ref().is_some_and(|f| f.size.is_some());
+    let mut rows = Vec::new();
+    if !size_shown {
+        if let Some(n) = orig {
+            rows.push(("size", crate::pretty::human_bytes(n)));
         }
     }
     if let Some(c) = chunk {
-        if let Ok(n) = c.parse::<u64>() {
-            one.push_str(&format!(" · {} chunks", crate::pretty::human_bytes(n)));
-        }
+        // The largest a part can be (fixed parts are this size, the last one smaller).
+        rows.push((
+            "parts",
+            format!("up to {} each", crate::pretty::human_bytes(c)),
+        ));
     }
-    lines.push(one);
-    if let (Some(ov), Some(mib)) = (overture, first_mib) {
-        if let Ok(o) = ov.parse::<u64>() {
-            let follow = parts.saturating_sub(o);
-            lines.push(format!(
-                "{o} overture (first ~{mib} MiB) · {}",
-                count(follow, "follow part", "follow parts")
+    // The first parts that can be opened before the rest of the file is copied. When
+    // that is every part, it is not a separate fact.
+    if let (Some(o), Some(p)) = (start, parts) {
+        if o > 0 && o < p {
+            // Exact from the per-part list when it is there (parts can differ in size);
+            // otherwise at most that many full-size parts, and never more than the file.
+            let listed = start_up_bytes(text);
+            let size = match (listed, chunk) {
+                (Some(b), _) => Some(crate::pretty::human_bytes(b)),
+                (None, Some(c)) => {
+                    let most = o.saturating_mul(c);
+                    let most = orig.map_or(most, |n| most.min(n));
+                    Some(format!("~{}", crate::pretty::human_bytes(most)))
+                }
+                (None, None) => None,
+            };
+            let first = count(o, "part", "parts");
+            rows.push((
+                "start-up",
+                match size {
+                    Some(z) => format!("first {first} ({z})"),
+                    None => format!("first {first}"),
+                },
             ));
         }
     }
-    let facets = text
-        .lines()
-        .filter(|l| l.trim_start().starts_with("facet "))
-        .count();
-    if facets > 0 {
-        lines.push(format!(
-            "each part was checked ({} listed in --json)",
-            count(facets as u64, "facet", "facets")
-        ));
+    rows
+}
+
+/// Original bytes in the parts the report lists as the start-up section
+/// (`facet N  overture  off=…  LEN bytes  …`), or `None` when it lists none.
+fn start_up_bytes(text: &str) -> Option<u64> {
+    let mut total = 0u64;
+    let mut any = false;
+    for line in text.lines() {
+        let mut t = line.split_whitespace();
+        if t.next() != Some("facet") || t.nth(1) != Some("overture") {
+            continue;
+        }
+        let toks: Vec<&str> = t.collect();
+        let len = toks
+            .windows(2)
+            .find(|w| w[1] == "bytes")
+            .and_then(|w| w[0].parse::<u64>().ok())?;
+        total = total.saturating_add(len);
+        any = true;
     }
-    lines.join("\n")
+    any.then_some(total)
 }
 
 fn classic_report_human(line: &str) -> Option<String> {
@@ -2626,7 +2646,14 @@ fn minimal_at(
     let _ = used;
 
     if details {
-        if let Some(report) = report.filter(|s| !s.is_empty()) {
+        // A large-file pack's facts are drawn as rows (dim key, as above); when the
+        // rows above already say everything, there is no Details section.
+        let pack_rows = report
+            .filter(|r| r.trim_start().starts_with("work  "))
+            .map(|r| work_report_rows(r.trim(), a));
+        let report =
+            report.filter(|s| !s.is_empty() && pack_rows.as_ref().is_none_or(|r| !r.is_empty()));
+        if let Some(report) = report {
             out.push(Ln::new());
             let mut rule = Ln::new();
             // Dim rule + word, not a gold or emerald heading: colour is not for section names.
@@ -2639,11 +2666,20 @@ fn minimal_at(
                 &format!("{}{label}{}", y.h.repeat(left), y.h.repeat(right)),
             );
             out.push(rule);
-            for line in technical_human(report, a).lines() {
-                for part in wrap(line, w) {
+            if let Some(rows) = &pack_rows {
+                for (k, v) in rows {
                     let mut ln = Ln::new();
-                    ln.add(st, "", &part);
+                    ln.add(st, DIM, &format!("{k:<TYPE_W$} "));
+                    ln.add(st, "", v);
                     out.push(ln);
+                }
+            } else {
+                for line in technical_human(report, a).lines() {
+                    for part in wrap(line, w) {
+                        let mut ln = Ln::new();
+                        ln.add(st, "", &part);
+                        out.push(ln);
+                    }
                 }
             }
         }
@@ -4078,19 +4114,75 @@ mod tests {
             name: Some("pack".into()),
             size: Some(1000),
         });
-        let report = "work  name=pack orig=1000 chunk=1048576 stars=12 overture=2/12 (first ~2 MiB to start)\nfacet     0  overture  off=0  10 bytes  ok\nfacet     1  follow  off=10  10 bytes  ok";
+        let report = "work  name=pack orig=1000 chunk=1048576 stars=12 overture=2/12 (first ~2 MiB to start)\nfacet     0  overture  off=0  10 bytes  ok\nfacet     1  overture  off=10  10 bytes  ok\nfacet     2  follow  off=20  10 bytes  ok";
         let s = technical_human(report, &a);
-        assert!(s.contains("12 parts"), "{s}");
-        assert!(
-            s.contains("original 1000 B") || s.contains("original 1.0"),
-            "{s}"
+        // Count, name and size are on the `file` row; only the other facts are here.
+        assert!(!s.contains("12 parts") && !s.contains("original"), "{s}");
+        assert!(s.contains("up to 1.0 MiB each"), "{s}");
+        // Exact from the part list (parts can differ in size).
+        assert!(s.contains("first 2 parts (20 B)"), "{s}");
+        // Without a part list: at most that many full parts, never more than the file.
+        let bare = "work  name=pack orig=104857600 chunk=1048576 stars=100 overture=2/100 (first ~2 MiB to start)";
+        let s = technical_human(bare, &a);
+        assert!(s.contains("first 2 parts (~2.0 MiB)"), "{s}");
+        let small = "work  name=pack orig=1000 chunk=1048576 stars=12 overture=2/12 (first ~2 MiB to start)";
+        let s = technical_human(small, &a);
+        assert!(s.contains("first 2 parts (~1000 B)"), "{s}");
+        for gone in ["overture", "follow", "facet", "chunk", "--json"] {
+            assert!(!s.contains(gone), "{gone} in {s}");
+        }
+
+        // A start-up section that is the whole file is not a separate fact.
+        let all =
+            "work  name=pack orig=1000 chunk=65536 stars=12 overture=12/12 (first ~0 MiB to start)";
+        let s = technical_human(all, &a);
+        assert!(!s.contains("start-up") && !s.contains("first"), "{s}");
+
+        // Hidden size (locked pack): the size is not on the `file` row, and not here either.
+        a.large = Some(crate::identify::LargeFacts {
+            parts: 12,
+            name: None,
+            size: None,
+        });
+        let locked = "work  name=(locked) orig=(locked) chunk=65536 stars=12 overture=2/12 (first ~0 MiB to start)";
+        let s = technical_human(locked, &a);
+        assert!(!s.contains("locked") && !s.contains("size "), "{s}");
+        assert!(s.contains("up to 64.0 KiB each"), "{s}");
+    }
+
+    #[test]
+    fn pack_details_say_the_part_count_once_in_plain_words() {
+        let mut a = about(What::LargeFile, Some(label(12, 16, Lock::None)));
+        a.large = Some(crate::identify::LargeFacts {
+            parts: 64,
+            name: Some("pack.bin".into()),
+            size: Some(4 * 1024 * 1024),
+        });
+        let mut report = String::from(
+            "work  name=pack.bin orig=4194304 chunk=65536 stars=64 overture=64/64 (first ~4 MiB to start)",
         );
-        assert!(s.contains("1.0 MiB chunks"), "{s}");
-        assert!(s.contains("2 overture (first ~2 MiB)"), "{s}");
-        assert!(
-            s.contains("each part was checked (2 facets listed in --json)"),
-            "{s}"
-        );
-        assert!(!s.contains("facet     0"), "{s}");
+        for i in 0..64u64 {
+            report.push_str(&format!(
+                "\nfacet {i:>5}  overture  off={}  65536 bytes  00",
+                i * 65536
+            ));
+        }
+        let s = strip(&details(
+            &a,
+            &plain(100, true),
+            Some("pack.sg1"),
+            Some(&report),
+        ));
+        assert_eq!(s.lines().next(), Some("pack.sg1 is healthy."), "{s}");
+        assert_eq!(s.matches("64 parts").count(), 1, "{s}");
+        assert!(row_has_unit(&s, "file", "pack.bin · 64 parts"), "{s}");
+        assert!(row_has_unit(&s, "parts", "up to 64.0 KiB each"), "{s}");
+        for gone in [
+            "overture", "follow", "facet", "chunk", "--json", "checked", "original",
+        ] {
+            assert!(!s.contains(gone), "{gone} in {s}");
+        }
+        // The size is said once (on the `file` row).
+        assert_eq!(s.matches("4.0 MiB").count(), 1, "{s}");
     }
 }
