@@ -4408,6 +4408,17 @@ fn about_status(
 ) -> (sigil::identify::Tone, String) {
     use sigil::identify::Tone;
     let mend = sigil::mend_out::mend_command(target);
+    // The default view read only the label and found the file shorter than it was
+    // written: say so, and point at the check that tells whether it can be restored.
+    if let sigil::recovery::Condition::Unconfirmed {
+        why,
+        skip: sigil::recovery::ProbeSkip::LabelOnly,
+    } = condition
+    {
+        // "More: sigil scry --details" is already on the default view; do not
+        // repeat the command here.
+        return (Tone::Warn, why.clone());
+    }
     if condition.exit_code() == 0 {
         if HEADER_ONLY.get() {
             return (Tone::Neutral, "label checks out".into());

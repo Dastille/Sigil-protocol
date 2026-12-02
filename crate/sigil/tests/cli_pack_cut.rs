@@ -90,6 +90,10 @@ struct Verdict {
     mended: bool,
     scry_lost: bool,
     default_lost: bool,
+    /// The default view's own text.
+    default_text: String,
+    /// The default view's exit code.
+    default_code: Option<i32>,
 }
 
 /// Run unseal, mend, full scry and the default scry view on `bad`; check nothing
@@ -146,11 +150,14 @@ fn verdict(dir: &Path, bad: &[u8], plain: &[u8], key: &[&str]) -> Verdict {
         .output()
         .expect("run sigil");
     let default_lost = text(&o).contains("NOT recoverable");
+    let (default_text, default_code) = (text(&o), o.status.code());
     Verdict {
         restored: out.is_some(),
         mended,
         scry_lost,
         default_lost,
+        default_text,
+        default_code,
     }
 }
 
@@ -162,7 +169,28 @@ fn agree(v: &Verdict, what: &str) {
             !v.default_lost,
             "{what}: default scry calls a readable file lost"
         );
+        // Cut, but restorable: the default view says it is cut short and where to look,
+        // and does not say the label checks out.
+        assert!(
+            v.default_text.contains("cut short") && v.default_text.contains("scry --details"),
+            "{what}: default scry does not say the file is cut short: {}",
+            v.default_text
+        );
+        assert_eq!(v.default_code, Some(6), "{what}: not confirmed is exit 6");
+    } else {
+        // The default view only reads the label: it may say "not recoverable" (2) or,
+        // when it cannot tell without the full check, "cut short, not confirmed" (6).
+        assert!(
+            matches!(v.default_code, Some(2 | 6)),
+            "{what}: default scry exit code {:?}",
+            v.default_code
+        );
     }
+    assert!(
+        !v.default_text.contains("label checks out"),
+        "{what}: default scry calls a cut file good: {}",
+        v.default_text
+    );
 }
 
 #[test]
@@ -327,5 +355,82 @@ fn a_cut_pack_is_described_in_plain_words_everywhere() {
         let t = text(&sigil(&d, args));
         no_jargon(&t, "5% tail");
         assert!(!d.join("m3.sg1").exists(), "{t}");
+    }
+}
+
+#[test]
+fn the_default_view_of_a_whole_pack_is_unchanged_and_still_says_the_label_checks_out() {
+    let d = common::scratch("pack-cut-whole");
+    let (_plain, pack) = sealed(&d, &[]);
+    std::fs::write(d.join("x.sg1"), &pack).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .current_dir(&d)
+        .env("SIGIL_SUMMARY", "minimal")
+        .args(["scry", "x.sg1"])
+        .output()
+        .expect("run sigil");
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{t}");
+    assert!(t.contains("label checks out"), "{t}");
+    assert!(
+        !t.contains("cut short") && !t.contains("NOT recoverable"),
+        "{t}"
+    );
+}
+
+/// 40 MB, 10 parts of 4 MiB: the four cut shapes plus an intact copy, default view only.
+#[test]
+fn the_default_view_of_a_forty_megabyte_pack_sees_each_kind_of_cut() {
+    let d = common::scratch("pack-cut-40m");
+    let plain = noise(40_000_000, 7);
+    std::fs::write(d.join("film.bin"), &plain).unwrap();
+    let o = sigil(
+        &d,
+        &["seal", "--chunk", "4194304", "-o", "film.sg1", "film.bin"],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let pack = std::fs::read(d.join("film.sg1")).unwrap();
+    assert_eq!(frames(&pack).len(), 10);
+
+    let default = |bytes: &[u8]| {
+        std::fs::write(d.join("x.sg1"), bytes).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_sigil"))
+            .current_dir(&d)
+            .env("SIGIL_SUMMARY", "minimal")
+            .args(["scry", "x.sg1"])
+            .output()
+            .expect("run sigil")
+    };
+
+    let o = default(&pack);
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(0), "intact: {t}");
+    assert!(t.contains("label checks out"), "intact: {t}");
+    assert!(
+        !t.contains("cut short") && !t.contains("NOT recoverable"),
+        "{t}"
+    );
+
+    for (what, bad) in [
+        ("1% tail", tail_cut(&pack, 1)),
+        ("5% tail", tail_cut(&pack, 5)),
+        ("64 KiB middle", middle_cut(&pack, 64 << 10)),
+        ("3 MiB middle", middle_cut(&pack, 3 << 20)),
+    ] {
+        let o = default(&bad);
+        let t = text(&o);
+        assert!(
+            !t.contains("label checks out"),
+            "{what}: default scry calls a cut file good: {t}"
+        );
+        assert!(
+            t.contains("cut short") || t.contains("NOT recoverable"),
+            "{what}: default scry does not say the file is cut: {t}"
+        );
+        assert!(
+            matches!(o.status.code(), Some(2 | 6)),
+            "{what}: exit {:?}",
+            o.status.code()
+        );
     }
 }

@@ -927,6 +927,9 @@ fn check_pack_label_peek(input: &Path) -> Result<PackLabelCheck> {
         .map_err(|e| crate::Error::Msg(e.to_string()))?
         .len();
     let head = read_head(&mut f)?;
+    let head_len = f
+        .stream_position()
+        .map_err(|e| crate::Error::Msg(e.to_string()))?;
     let mut lenb = [0u8; 8];
     if f.read_exact(&mut lenb).is_err() {
         return Ok(PackLabelCheck {
@@ -962,7 +965,14 @@ fn check_pack_label_peek(input: &Path) -> Result<PackLabelCheck> {
     let after_first = pos.saturating_add(star_len);
     let rest_min =
         u64::from(head.stars.saturating_sub(1)) * (8 + crate::header::HEADER_SIZE as u64);
-    let truncated = file_len < after_first.saturating_add(rest_min);
+    let mut truncated = file_len < after_first.saturating_add(rest_min);
+    if !truncated {
+        // The lower bound above never fires on a real pack; three more small reads at
+        // the end of the file tell a cut file from a whole one (no part body is read).
+        if let Ok(mut src) = packhead::FileSrc::open(input) {
+            truncated = packhead::short_of_written(&mut src, head_len, head.stars);
+        }
+    }
     Ok(PackLabelCheck {
         cut_part: None,
         parts_declared: head.stars,
