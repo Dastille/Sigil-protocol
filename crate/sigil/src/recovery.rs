@@ -363,7 +363,9 @@ fn assess_pack<S: Src>(src: &mut S, mode: MendMode, budget: &mut ProbeBudget) ->
             "archive head and length framing damaged (sigil mend rebuilds them)".into(),
         ),
     };
+    let total = u32::try_from(l.stars.len()).unwrap_or(u32::MAX);
     for (i, &(off, len)) in l.stars.iter().enumerate() {
+        crate::tty_progress::check(u32::try_from(i + 1).unwrap_or(u32::MAX), total);
         let Ok(len) = usize::try_from(len) else {
             return Condition::Unrecoverable(format!("part {i} has an impossible length"));
         };
