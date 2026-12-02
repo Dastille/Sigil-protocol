@@ -394,6 +394,39 @@ fn assess_pack<S: Src>(src: &mut S, mode: MendMode, budget: &mut ProbeBudget) ->
     worst
 }
 
+/// Header and label check of a large-file pack: bounded reads only. A clean
+/// result ([`Condition::Healthy`]) means the pack head, part lengths and part
+/// headers (and the facet list, when present) checked out — not that the piece
+/// data was hashed. Callers of the default `scry` view must not call that
+/// "healthy".
+pub fn assess_pack_headers(input: &Path) -> Result<Condition> {
+    let c = match crate::work::check_pack_headers(input) {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(Condition::Unrecoverable(format!(
+                "large-file archive unreadable: {e}"
+            )))
+        }
+    };
+    if c.parts_present < c.parts_declared {
+        return Ok(Condition::Unrecoverable(format!(
+            "only {} of {} parts present",
+            c.parts_present, c.parts_declared
+        )));
+    }
+    if let Some(&i) = c.bad_headers.first() {
+        return Ok(Condition::Unrecoverable(format!(
+            "part {i} header could not be read"
+        )));
+    }
+    if let Some(&i) = c.mismatched.first() {
+        return Ok(Condition::Unrecoverable(format!(
+            "part {i} does not match the archive's index (swapped or damaged)"
+        )));
+    }
+    Ok(Condition::Healthy)
+}
+
 /// Assess a classic `.sg1` or large-file archive on disk with plain `sigil mend`'s repair.
 pub fn assess_path(input: &Path, budget: &mut ProbeBudget) -> Result<Condition> {
     // A pack whose official head is gone is still a large-file archive when
