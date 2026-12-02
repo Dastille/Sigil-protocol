@@ -4080,17 +4080,65 @@ mod tests {
         });
         let report = "work  name=pack orig=1000 chunk=1048576 stars=12 overture=2/12 (first ~2 MiB to start)\nfacet     0  overture  off=0  10 bytes  ok\nfacet     1  follow  off=10  10 bytes  ok";
         let s = technical_human(report, &a);
-        assert!(s.contains("12 parts"), "{s}");
-        assert!(
-            s.contains("original 1000 B") || s.contains("original 1.0"),
-            "{s}"
+        // Count, name and size are on the `file` row; only the other facts are here.
+        assert!(!s.contains("12 parts") && !s.contains("original"), "{s}");
+        assert!(s.contains("up to 1.0 MiB each"), "{s}");
+        assert!(s.contains("first 2 parts (~2.0 MiB)"), "{s}");
+        for gone in ["overture", "follow", "facet", "chunk", "--json"] {
+            assert!(!s.contains(gone), "{gone} in {s}");
+        }
+
+        // A start-up section that is the whole file is not a separate fact.
+        let all =
+            "work  name=pack orig=1000 chunk=65536 stars=12 overture=12/12 (first ~0 MiB to start)";
+        let s = technical_human(all, &a);
+        assert!(!s.contains("start-up") && !s.contains("first"), "{s}");
+
+        // Hidden size (locked pack): the size is not on the `file` row, and not here either.
+        a.large = Some(crate::identify::LargeFacts {
+            parts: 12,
+            name: None,
+            size: None,
+        });
+        let locked = "work  name=(locked) orig=(locked) chunk=65536 stars=12 overture=2/12 (first ~0 MiB to start)";
+        let s = technical_human(locked, &a);
+        assert!(!s.contains("locked") && !s.contains("size "), "{s}");
+        assert!(s.contains("up to 64.0 KiB each"), "{s}");
+    }
+
+    #[test]
+    fn pack_details_say_the_part_count_once_in_plain_words() {
+        let mut a = about(What::LargeFile, Some(label(12, 16, Lock::None)));
+        a.large = Some(crate::identify::LargeFacts {
+            parts: 64,
+            name: Some("pack.bin".into()),
+            size: Some(4 * 1024 * 1024),
+        });
+        let mut report = String::from(
+            "work  name=pack.bin orig=4194304 chunk=65536 stars=64 overture=64/64 (first ~4 MiB to start)",
         );
-        assert!(s.contains("1.0 MiB chunks"), "{s}");
-        assert!(s.contains("2 overture (first ~2 MiB)"), "{s}");
-        assert!(
-            s.contains("each part was checked (2 facets listed in --json)"),
-            "{s}"
-        );
-        assert!(!s.contains("facet     0"), "{s}");
+        for i in 0..64u64 {
+            report.push_str(&format!(
+                "\nfacet {i:>5}  overture  off={}  65536 bytes  00",
+                i * 65536
+            ));
+        }
+        let s = strip(&details(
+            &a,
+            &plain(100, true),
+            Some("pack.sg1"),
+            Some(&report),
+        ));
+        assert_eq!(s.lines().next(), Some("pack.sg1 is healthy."), "{s}");
+        assert_eq!(s.matches("64 parts").count(), 1, "{s}");
+        assert!(row_has_unit(&s, "file", "pack.bin · 64 parts"), "{s}");
+        assert!(row_has_unit(&s, "parts", "up to 64.0 KiB each"), "{s}");
+        for gone in [
+            "overture", "follow", "facet", "chunk", "--json", "checked", "original",
+        ] {
+            assert!(!s.contains(gone), "{gone} in {s}");
+        }
+        // The size is said once (on the `file` row).
+        assert_eq!(s.matches("4.0 MiB").count(), 1, "{s}");
     }
 }
