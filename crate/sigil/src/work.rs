@@ -746,6 +746,10 @@ pub fn index_pack_keys(
 /// Result of a bounded header/label check of a large-file pack.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackHeaderCheck {
+    /// The part (1-based) found cut short, when the pack is cut but every part is
+    /// still there (the same reading `unseal` and `mend` use). Whether it can be
+    /// rebuilt needs the full check.
+    pub cut_part: Option<u32>,
     /// Parts the pack head says it has.
     pub parts_declared: u32,
     /// Parts whose length frame was present in the file.
@@ -765,6 +769,27 @@ pub struct PackHeaderCheck {
 /// A lost pack head is reported as unreadable; it does not scan the file for a
 /// spare copy of the head.
 pub fn check_pack_headers(input: &Path) -> Result<PackHeaderCheck> {
+    let mut c = check_pack_headers_walk(input)?;
+    if c.parts_present < c.parts_declared {
+        if let Some(p) = cut_part(input) {
+            c.parts_present = c.parts_declared;
+            c.cut_part = Some(p);
+        }
+    }
+    Ok(c)
+}
+
+/// The part (1-based) [`packhead::resync_frames`] finds cut short, when it can
+/// account for every part. A walk of the length frames only (one small read per
+/// part); run only after a cheaper check already found the pack short.
+fn cut_part(input: &Path) -> Option<u32> {
+    let mut src = packhead::FileSrc::open(input).ok()?;
+    let l = packhead::resync_frames(&mut src).ok()?;
+    let &(i, _) = l.cut.first()?;
+    u32::try_from(i + 1).ok()
+}
+
+fn check_pack_headers_walk(input: &Path) -> Result<PackHeaderCheck> {
     let mut f = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
     let file_len = f
         .metadata()
@@ -829,6 +854,7 @@ pub fn check_pack_headers(input: &Path) -> Result<PackHeaderCheck> {
         }
     }
     Ok(PackHeaderCheck {
+        cut_part: None,
         parts_declared: head.stars,
         parts_present: present,
         bad_headers,
@@ -840,6 +866,9 @@ pub fn check_pack_headers(input: &Path) -> Result<PackHeaderCheck> {
 /// lower-bound size check. Later part headers are not read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackLabelCheck {
+    /// The part (1-based) found cut short when the size check failed but every
+    /// part is still there (see [`PackHeaderCheck::cut_part`]).
+    pub cut_part: Option<u32>,
     /// Parts the pack head declares.
     pub parts_declared: u32,
     /// The first part's header parsed from a bounded peek.
@@ -858,6 +887,19 @@ pub struct PackLabelCheck {
 /// This is not a headers-or-data verdict. Piece checksums, later part headers,
 /// and the hash tree are not checked.
 pub fn check_pack_label(input: &Path) -> Result<PackLabelCheck> {
+    let mut c = check_pack_label_peek(input)?;
+    if c.truncated {
+        // Short: walk the length frames (one small read per part, only here) the
+        // way `unseal` and `mend` do, so a cut they can still read is not called lost.
+        if let Some(p) = cut_part(input) {
+            c.truncated = false;
+            c.cut_part = Some(p);
+        }
+    }
+    Ok(c)
+}
+
+fn check_pack_label_peek(input: &Path) -> Result<PackLabelCheck> {
     let mut f = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
     let file_len = f
         .metadata()
@@ -867,6 +909,7 @@ pub fn check_pack_label(input: &Path) -> Result<PackLabelCheck> {
     let mut lenb = [0u8; 8];
     if f.read_exact(&mut lenb).is_err() {
         return Ok(PackLabelCheck {
+            cut_part: None,
             parts_declared: head.stars,
             first_header_ok: false,
             truncated: true,
@@ -878,6 +921,7 @@ pub fn check_pack_label(input: &Path) -> Result<PackLabelCheck> {
         .map_err(|e| crate::Error::Msg(e.to_string()))?;
     if star_len < crate::header::HEADER_SIZE as u64 || pos.saturating_add(star_len) > file_len {
         return Ok(PackLabelCheck {
+            cut_part: None,
             parts_declared: head.stars,
             first_header_ok: false,
             truncated: true,
@@ -887,6 +931,7 @@ pub fn check_pack_label(input: &Path) -> Result<PackLabelCheck> {
     let mut peek = vec![0u8; peek_n];
     if f.read_exact(&mut peek).is_err() {
         return Ok(PackLabelCheck {
+            cut_part: None,
             parts_declared: head.stars,
             first_header_ok: false,
             truncated: true,
@@ -898,6 +943,7 @@ pub fn check_pack_label(input: &Path) -> Result<PackLabelCheck> {
         u64::from(head.stars.saturating_sub(1)) * (8 + crate::header::HEADER_SIZE as u64);
     let truncated = file_len < after_first.saturating_add(rest_min);
     Ok(PackLabelCheck {
+        cut_part: None,
         parts_declared: head.stars,
         first_header_ok,
         truncated,
@@ -1275,7 +1321,7 @@ fn mend_chunk_star(i: u32, stars: u32, star: &[u8], soft: bool) -> Result<Option
 /// gone and could not be rebuilt; that is the error we report. Other errors
 /// (I/O, a torn star, a wrong key) pass through unchanged.
 pub(crate) fn mend_layout<S: Src>(src: &mut S) -> Result<PackLayout> {
-    let l = packhead::layout(src)?;
+    let l = packhead::layout_or_resync(src)?;
     if matches!(l.trailer, packhead::Trailer::Damaged) {
         return Err(crate::Error::Msg(
             "work pack facet trailer (SGFC) damaged; not RS-coded, refusing".into(),
@@ -1360,7 +1406,7 @@ fn mend_pack_layout_to<S: Src, W: Write>(
     let mut mended = Vec::new();
     let mut soft_used = false;
     let mut guards_restored = 0u32;
-    for (i, &(start, len)) in l.stars.iter().enumerate() {
+    for i in 0..l.stars.len() {
         // Ctrl-C: stop between stars; the caller removes any partial output.
         crate::repair_ctl::check()?;
         crate::repair_ctl::set_progress(i as u64, l.stars.len() as u64);
@@ -1368,9 +1414,10 @@ fn mend_pack_layout_to<S: Src, W: Write>(
             u32::try_from(i + 1).unwrap_or(u32::MAX),
             u32::try_from(l.stars.len()).unwrap_or(u32::MAX),
         );
+        // A star cut short is padded to its declared length; it must then mend
+        // clean and match its facet, or the whole mend is refused.
+        let mut star = l.read_star(src, i)?;
         let i = i as u32;
-        let mut star = vec![0u8; len as usize];
-        src.read_at(start, &mut star)?;
         if l.guarded {
             if packhead::guard_of_star(&star).is_none() {
                 guards_restored += 1;
@@ -1600,7 +1647,7 @@ pub fn unseal_path_keys(
     }
     if is_work_pack(input) {
         let mut src = packhead::FileSrc::open(input)?;
-        let l = packhead::layout(&mut src)?;
+        let l = packhead::layout_or_resync(&mut src)?;
         return write_atomic(output, |writer| {
             unseal_pack_stream(&mut src, &l, writer, pass, companions, identities)
         });
@@ -1672,7 +1719,7 @@ pub(crate) fn unseal_path_into<W: Write>(
     crate::refuse_empty_open_pass(pass)?;
     if is_work_pack(input) {
         let mut src = packhead::FileSrc::open(input)?;
-        let l = packhead::layout(&mut src)?;
+        let l = packhead::layout_or_resync(&mut src)?;
         return unseal_pack_stream(&mut src, &l, writer, pass, companions, identities);
     }
     let data = std::fs::read(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
@@ -1842,11 +1889,13 @@ pub(crate) fn open_star_checked<S: Src>(
     identities: &[Identity],
 ) -> Result<(Vec<u8>, Option<crate::privacy::SealMeta>)> {
     let n = l.head.stars;
-    let len = usize::try_from(len)
-        .map_err(|_| crate::Error::Msg(format!("star {i} of {n} is too large to open")))?;
-    let mut star = vec![0u8; len];
-    src.read_at(off, &mut star)
-        .map_err(|_| crate::Error::Msg(format!("work pack truncated inside star {i} of {n}")))?;
+    if l.stars.get(i) != Some(&(off, len)) {
+        return Err(crate::Error::Msg(format!(
+            "star {i} of {n} is not where the pack layout puts it"
+        )));
+    }
+    // Zero-padded to its declared length when it was cut short (see `packhead::resync`).
+    let star = l.read_star(src, i)?;
     let (plain, meta) = crate::unseal_meta_keys(&star, pass, companions, identities)
         .map_err(|e| crate::Error::Msg(format!("star {i} of {n}: {e}")))?;
     if let Some(f) = l.facets() {

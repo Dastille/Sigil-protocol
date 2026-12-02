@@ -89,6 +89,10 @@ through a pack left a half-written output file behind.
   total against the pack head's size.
 - If only the facet trailer itself is cut off, every chunk is still verified on
   its own, so the file comes back whole and exact.
+- If one part of a pack is cut short (end of file cut off, or bytes missing inside
+  a part) and the head is intact, the short part is padded to its declared length
+  and opens only if all the checks above pass; otherwise nothing is written. See
+  `PACK-HEAD-REPAIR.md` (Cut parts).
 - **A damaged pack head is now rebuilt when the evidence is unambiguous** (facet
   list + each star's own header; in new packs, a guard copy after each star), see
   `PACK-HEAD-REPAIR.md`. Damaged length prefixes between stars are rebuilt the

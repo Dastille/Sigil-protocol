@@ -17,6 +17,15 @@
 
 ### Safety
 
+- A large-file pack cut short by a few bytes now opens when its own repair can
+  restore it. When the end of the file is cut off, or bytes are missing inside one
+  part, and the pack head is intact, `unseal`, `mend` and `scry --details` find the
+  next part, pad the short part with zeros and open it only if its length, SHA-256,
+  fingerprint and the total length all check out. Before, any cut was refused even
+  when the lost bytes were within repair range. A cut that is too large, a whole
+  part gone, or a cut with the part list also gone is still refused and nothing is
+  written. `mend` writes a clean full-length pack or refuses. Default `scry` output
+  for intact files is unchanged. No format change.
 - `unseal --salvage` no longer writes the first chunk of a big file as if it were the
   file. When a large file's pack head is damaged, salvage can find its first chunk on its
   own; that chunk was written under `recovered-names/` and listed as "renamed". It is now

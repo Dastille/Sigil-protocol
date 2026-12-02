@@ -66,6 +66,8 @@ pub enum ProbeSkip {
     TimeLimit,
     /// Ctrl-C was pressed while probing.
     Stopped,
+    /// Only the label and the part list were read (the default `scry` view).
+    LabelOnly,
 }
 
 impl ProbeSkip {
@@ -75,6 +77,7 @@ impl ProbeSkip {
             ProbeSkip::TooLarge => "too large for a quick repair check",
             ProbeSkip::TimeLimit => "the quick repair check ran out of time",
             ProbeSkip::Stopped => "the repair check was stopped",
+            ProbeSkip::LabelOnly => "only the label was read; sigil scry --details checks it",
         }
     }
 }
@@ -355,7 +358,10 @@ fn assess_pack<S: Src>(src: &mut S, mode: MendMode, budget: &mut ProbeBudget) ->
     let facets = l.facets().map(<[[u8; 32]]>::to_vec);
     // Head source and framing_rebuilt come from mend_layout, the same function
     // `sigil mend` uses, so this is not a second opinion.
-    let mut worst = match (l.source == crate::HeadSource::Intact, l.framing_rebuilt) {
+    let mut worst = match (
+        l.source == crate::HeadSource::Intact,
+        l.framing_rebuilt && l.cut.is_empty(),
+    ) {
         (true, false) => Condition::Healthy,
         (true, true) => Condition::Torn("length framing damaged (sigil mend rebuilds it)".into()),
         (false, false) => Condition::Torn("archive head damaged (sigil mend rebuilds it)".into()),
@@ -364,15 +370,25 @@ fn assess_pack<S: Src>(src: &mut S, mode: MendMode, budget: &mut ProbeBudget) ->
         ),
     };
     let total = u32::try_from(l.stars.len()).unwrap_or(u32::MAX);
-    for (i, &(off, len)) in l.stars.iter().enumerate() {
-        crate::tty_progress::check(u32::try_from(i + 1).unwrap_or(u32::MAX), total);
-        let Ok(len) = usize::try_from(len) else {
-            return Condition::Unrecoverable(format!("part {i} has an impossible length"));
+    if let Some(&(i, _)) = l.cut.first() {
+        // Same layout `sigil mend` and `unseal` use: the cut part is padded and
+        // checked below like any other; whether it can be rebuilt is its verdict.
+        let what = if i + 1 == l.stars.len() {
+            "the end of the file is cut off"
+        } else {
+            "bytes are missing inside the file"
         };
-        let mut part = vec![0u8; len];
-        if src.read_at(off, &mut part).is_err() {
+        worst = worst.worse(Condition::Torn(format!(
+            "{what} (part {} of {} is short; sigil mend rebuilds it)",
+            i + 1,
+            l.stars.len()
+        )));
+    }
+    for i in 0..l.stars.len() {
+        crate::tty_progress::check(u32::try_from(i + 1).unwrap_or(u32::MAX), total);
+        let Ok(part) = l.read_star(src, i) else {
             return Condition::Unrecoverable(format!("part {i} is cut off"));
-        }
+        };
         let seal = if l.guarded {
             packhead::seal_part(&part)
         } else {
@@ -410,6 +426,14 @@ pub fn assess_pack_headers(input: &Path) -> Result<Condition> {
             )))
         }
     };
+    if let Some(p) = c.cut_part {
+        // Every part is there but one is short: `unseal` and `mend` pad it and its
+        // own repair decides. Not known from the part list alone.
+        return Ok(Condition::Unconfirmed {
+            why: format!("part {p} of {} is cut short", c.parts_declared),
+            skip: ProbeSkip::LabelOnly,
+        });
+    }
     if c.parts_present < c.parts_declared {
         return Ok(Condition::Unrecoverable(format!(
             "only {} of {} parts present",
@@ -442,6 +466,14 @@ pub fn assess_pack_label(input: &Path) -> Result<Condition> {
             )))
         }
     };
+    if let Some(p) = c.cut_part {
+        // Every part is there but one is short: `unseal` and `mend` pad it and its
+        // own repair decides. Not known from the part list alone.
+        return Ok(Condition::Unconfirmed {
+            why: format!("part {p} of {} is cut short", c.parts_declared),
+            skip: ProbeSkip::LabelOnly,
+        });
+    }
     if c.truncated {
         return Ok(Condition::Unrecoverable(format!(
             "pack is shorter than the {} declared parts require",
