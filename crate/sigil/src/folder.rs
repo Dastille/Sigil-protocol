@@ -2347,7 +2347,7 @@ pub fn dir_report(
         Condition::Healthy => (text, None),
         Condition::Torn(_) => (
             format!(
-                "{text}\nneeds mend: {} (damaged but repairable, like merkle=open on one file; run: {run})",
+                "{text}\nneeds mend: {} (damaged but repairable, like a file whose piece list is incomplete; run: {run})",
                 names()
             ),
             None,
