@@ -73,6 +73,17 @@
 
 ### Messages
 
+- `sigil scry --details` on a single file says its piece counts once, on the `pieces`
+  (and, when some are damaged, `intact`) rows. The lead is just the file name and whether
+  it is healthy or needs repair, as for a large-file pack, and the Details line no longer
+  repeats "16/16 pieces intact · any 12 rebuild it". The report scripts read on stdout and
+  `--json` are unchanged.
+- The progress line of `sigil scry --details` on a large-file pack now names the step
+  that is running: "reading part N of M" for the quick pass over the part list, "checking
+  part N of M" while each part's pieces are read, and "checking for repairs, part N of M"
+  at the end. Before, it said "checking part M of M" for the whole ~3.7 s check of a
+  200 MiB file (50 parts) after a pass that took a few milliseconds. It is still cleared
+  before the view is drawn; the default `scry` view is unchanged.
 - `sigil scry --details` on a large-file pack says the part count once, on the `file`
   row (as in the default view); the lead is just the file name and whether it is healthy.
   The Details section is now plain rows: `parts` (the largest a part can be) and, when it
@@ -80,8 +91,8 @@
   open before the rest is copied). The repeated count and size, the internal words
   "overture", "follow parts" and "facets", and the `--json` pointer are gone. The report
   scripts read on stdout and `--json` are unchanged.
-- `sigil scry --details` now starts with one plain line (the file name, whether it is
-  healthy, and how many pieces are intact). The card under it states facts only: no
+- `sigil scry --details` now starts with one plain line (the file name and whether it
+  is healthy). The card under it states facts only: no
   "anyone with the file can open it", no 16-byte label note, and no command advice
   (`sigil gather`, `run: sigil mend`). Titles stay `SIGIL ·` and the type; they never
   say "Archive". Colour is still only for health and the brand title (the lead line

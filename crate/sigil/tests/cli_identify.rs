@@ -560,10 +560,13 @@ fn the_card_names_the_kind_first_in_sections_and_falls_back_to_ascii() {
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     let e = err(&o);
     let lines: Vec<&str> = e.lines().collect();
+    // The piece counts are on the `pieces` row; the lead only says how it is.
+    assert!(lines[0] == "s.sg1 is healthy.", "{e}");
     assert!(
-        lines[0] == "s.sg1 is healthy: 16 of 16 pieces intact (any 8 rebuild it).",
-        "{e}"
+        !e.contains("rebuild it") && !e.contains("pieces intact"),
+        "piece counts are said once, on the pieces row: {e}"
     );
+    assert_eq!(e.matches("8 needed").count(), 1, "{e}");
     // Spine, not the boxed card: title + hairline, no section names, each fact once.
     assert!(lines[1].is_empty(), "blank line after the lead: {e}");
     assert!(
@@ -640,7 +643,7 @@ fn the_card_names_the_kind_first_in_sections_and_falls_back_to_ascii() {
     let e = err(&o);
     assert!(e.is_ascii(), "{e}");
     assert!(
-        e.starts_with("s.sg1 is healthy:") && e.contains("SIGIL - Seal"),
+        e.starts_with("s.sg1 is healthy.\n") && e.contains("SIGIL - Seal"),
         "{e}"
     );
     assert!(
@@ -666,7 +669,7 @@ fn the_card_names_the_kind_first_in_sections_and_falls_back_to_ascii() {
     // The lead line is plain when the file is healthy; colour is only for a problem.
     let lead = e.lines().next().unwrap_or("");
     assert!(
-        lead.starts_with("s.sg1 is healthy:") && !lead.contains('\x1b'),
+        lead == "s.sg1 is healthy." && !lead.contains('\x1b'),
         "{lead:?}"
     );
     let lock = e
@@ -862,9 +865,7 @@ fn the_minimal_view_shows_kind_health_lock_and_a_true_structure() {
     let o = minimal_run(&d, &["--details", "s.sg1"], &[("SIGIL_SUMMARY", "card")]);
     let e = err(&o);
     assert!(
-        e.lines()
-            .next()
-            .is_some_and(|l| l.starts_with("s.sg1 is healthy:") && l.contains("any 8 rebuild it")),
+        e.lines().next().is_some_and(|l| l == "s.sg1 is healthy."),
         "{e}"
     );
     assert!(

@@ -1887,7 +1887,7 @@ pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
 /// copy count) are included. `report` is the technical check, shown as a short
 /// readable section, not a dump of every part.
 pub fn details(a: &About, st: &CardStyle, file: Option<&str>, report: Option<&str>) -> String {
-    let lead = painted_lead(a, st, file);
+    let lead = painted_lead(a, st, details_lead(a, file));
     let body = spine(a, st, file, true, report);
     format!("{lead}\n\n{body}")
 }
@@ -1904,7 +1904,7 @@ fn spine(
     // card is then drawn that wide, so a short name is not stranded far from its size.
     let (_, needed) = minimal_at(a, st, file, max, details, report);
     let lead_w = if details {
-        cols(&lead_line(a, file))
+        cols(&details_lead(a, file))
     } else {
         0
     };
@@ -1914,8 +1914,25 @@ fn spine(
 
 /// Colour only a problem in the lead (`needs repair` amber, `not recoverable` red).
 /// `healthy` stays in the default foreground.
-fn painted_lead(a: &About, st: &CardStyle, file: Option<&str>) -> String {
-    let plain = lead_line(a, file);
+/// The `--details` lead. A single seal's piece counts are on the `pieces` (and
+/// `intact`) rows below, so the lead only says how it is, as for a large-file pack.
+fn details_lead(a: &About, file: Option<&str>) -> String {
+    if a.what == What::Archive && a.label.is_some() && matches!(a.tone, Tone::Good | Tone::Warn) {
+        let who = shown_file(file);
+        let who = who.as_deref().unwrap_or("This file");
+        return format!(
+            "{who} {}.",
+            if a.tone == Tone::Good {
+                "is healthy"
+            } else {
+                "needs repair"
+            }
+        );
+    }
+    lead_line(a, file)
+}
+
+fn painted_lead(a: &About, st: &CardStyle, plain: String) -> String {
     if !st.color {
         return plain;
     }
@@ -1947,7 +1964,7 @@ fn technical_human(report: &str, a: &About) -> String {
         return work_report_human(text, a);
     }
     if let Some(line) = text.lines().next() {
-        if let Some(human) = classic_report_human(line) {
+        if let Some(human) = classic_report_human(line, a.label.is_some()) {
             return human;
         }
     }
@@ -2056,7 +2073,9 @@ fn start_up_bytes(text: &str) -> Option<u64> {
     any.then_some(total)
 }
 
-fn classic_report_human(line: &str) -> Option<String> {
+/// `counted`: the piece counts are already on the `pieces` / `intact` rows, so they
+/// are not repeated here.
+fn classic_report_human(line: &str, counted: bool) -> Option<String> {
     let line = line
         .strip_prefix("NOT recoverable  ")
         .or_else(|| line.strip_prefix("damaged  "))
@@ -2086,11 +2105,13 @@ fn classic_report_human(line: &str) -> Option<String> {
     if let Some(v) = ver {
         bits.push(format!("version {v}"));
     }
-    if let Some(l) = live {
-        bits.push(format!("{l} pieces intact"));
-    }
-    if let Some(n) = need {
-        bits.push(format!("any {n} rebuild it"));
+    if !counted {
+        if let Some(l) = live {
+            bits.push(format!("{l} pieces intact"));
+        }
+        if let Some(n) = need {
+            bits.push(format!("any {n} rebuild it"));
+        }
     }
     if let Some(m) = merkle {
         bits.push(format!("merkle {m}"));
@@ -4038,10 +4059,8 @@ mod tests {
             Some("ok  v2 live=16 need=8 merkle=ok keystone=ok"),
         );
         let lines: Vec<&str> = s.lines().collect();
-        assert_eq!(
-            lines[0],
-            "s.sg1 is healthy: 16 of 16 pieces intact (any 8 rebuild it)."
-        );
+        // The piece counts are on the `pieces` row, so the lead only says how it is.
+        assert_eq!(lines[0], "s.sg1 is healthy.");
         assert!(lines[1].is_empty(), "{s}");
         assert!(lines[2].starts_with("SIGIL · Reflection"), "{s}");
         assert!(
@@ -4064,10 +4083,31 @@ mod tests {
             "{s}"
         );
         assert!(s.contains("■ ■ ■ ■ ■ ■ ■ ■ □ □ □ □ □ □ □ □"), "{s}");
+        assert!(s.contains("version 2 · merkle ok · label ok"), "{s}");
+        // Each piece fact once: on the `pieces` row only.
         assert!(
-            s.contains("version 2 · 16 pieces intact · any 8 rebuild it · merkle ok · label ok"),
+            !s.contains("rebuild it") && !s.contains("pieces intact"),
             "{s}"
         );
+        assert_eq!(s.matches("needed").count(), 1, "{s}");
+
+        let mut d = a.clone();
+        d.live = Some(14);
+        d.tone = Tone::Warn;
+        d.status = Some("opens as it is, but needs repair (run: sigil mend a.sg1)".into());
+        let s = details(
+            &d,
+            &plain(80, true),
+            Some("a.sg1"),
+            Some("ok  v2 live=14 need=8 merkle=open keystone=ok"),
+        );
+        assert_eq!(s.lines().next(), Some("a.sg1 needs repair."), "{s}");
+        assert!(row_has_unit(&s, "intact", "✗ ✗"), "{s}");
+        assert!(
+            !s.contains("rebuild it") && !s.contains("pieces intact"),
+            "{s}"
+        );
+        assert!(s.contains("version 2 · merkle open · label ok"), "{s}");
     }
 
     fn row_has_unit(s: &str, key: &str, value: &str) -> bool {
