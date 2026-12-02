@@ -433,7 +433,13 @@ struct Cli {
     /// read from the first line of a file only you can read. Used wherever an identity is
     /// opened (--identity, --unlock, --sign, sign --key, identity unprotect). Without it,
     /// Sigil asks on the terminal (hidden), or refuses when there is no terminal.
-    #[arg(long = "identity-pass-file", value_name = "PATH", global = true, value_parser = parse_pass_file)]
+    #[arg(
+        long = "identity-pass-file",
+        value_name = "PATH",
+        global = true,
+        hide = true,
+        value_parser = parse_pass_file
+    )]
     identity_pass_file: Option<String>,
 }
 
@@ -467,6 +473,7 @@ enum Cmd {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
+        /// Repair style: Reflection (default), Seal, or Glyph
         #[arg(long, value_enum, default_value = "reflection")]
         mode: ModeArg,
         /// Encrypt with a passphrase. Use `-` to type it on the terminal (asked twice, hidden); a typed-out value is refused so it stays out of shell history. For scripts use --pass-file
@@ -524,6 +531,7 @@ enum Cmd {
         /// Companion file the Sigil is tied to (repeatable): opening it needs the same file again, given with `unseal --bind`
         #[arg(long = "bind")]
         bind: Vec<PathBuf>,
+        /// Part size in bytes for a large-file pack
         #[arg(long, default_value_t = DEFAULT_CHUNK)]
         chunk: u32,
         /// Target size of one part in MiB (auto count). Default 4.
@@ -716,6 +724,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
         input: PathBuf,
+        /// Where to write the new Tome (the input is never changed)
         #[arg(short, long)]
         output: PathBuf,
         /// Replace OUTPUT if it is already there (without it: refused, nothing written, exit 1)
@@ -727,6 +736,7 @@ enum Cmd {
         /// Passphrase file: seals the names, and must open at least one encrypted member
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// USB/file key (Talisman). Hex of its hash becomes the Ward. Instead of --pass.
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Recipient the names are sealed to (repeatable)
@@ -735,6 +745,7 @@ enum Cmd {
         /// Identity (.sgk) that opens the old members (the key check when only --to is given)
         #[arg(long = "identity")]
         identity: Vec<PathBuf>,
+        /// Repair style: Reflection (default), Seal, or Glyph
         #[arg(long, value_enum, default_value = "reflection")]
         mode: ModeArg,
         /// Seal the names under a key that opens none of the members (ward-only packs)
@@ -904,10 +915,13 @@ enum Cmd {
         #[arg(long)]
         json: bool,
         input: PathBuf,
+        /// Copy with rsync to this destination, e.g. user@host:/backup/
         #[arg(long)]
         rsync: Option<String>,
+        /// Copy with rclone to this destination, e.g. remote:bucket/path
         #[arg(long)]
         rclone: Option<String>,
+        /// Send it with `wormhole send` (needs magic-wormhole installed)
         #[arg(long)]
         wormhole: bool,
         /// Send only the Overture (boot) bytes first
@@ -919,16 +933,19 @@ enum Cmd {
     Circle {
         /// Local folder of parts
         input: PathBuf,
+        /// Local folder to write new parts into
         #[arg(short, long)]
         output: PathBuf,
         /// Other people's rain folders: user@host:rain/ or a local path
         #[arg(long = "peer")]
         peers: Vec<String>,
+        /// Passphrase that opens it. Use `-` to type it on the terminal (hidden). For scripts use --pass-file
         #[arg(value_parser = PassParser(false), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Also open the rebuilt Sigil to the original when a peer finishes first
         #[arg(long)]
         open: bool,
         /// New parts to mint each time we are already whole (for the others)
@@ -951,6 +968,7 @@ enum Cmd {
         /// Write this exact .strm path
         #[arg(long)]
         strm: Option<PathBuf>,
+        /// Passphrase that opens it. Use `-` to type it on the terminal (hidden). For scripts use --pass-file
         #[arg(value_parser = PassParser(false), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
@@ -1109,6 +1127,7 @@ enum Cmd {
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Identity (.sgk) that opens an encrypt-to card (repeatable; optional)
@@ -1135,6 +1154,7 @@ enum Cmd {
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Identity (.sgk) that opens an encrypt-to card (repeatable)
@@ -1173,6 +1193,7 @@ enum Cmd {
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Identity (.sgk) that opens an encrypt-to card (repeatable)
@@ -1220,10 +1241,13 @@ enum Cmd {
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
+        /// Identity file (.sgk) that opens a Sigil sealed to it with --to (repeatable)
         #[arg(long = "identity")]
         identity: Vec<PathBuf>,
+        /// Per-file Ward passphrase for one member of a Tome: --ward photos/cat.jpg=secret (repeatable; --ward-file keeps it off the command line)
         #[arg(long = "ward")]
         ward: Vec<String>,
         /// Per-file Ward passphrase from a file, like --pass-file: --ward-file photos/cat.jpg=PWFILE
@@ -1261,15 +1285,19 @@ enum Cmd {
         input: PathBuf,
         /// Empty directory mountpoint (ignored with --export-dir)
         mountpoint: PathBuf,
+        /// Passphrase that opens it. Use `-` to type it on the terminal (hidden). For scripts use --pass-file
         #[arg(value_parser = PassParser(false), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
+        /// Identity file (.sgk) that opens a Sigil sealed to it with --to (repeatable)
         #[arg(long = "identity")]
         identity: Vec<PathBuf>,
+        /// Per-file Ward passphrase for one member of a Tome: --ward photos/cat.jpg=secret (repeatable; --ward-file keeps it off the command line)
         #[arg(long = "ward")]
         ward: Vec<String>,
         /// Per-file Ward passphrase from a file, like --pass-file: --ward-file photos/cat.jpg=PWFILE
@@ -1340,8 +1368,10 @@ enum IdentityCmd {
         #[arg(long)]
         json: bool,
         input: PathBuf,
+        /// Relying-party id for the passkey (advanced)
         #[arg(long = "rp-id", default_value = sigil::passkey::DEFAULT_RP_ID)]
         rp_id: String,
+        /// Touch-only (no PIN / user verification)
         #[arg(long = "no-uv")]
         no_uv: bool,
     },
@@ -1352,6 +1382,7 @@ enum IdentityCmd {
         #[arg(long)]
         json: bool,
         input: PathBuf,
+        /// Passkey slot to remove (see `identity info`)
         #[arg(long)]
         slot: usize,
     },
@@ -1362,6 +1393,7 @@ enum IdentityCmd {
         #[arg(long)]
         json: bool,
         input: PathBuf,
+        /// Where to write the plain identity file (.sgk)
         #[arg(short, long)]
         output: PathBuf,
     },
@@ -1385,13 +1417,16 @@ enum VaultCmd {
         json: bool,
         /// Live file or folder to protect
         path: PathBuf,
+        /// Repair style: Reflection (default), Seal, or Glyph
         #[arg(long, value_enum, default_value = "reflection")]
         mode: ModeArg,
+        /// Encrypt with a passphrase. Use `-` to type it on the terminal (asked twice, hidden); a typed-out value is refused so it stays out of shell history. For scripts use --pass-file
         #[arg(value_parser = PassParser(true), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// USB/file key (Talisman). Hex of its hash becomes the Ward. Instead of --pass.
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Encrypt-to recipient (.pub / .sgk / hex pk); repeatable
@@ -1428,13 +1463,16 @@ enum VaultCmd {
         /// Dirty export dir from `mount … --export-dir DIR --writable`
         #[arg(long = "from-export")]
         from_export: Option<PathBuf>,
+        /// Repair style: Reflection (default), Seal, or Glyph
         #[arg(long, value_enum, default_value = "reflection")]
         mode: ModeArg,
+        /// Encrypt with a passphrase. Use `-` to type it on the terminal (asked twice, hidden); a typed-out value is refused so it stays out of shell history. For scripts use --pass-file
         #[arg(value_parser = PassParser(true), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// USB/file key (Talisman). Hex of its hash becomes the Ward. Instead of --pass.
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Encrypt-to recipient (.pub / .sgk / hex pk); repeatable
@@ -1491,11 +1529,13 @@ enum VaultCmd {
         /// Version number (default: tip)
         #[arg(long)]
         version: Option<u32>,
+        /// Passphrase that opens it. Use `-` to type it on the terminal (hidden). For scripts use --pass-file
         #[arg(value_parser = PassParser(false), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Identity (.sgk) to unwrap encrypt-to CEK (repeatable)
@@ -1595,6 +1635,7 @@ enum KitCmd {
     /// Round-robin pieces into usb-0..usb-(N-1) plus an on-disk KIT manifest (Frost Rune) (Option A).
     Place {
         input: PathBuf,
+        /// Folder to write the usb-0..usb-N pieces and the kit manifest into
         #[arg(short, long)]
         output: PathBuf,
         /// How many USB directories (default 4 → 4 shards each for Seal 16).
@@ -1608,6 +1649,7 @@ enum KitCmd {
     Mend {
         /// Frost Rune folder that still has the surviving usb-* dirs (and the on-disk KIT manifest).
         input: PathBuf,
+        /// Where to write the rebuilt .sg1
         #[arg(short, long)]
         output: PathBuf,
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
@@ -1625,13 +1667,16 @@ enum BootCmd {
         json: bool,
         /// Mounted USB root (contains live/ or casper/)
         root: PathBuf,
+        /// Repair style: Reflection (default), Seal, or Glyph
         #[arg(long, value_enum, default_value = "seal")]
         mode: ModeArg,
+        /// Encrypt with a passphrase. Use `-` to type it on the terminal (asked twice, hidden); a typed-out value is refused so it stays out of shell history. For scripts use --pass-file
         #[arg(value_parser = PassParser(true), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// USB/file key (Talisman). Hex of its hash becomes the Ward. Instead of --pass.
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Delete the original squashfs after wrapping (needs a writable stick).
@@ -1648,13 +1693,16 @@ enum BootCmd {
         json: bool,
         /// Mounted USB root. Omit with --scan to search disks.
         root: Option<PathBuf>,
+        /// Passphrase that opens it. Use `-` to type it on the terminal (hidden). For scripts use --pass-file
         #[arg(value_parser = PassParser(false), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
+        /// Temporary folder used while mending the live USB
         #[arg(long, default_value = "/run/sigil")]
         stage: PathBuf,
         /// Scan known live-boot mounts and block devices.
@@ -1666,6 +1714,7 @@ enum BootCmd {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
+        /// Prefix to install the live-boot hooks under (default /usr)
         #[arg(default_value = "/usr")]
         prefix: PathBuf,
     },
@@ -1703,6 +1752,7 @@ enum LogCmd {
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// USB/file key (Talisman). Hex of its hash becomes the Ward. Instead of --pass.
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Private INDEX: recipient the index key is wrapped to: .pub / .sgk / OpenPGP cv25519 .asc / hex (repeatable)
@@ -1718,13 +1768,16 @@ enum LogCmd {
         path: PathBuf,
         /// File to append, or `-` for stdin
         input: String,
+        /// Repair style: Reflection (default), Seal, or Glyph
         #[arg(long, value_enum, default_value = "reflection")]
         mode: ModeArg,
+        /// Encrypt with a passphrase. Use `-` to type it on the terminal (asked twice, hidden); a typed-out value is refused so it stays out of shell history. For scripts use --pass-file
         #[arg(value_parser = PassParser(true), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// USB/file key (Talisman). Hex of its hash becomes the Ward. Instead of --pass.
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Encrypt-to recipient for this segment: .pub / .sgk / OpenPGP cv25519 .asc / hex (repeatable).
@@ -1757,13 +1810,16 @@ enum LogCmd {
         path: PathBuf,
         /// Folder to back up (its relative paths are what the log remembers)
         dir: PathBuf,
+        /// Repair style: Reflection (default), Seal, or Glyph
         #[arg(long, value_enum, default_value = "reflection")]
         mode: ModeArg,
+        /// Encrypt with a passphrase. Use `-` to type it on the terminal (asked twice, hidden); a typed-out value is refused so it stays out of shell history. For scripts use --pass-file
         #[arg(value_parser = PassParser(true), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// USB/file key (Talisman). Hex of its hash becomes the Ward. Instead of --pass.
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Encrypt-to recipient for each new segment: .pub / .sgk / OpenPGP cv25519 .asc / hex (repeatable).
@@ -1800,11 +1856,13 @@ enum LogCmd {
     /// hashes and file names only with --pass / --identity.
     Ls {
         path: PathBuf,
+        /// Passphrase that opens it. Use `-` to type it on the terminal (hidden). For scripts use --pass-file
         #[arg(value_parser = PassParser(false), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Identity (.sgk) that opens a private INDEX (repeatable)
@@ -1852,16 +1910,19 @@ enum LogCmd {
         /// Last segment (inclusive)
         #[arg(long)]
         to: Option<u64>,
+        /// Where to write the file (the bytes are never put in --json)
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// In a range, fail on a deleted segment instead of skipping it
         #[arg(long)]
         strict: bool,
+        /// Passphrase that opens it. Use `-` to type it on the terminal (hidden). For scripts use --pass-file
         #[arg(value_parser = PassParser(false), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Identity (.sgk) that opens encrypt-to segments (repeatable)
@@ -1886,11 +1947,13 @@ enum LogCmd {
         /// Older version: exactly this entry (a seq `log ls` shows for that file); file only
         #[arg(long)]
         seq: Option<u64>,
+        /// Passphrase that opens it. Use `-` to type it on the terminal (hidden). For scripts use --pass-file
         #[arg(value_parser = PassParser(false), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Identity (.sgk) that opens encrypt-to segments or a private INDEX (repeatable)
@@ -1912,6 +1975,7 @@ enum LogCmd {
         /// Read the current passphrase from the first line of a file only you can read
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Current identity (.sgk) that opens the keys (repeatable)
@@ -1990,6 +2054,7 @@ enum LogCmd {
         json: bool,
         src: PathBuf,
         dest: PathBuf,
+        /// Repair style: Reflection (default), Seal, or Glyph
         #[arg(long, value_enum, default_value = "reflection")]
         mode: ModeArg,
         /// Passphrase: only `-` (hidden prompt); scripts use --pass-file
@@ -1998,6 +2063,7 @@ enum LogCmd {
         /// Passphrase file: opens SRC's encrypted segments and wraps DEST's index key and segments
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// USB/file key (Talisman). Hex of its hash becomes the Ward. Instead of --pass.
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Recipient DEST's index key and segments are wrapped to (repeatable)
@@ -2034,11 +2100,13 @@ enum LogCmd {
         /// Passphrase file: opens OLD's encrypted segments and wraps the new log's keys and segments
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// USB/file key (Talisman). Hex of its hash becomes the Ward. Instead of --pass.
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Recipient the new log's keys and segments are wrapped to (repeatable)
         #[arg(long = "to")]
         to: Vec<String>,
+        /// Repair style: Reflection (default), Seal, or Glyph
         #[arg(long, value_enum, default_value = "reflection")]
         mode: ModeArg,
         /// Epoch card name (default epoch-<old id prefix>-<N>)
@@ -2079,6 +2147,7 @@ enum LogCmd {
         /// Passphrase file (a private log's index key must open with it)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Identity (.sgk) that opens a private log's index key (repeatable)
@@ -2156,13 +2225,16 @@ enum LogCmd {
         /// Skip bit-level ECC verification (existence + header digest only)
         #[arg(long)]
         quick: bool,
+        /// Passphrase that opens it. Use `-` to type it on the terminal (hidden). For scripts use --pass-file
         #[arg(value_parser = PassParser(false), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
+        /// Identity file (.sgk) that opens a Sigil sealed to it with --to (repeatable)
         #[arg(long = "identity")]
         identity: Vec<PathBuf>,
         /// Require HEAD signed by this key, or by a key it handed the log over to (`log rotate-signer`):
@@ -2172,8 +2244,10 @@ enum LogCmd {
         /// Pinned `SEQ:ROOT` (printed by `log ls`); fails if the log was rolled back or rewritten (repeatable)
         #[arg(long)]
         anchor: Vec<String>,
+        /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
+        /// How old a temp file must be (seconds) before doctor/gc mentions it
         #[arg(long = "temp-age", default_value_t = sigil::gc::DEFAULT_TEMP_AGE_SECS)]
         temp_age: u64,
     },
@@ -2217,8 +2291,10 @@ enum LogCmd {
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
+        /// Identity file (.sgk) that opens a Sigil sealed to it with --to (repeatable)
         #[arg(long = "identity")]
         identity: Vec<PathBuf>,
     },
@@ -2444,6 +2520,7 @@ enum LogCmd {
         /// Stop growing a merged segment at about this many plain bytes
         #[arg(long = "target-size", default_value_t = 64 << 20)]
         target_size: u64,
+        /// Repair style: Reflection (default), Seal, or Glyph
         #[arg(long, value_enum, default_value = "reflection")]
         mode: ModeArg,
         /// Passphrase that opens the source segments
@@ -2452,6 +2529,7 @@ enum LogCmd {
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// USB/file key (Talisman). Hex of its hash becomes the Ward. Instead of --pass.
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Identity (.sgk) that opens encrypt-to segments; for a signed log also the signing key (repeatable)
@@ -2487,30 +2565,40 @@ enum SkyCmd {
         sky: PathBuf,
         /// File or folder to add
         input: PathBuf,
+        /// Name of the constellation (default: the folder's name)
         #[arg(long)]
         name: Option<String>,
         /// Name of this file on the list (single file only)
         #[arg(long = "as")]
         as_name: Option<String>,
+        /// Repair style: Reflection (default), Seal, or Glyph
         #[arg(long, value_enum, default_value = "reflection")]
         mode: ModeArg,
+        /// Encrypt with a passphrase. Use `-` to type it on the terminal (asked twice, hidden); a typed-out value is refused so it stays out of shell history. For scripts use --pass-file
         #[arg(value_parser = PassParser(true), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// USB/file key (Talisman). Hex of its hash becomes the Ward. Instead of --pass.
         #[arg(long)]
         talisman: Option<PathBuf>,
+        /// A purpose label stored in the Sigil. It is a note, never an access control
         #[arg(long)]
         covenant: Option<String>,
+        /// Companion file the Sigil is tied to (repeatable): opening it needs the same file again, given with `unseal --bind`
         #[arg(long = "bind")]
         bind: Vec<PathBuf>,
+        /// Part size in bytes for a large-file pack
         #[arg(long, default_value_t = DEFAULT_CHUNK)]
         chunk: u32,
+        /// rsync destination, e.g. user@host:/backup/
         #[arg(long)]
         rsync: Option<String>,
+        /// rclone destination, e.g. remote:bucket/path
         #[arg(long)]
         rclone: Option<String>,
+        /// run `wormhole send` on the Sigil (needs magic-wormhole installed)
         #[arg(long)]
         wormhole: bool,
         /// Encrypt-to recipient for new stars and the card: .pub / .sgk / OpenPGP cv25519 .asc / hex (repeatable).
@@ -2527,6 +2615,7 @@ enum SkyCmd {
         #[arg(long)]
         json: bool,
         sky: PathBuf,
+        /// Where to write the atlas bag (default: next to the constellation)
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Passphrase of a warded card (the card is read to find every star)
@@ -2535,6 +2624,7 @@ enum SkyCmd {
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Identity (.sgk) that opens an encrypt-to card (repeatable)
@@ -2557,6 +2647,7 @@ enum SkyCmd {
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Encrypt-to recipient(s) the rewritten card keeps (same as on add)
@@ -2577,11 +2668,13 @@ enum SkyCmd {
         #[arg(long)]
         json: bool,
         sky: PathBuf,
+        /// Passphrase that opens it. Use `-` to type it on the terminal (hidden). For scripts use --pass-file
         #[arg(value_parser = PassParser(false), long)]
         pass: Option<String>,
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
         /// Identity (.sgk) that opens an encrypt-to card (repeatable)
@@ -4065,8 +4158,47 @@ fn cli_command() -> clap::Command {
     for (i, name) in rest.into_iter().enumerate() {
         cmd = cmd.mut_subcommand(name, |c| c.display_order(ORDER.len() + i));
     }
-    cmd.mut_subcommand("scry", |c| c.visible_alias("check"))
-        .mut_subcommand("bench-mds", |c| c.hide(true))
+    let mut cmd = cmd
+        .mut_subcommand("scry", |c| c.visible_alias("check"))
+        .mut_subcommand("bench-mds", |c| c.hide(true));
+    // `--identity-pass-file` is global so scripts can pass it on any command, but
+    // its help paragraph only belongs on commands that open an identity.
+    show_identity_pass_help(&mut cmd);
+    cmd
+}
+
+/// Show `--identity-pass-file` on commands that open an identity, hide it elsewhere.
+fn show_identity_pass_help(cmd: &mut clap::Command) {
+    let opens = matches!(
+        cmd.get_name(),
+        "sign" | "identity" | "unprotect" | "import-pgp"
+    ) || cmd
+        .get_arguments()
+        .any(|a| matches!(a.get_id().as_str(), "identity" | "unlock" | "identities"));
+    if opens {
+        const EXTRA: &str = "For a passphrase-protected identity, give --identity-pass-file PATH or type the passphrase when asked.";
+        let existing = cmd
+            .get_after_help()
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let text = if existing.is_empty() {
+            EXTRA.to_string()
+        } else if existing.contains("--identity-pass-file") {
+            existing
+        } else {
+            format!("{existing}\n{EXTRA}")
+        };
+        *cmd = std::mem::take(cmd).after_help(text);
+    }
+    let names: Vec<String> = cmd
+        .get_subcommands()
+        .map(|c| c.get_name().to_string())
+        .collect();
+    for name in names {
+        if let Some(sub) = cmd.find_subcommand_mut(&name) {
+            show_identity_pass_help(sub);
+        }
+    }
 }
 
 fn parse_cli() -> Cli {
