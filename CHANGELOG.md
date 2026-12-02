@@ -83,6 +83,11 @@
   `--talisman`, `--identity`, `--ward`, `--bind`, `--covenant`, `--pieces`, `--only`, `--key`,
   `-o` on keygen/scatter/deluge/gather, `gather --open`, and the `deluge` send options). A
   test fails if one of them has no description. Behaviour is unchanged.
+- Less common commands (`vault` subcommands, `frost`, `log`, `constellation`, `mount`,
+  `path`, `boot`, `identity`, and the others) also have a one-line description for every
+  option. The global `--identity-pass-file` paragraph is no longer repeated on every help
+  screen; commands that open an identity mention it at the end of their help. Behaviour
+  is unchanged. A test walks every help screen.
 - `sigil -h` / `--help`: the command list now starts with the everyday commands (`seal`,
   `unseal`, `scry`, `mend`, `open`, `verify`, `keygen`, `sign`, `scatter`, `gather`,
   `deluge`, `vault`, `frost`), each with a one-line description; the rest follow in their
