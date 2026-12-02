@@ -248,6 +248,58 @@ pub fn loss_plan(len: u64, loss: f64, target: f64) -> Result<LossPlan> {
     })
 }
 
+/// Packet loss `deluge --channel` plans for when neither `--loss` nor `--extra` is given.
+pub const DEFAULT_CHANNEL_LOSS: f64 = 0.10;
+
+/// Source symbols per source block for a file of `len` bytes (the blocks
+/// `deluge --channel` uses), as in [`loss_plan`].
+pub fn source_blocks(len: u64) -> Result<Vec<u32>> {
+    if len == 0 {
+        return Err(err("nothing to rain: the file is empty"));
+    }
+    let oti = ObjectTransmissionInformation::with_defaults(len, MTU);
+    block_sizes(&oti).ok_or_else(|| err("file too large for one fountain object"))
+}
+
+/// The largest independent packet loss (a fraction, to 0.1 percentage points) that
+/// `extra` spare packets per block still survive with a failure chance of at most
+/// `target` over all `blocks` (union bound, as in [`loss_plan`]). 0.0 when even no
+/// loss misses the target.
+pub fn survivable_loss(blocks: &[u32], extra: u32, target: f64) -> f64 {
+    // Blocks of one size share a bound; count them instead of recomputing (a large file
+    // has thousands of equal blocks).
+    let mut sizes: Vec<u32> = blocks.to_vec();
+    sizes.sort_unstable();
+    let mut groups: Vec<(u32, u32)> = Vec::new();
+    for k in sizes {
+        match groups.last_mut() {
+            Some((last, n)) if *last == k => *n += 1,
+            _ => groups.push((k, 1)),
+        }
+    }
+    let fails = |loss: f64| -> bool {
+        groups
+            .iter()
+            .map(|(k, n)| f64::from(*n) * block_failure_bound(*k, extra, loss))
+            .sum::<f64>()
+            > target
+    };
+    if blocks.is_empty() || fails(0.0) {
+        return 0.0;
+    }
+    // Bisection on whole tenths of a percent: lo survives, hi does not.
+    let (mut lo, mut hi) = (0u32, 1000u32);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if fails(f64::from(mid) / 1000.0) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    f64::from(lo) / 1000.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -524,5 +576,25 @@ mod tests {
         let d = data(40);
         let (ok, refused) = trials(&d, 0.05, 0.5, false, 5);
         assert_eq!((ok, refused), (0, 5));
+    }
+
+    #[test]
+    fn survivable_loss_matches_the_plan_it_came_from() {
+        for len in [10_000u64, 3_000_000, 40_000_000] {
+            let blocks = source_blocks(len).unwrap();
+            for loss in [0.05, DEFAULT_CHANNEL_LOSS, 0.2] {
+                let plan = loss_plan(len, loss, LOSS_TARGET_FAILURE).unwrap();
+                let got = survivable_loss(&blocks, plan.extra, LOSS_TARGET_FAILURE);
+                assert!(got + 1e-9 >= loss, "len={len} loss={loss} got={got}");
+                // One packet fewer per block no longer survives the planned loss.
+                if plan.extra > 0 {
+                    let less = survivable_loss(&blocks, plan.extra - 1, LOSS_TARGET_FAILURE);
+                    assert!(less < loss, "len={len} loss={loss} less={less}");
+                }
+            }
+        }
+        assert_eq!(survivable_loss(&[], 5, LOSS_TARGET_FAILURE), 0.0);
+        assert_eq!(survivable_loss(&[100], 0, LOSS_TARGET_FAILURE), 0.0);
+        assert!(source_blocks(0).is_err());
     }
 }

@@ -757,9 +757,10 @@ enum Cmd {
         input: PathBuf,
         #[arg(short, long)]
         output: PathBuf,
-        /// How many extra pieces (max index 254).
-        #[arg(long, default_value_t = 16)]
-        extra: u8,
+        /// How many extra pieces (max index 254; default 16). With --channel: extra packets
+        /// per block (default: enough for 10% packet loss, as with --loss 10%)
+        #[arg(long)]
+        extra: Option<u8>,
         /// First extra part number (16–254). Different people pick different numbers so their rain does not overlap.
         /// Not with --channel (mana packets already get random symbol IDs, so senders rarely overlap).
         #[arg(long, conflicts_with = "fountain")]
@@ -3414,6 +3415,42 @@ fn deep_read_status(r: &sigil::readdata::ReadDataReceipt) -> String {
     }
 }
 
+/// Plain words for how much loss a Channel folder survives: `spare` extra packets per
+/// block of a file of `len` bytes, judged like `--loss` (a resend needed at most 1 time
+/// in 10 000, losses independent).
+fn channel_spare_line(len: u64, spare: u32) -> String {
+    let Ok(blocks) = sigil::fountain_loss::source_blocks(len) else {
+        return format!("{spare} spare packets per block");
+    };
+    let needed: u64 = blocks.iter().map(|k| u64::from(*k)).sum();
+    let total = u64::from(spare) * blocks.len() as u64;
+    let pct = if needed == 0 {
+        0.0
+    } else {
+        total as f64 * 100.0 / needed as f64
+    };
+    let survives = sigil::fountain_loss::survivable_loss(
+        &blocks,
+        spare,
+        sigil::fountain_loss::LOSS_TARGET_FAILURE,
+    );
+    let spare_words = if blocks.len() == 1 {
+        format!("{total} spare packets beyond the {needed} needed ({pct:.1}% extra)")
+    } else {
+        format!(
+            "{total} spare packets beyond the {needed} needed ({spare} per block, {pct:.1}% extra)"
+        )
+    };
+    if survives > 0.0 {
+        format!(
+            "{spare_words}: survives losing about {:.1}% of the packets on the way",
+            survives * 100.0
+        )
+    } else {
+        format!("{spare_words}: too few to count on surviving any loss; add --loss 10%")
+    }
+}
+
 /// `sigil unseal` was run without `-o`: the output name was picked by
 /// [`default_unseal_output`] (a taken name is refused as a whole, not merged into).
 static UNSEAL_DEFAULT_OUT: std::sync::atomic::AtomicBool =
@@ -5240,7 +5277,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             if fountain {
-                let (count, what) = match loss {
+                let planned = match (loss, extra) {
+                    (Some(p), _) => Some(p),
+                    (None, None) => Some(sigil::fountain_loss::DEFAULT_CHANNEL_LOSS),
+                    (None, Some(_)) => None,
+                };
+                if loss.is_none() && planned.is_some() {
+                    say!("planning for 10% packet loss (the default; change it with --loss or --extra)");
+                }
+                let (count, what) = match planned {
                     Some(p) => {
                         let plan = sigil::fountain_loss::loss_plan(
                             data.len() as u64,
@@ -5263,7 +5308,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             format!("--loss {:.4}% = {} extra", p * 100.0, plan.extra),
                         )
                     }
-                    None => (u32::from(extra), format!("--extra {extra}")),
+                    None => {
+                        let e = extra.unwrap_or(16);
+                        (u32::from(e), format!("--extra {e}"))
+                    }
                 };
                 let rep = sigil::deluge_fountain_report(&data, &output, count, sequential)?;
                 for (p, why) in &rep.bad {
@@ -5291,6 +5339,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                 }
+                say!("{}", channel_spare_line(data.len() as u64, count));
                 say!("far side: sigil gather -o rebuilt.sg1 <folder>");
                 dispatch(&output, &rsync, &rclone, wormhole, false)?;
             } else {
@@ -5302,6 +5351,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(f) = from {
                     say!("this lane starts at part {f} (other people should pick a different --from so rain does not overlap)");
                 }
+                let extra = extra.unwrap_or(16);
                 if watch {
                     fs::create_dir_all(&output)?;
                     say!("sending parts one at a time. Stops when the far side writes VESSEL.");

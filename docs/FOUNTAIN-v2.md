@@ -59,6 +59,11 @@ ESIs 0..K-1 of a block are its source symbols, K and up are repair symbols (sect
   Assumes independent losses; bursts, outages, or more loss than stated are not covered, and then
   gather refuses rather than writing wrong bytes. With `--sequential` the ESIs are not random, so
   the bound is only measured, not claimed. Model and tests: `crate/sigil/src/fountain_loss.rs`.
+- **Default spare:** with neither `--loss` nor `--extra`, `deluge --channel` plans as for
+  `--loss 10%` (before, it sent 16 spare packets per block, which for a 3 MB file is about 6.5% and
+  needed a resend even at 10% loss). Every run ends with a plain line saying how many spare packets
+  it holds and the loss they survive under the same 1e-4 rule. Plain `deluge` (pieces, not mana)
+  still adds 16.
 - **`--sequential`:** the old order, ESIs 0..K+extra-1 (`mana-00000.mana` ...). Two senders using it
   send identical packets.
 - **Packet file v2:** `"SGFT" | 2 | OTI (12) | object SHA-256 (32) | payload id (4) | symbol |

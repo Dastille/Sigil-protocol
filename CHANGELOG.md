@@ -67,6 +67,12 @@
 
 ### Messages
 
+- `deluge --channel` with neither `--loss` nor `--extra` now plans for 10% packet loss (as
+  `--loss 10%`) instead of 16 spare packets per block, which for a 3 MB file was about 6.5%
+  and failed after ordinary loss. It says so (`planning for 10% packet loss (the default…)`),
+  and every Channel run ends with a plain line such as `50 spare packets beyond the 245
+  needed (20.4% extra): survives losing about 10.0% of the packets on the way`. `--extra N`
+  and `--loss P` behave as before; plain `deluge` still adds 16 pieces. No format change.
 - `verify --read-data` (and `--read-data-subset`) no longer prints `Status: healthy` before
   the deep read has run. The deep read now runs first, and the summary's status (and
   `--json` `about.status`) says what it found: `healthy; deep read opened N of M part(s)
