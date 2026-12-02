@@ -87,7 +87,29 @@ for byte except for the two advisory fields below.
 - **Swapped or reordered stars:** never match the facet list, so they are refused
   with or without a damaged head.
 - **A truncated pack:** the head and the facet list both say how many stars there
-  should be, so a short pack is refused, never returned short.
+  should be, so a short pack is never returned short. When the head is intact at
+  byte 0 and only one part is cut short (the end of the file, or bytes missing
+  inside a part), readers step to the next part's frame, confirm it against the
+  facet list, and pad the short part with zeros to its declared length. That part
+  then opens only if its own repair and checks pass (length, SHA-256, facet, total
+  length); otherwise the pack is refused and nothing is written. Fewer parts than
+  declared, a whole part gone, a part that kept less than half its bytes, or a cut
+  with the facet list also gone: refused. See [Cut parts](#cut-parts-reader-only).
+
+## Cut parts (reader-only)
+
+`unseal`, `mend` and the full `scry` check share one layout. After the ordinary
+layout fails, and only when the pack head parses intact at byte 0, a bounded
+resync walks the length frames: a frame is accepted only when its length is
+plausible for the chunk size, it starts with a star magic, and the star header's
+digest is the one the facet list expects at that position. The search for the
+next frame inside a short part is capped (bytes scanned and magic hits), needs
+the facet list, and never rebuilds a lost head. A planted false magic is stepped
+over or makes the pack refuse; it never yields wrong bytes, because the padded
+part must still pass its SHA-256 and facet checks. `mend` on such a pack writes a
+clean full-length pack or refuses. The default `scry` stays a label peek: it
+never calls a cut it cannot classify "NOT recoverable", and when it sees a part
+cut short it says so and points to `sigil scry --details`. No format change.
 
 ## Guards in new packs
 

@@ -51,6 +51,8 @@ const PEEK: u64 = (crate::header::KEYSTONE_SPAN + 64) as u64;
 const STAR_NAME_BYTES: usize = 16;
 /// Smallest possible framed star: a keystone span plus its 8-byte length.
 const MIN_STAR: u64 = crate::header::KEYSTONE_SPAN as u64 + 8;
+/// Every star (seal) starts with this magic.
+const STAR_MAGIC: [u8; 4] = *b"SGIL";
 /// Block size for the backward search for the facet list.
 const SCAN_BLOCK: u64 = 1 << 20;
 
@@ -232,6 +234,11 @@ pub(crate) struct PackLayout {
     /// The per-star length prefixes were rebuilt. Set only after every star
     /// was confirmed against the SGFC list (and any intact guard).
     pub framing_rebuilt: bool,
+    /// Stars found cut short by [`resync`]: `(index, declared length)`. Their span
+    /// in `stars` is the bytes still on disk; readers pad them with zeros to the
+    /// declared length ([`PackLayout::read_star`]) and let the star's own repair and
+    /// checks decide. Empty for every layout [`layout`] returns.
+    pub cut: Vec<(usize, u64)>,
 }
 
 impl PackLayout {
@@ -241,6 +248,34 @@ impl PackLayout {
             Trailer::Valid(f) => Some(f),
             _ => None,
         }
+    }
+
+    /// Length star `i` had when it was written: its span, or its declared length
+    /// when [`resync`] found it cut short.
+    pub(crate) fn declared_len(&self, i: usize) -> u64 {
+        match self.cut.iter().find(|&&(j, _)| j == i) {
+            Some(&(_, d)) => d,
+            None => self.stars.get(i).map_or(0, |&(_, n)| n),
+        }
+    }
+
+    /// Star `i`'s bytes, zero-padded at the end to its declared length when it was
+    /// cut short. The star's own repair and checks (length, SHA-256, facet) decide
+    /// whether the padded star opens; padding never makes a wrong star pass them.
+    pub(crate) fn read_star<S: Src>(&self, src: &mut S, i: usize) -> Result<Vec<u8>> {
+        let n = self.head.stars;
+        let &(off, len) = self
+            .stars
+            .get(i)
+            .ok_or_else(|| msg(format!("star {i} of {n} is not in the pack")))?;
+        let full = usize::try_from(self.declared_len(i).max(len))
+            .map_err(|_| msg(format!("star {i} of {n} is too large to open")))?;
+        let have = usize::try_from(len)
+            .map_err(|_| msg(format!("star {i} of {n} is too large to open")))?;
+        let mut star = vec![0u8; full];
+        src.read_at(off, &mut star[..have])
+            .map_err(|_| msg(format!("work pack truncated inside star {i} of {n}")))?;
+        Ok(star)
     }
 }
 
@@ -367,6 +402,7 @@ fn strict<S: Src>(src: &mut S) -> Result<PackLayout> {
         pack_id: [0u8; 16],
         facets_rebuilt: false,
         framing_rebuilt: false,
+        cut: Vec::new(),
     })
 }
 
@@ -475,6 +511,7 @@ fn from_facets<S: Src>(src: &mut S) -> Result<PackLayout> {
         pack_id: [0u8; 16],
         facets_rebuilt: false,
         framing_rebuilt: false,
+        cut: Vec::new(),
     })
 }
 
@@ -685,6 +722,7 @@ fn layout_with_head<S: Src>(src: &mut S, head_bytes: &[u8]) -> Result<PackLayout
         pack_id: [0u8; 16],
         facets_rebuilt: false,
         framing_rebuilt: false,
+        cut: Vec::new(),
     })
 }
 
@@ -1734,6 +1772,7 @@ fn rebuild_framing_with_head<S: Src>(
         pack_id: pack_id_opt.unwrap_or([0u8; 16]),
         facets_rebuilt: false,
         framing_rebuilt: rebuilt_framing,
+        cut: Vec::new(),
     };
     apply_guards(src, &mut l)?;
     cross_check(src, &mut l);
@@ -1801,6 +1840,215 @@ pub(crate) fn layout<S: Src>(src: &mut S) -> Result<PackLayout> {
     }
     cross_check(src, &mut l);
     Ok(l)
+}
+
+/// [`layout`], then [`resync`] when that fails. The error is the one [`layout`]
+/// gave when the resync finds nothing it can use. Used by `unseal` of a large-file
+/// pack, `mend`, the full `scry` check and the part-list checks, so they all see
+/// the same parts.
+pub(crate) fn layout_or_resync<S: Src>(src: &mut S) -> Result<PackLayout> {
+    match layout(src) {
+        Ok(l) => Ok(l),
+        Err(e) => resync(src).map_err(|_| e),
+    }
+}
+
+/// Largest star [`resync`] accepts: twice the chunk (Seal mode) plus headers.
+fn resync_max_star(chunk: u32) -> u64 {
+    u64::from(chunk).saturating_mul(2).saturating_add(16 << 20)
+}
+
+/// A framed star plausibly starts at `p`: a length in range followed by `SGIL`.
+fn frame_at<S: Src>(src: &mut S, p: u64, limit: u64, max_star: u64) -> Option<u64> {
+    let mut b = [0u8; 12];
+    if p.checked_add(12)? > limit {
+        return None;
+    }
+    src.read_at(p, &mut b).ok()?;
+    let len = u64::from_le_bytes(b[..8].try_into().ok()?);
+    (len >= MIN_STAR_BYTES && len <= max_star && b[8..] == STAR_MAGIC).then_some(len)
+}
+
+/// Read a large-file pack whose end was cut off or that lost bytes inside one
+/// part, without changing anything on disk (decoder-only; no format change).
+///
+/// Only when the head at byte 0 parses as it was written (a lost head is
+/// [`layout`]'s job). The length frames are walked from the head. A part whose
+/// frame overruns the next frame (bytes were cut out of it) is found by looking,
+/// inside its own declared span, for the next frame whose star header carries the
+/// SHA-256 the SGFC list names for the next part; that search needs the list. A
+/// last part that runs past the end of the file is cut short. A cut part keeps its
+/// declared length in [`PackLayout::cut`] and must still have at least half its
+/// bytes. When the list was cut off with the end, it is rebuilt from the parts' own
+/// headers. Refused: any part missing, a part cut by more than half, a frame that
+/// cannot be found or confirmed, trailing bytes. Bounded: one pass over at most
+/// `stars` frames, 64 MiB of searching, 64 magic hits per search.
+pub(crate) fn resync<S: Src>(src: &mut S) -> Result<PackLayout> {
+    resync_with(src, true)
+}
+
+/// [`resync`] without rebuilding a cut-off part list from the parts' headers (one
+/// small read per part instead of one header peek per part). For the part-list
+/// checks, which only need to know which part is short; nothing is opened from it.
+pub(crate) fn resync_frames<S: Src>(src: &mut S) -> Result<PackLayout> {
+    resync_with(src, false)
+}
+
+fn resync_with<S: Src>(src: &mut S, rebuild_list: bool) -> Result<PackLayout> {
+    let size = src.size();
+    let mut hb = vec![0u8; MAX_HEAD.min(size) as usize];
+    src.read_at(0, &mut hb)?;
+    let mut cur = std::io::Cursor::new(&hb[..]);
+    let head = read_head(&mut cur)?;
+    let head_len = cur.position();
+    hb.truncate(head_len as usize);
+    let n = head.stars;
+    if n == 0 || u64::from(n).saturating_mul(8 + MIN_STAR_BYTES) > size {
+        return Err(msg("pack head declares more parts than the file can hold"));
+    }
+    let max_star = resync_max_star(head.chunk_size);
+    let (limit, list) = match find_facet_list(src) {
+        Ok((off, f)) if f.len() == n as usize => (off, Some(f)),
+        _ => (size, None),
+    };
+    let gone = |i: u32| msg(format!("part {} of {n} is missing; refusing", i + 1));
+    let mut stars: Vec<(u64, u64)> = Vec::with_capacity(n as usize);
+    let mut cut: Vec<(usize, u64)> = Vec::new();
+    let mut searched = 0u64;
+    let mut pos = head_len;
+    for i in 0..n {
+        if i & 255 == 0 {
+            crate::repair_ctl::check()?;
+        }
+        let last = i + 1 == n;
+        let len = frame_at(src, pos, limit, max_star).ok_or_else(|| gone(i))?;
+        let s = pos + 8;
+        let end = s.saturating_add(len);
+        if last {
+            if end == limit {
+                stars.push((s, len));
+            } else if end > limit {
+                stars.push((s, limit - s));
+                cut.push((i as usize, len));
+            } else {
+                return Err(msg(
+                    "bytes after the last part are not a part list; refusing",
+                ));
+            }
+            pos = limit;
+            break;
+        }
+        let next_ok = frame_at(src, end, limit, max_star).is_some()
+            && list.as_ref().is_none_or(|f| {
+                star_header(src, end + 8, PEEK.min(limit - end - 8))
+                    .is_ok_and(|(d, _, _)| d == f[(i + 1) as usize])
+            });
+        if end < limit && next_ok {
+            stars.push((s, len));
+            pos = end;
+            continue;
+        }
+        // Bytes were cut out of part i: find part i+1 inside part i's declared span.
+        let Some(f) = list.as_ref() else {
+            return Err(msg(format!(
+                "part {} of {n} is cut and the part list is gone; refusing",
+                i + 1
+            )));
+        };
+        let want = f[(i + 1) as usize];
+        let stop = end.min(limit).saturating_sub(12);
+        let mut q = s + MIN_STAR_BYTES;
+        let mut hits = 0u32;
+        let mut found = None;
+        let mut win = vec![0u8; SCAN_BLOCK as usize];
+        while q < stop && found.is_none() {
+            let take = (stop - q).min(SCAN_BLOCK) as usize + 3;
+            let take = take.min((limit - q) as usize);
+            searched = searched.saturating_add(take as u64);
+            if searched > MAX_FRAMING_SCAN_BYTES {
+                return Err(msg("cut part search ran past its byte limit; refusing"));
+            }
+            crate::repair_ctl::check()?;
+            win.resize(take, 0);
+            src.read_at(q, &mut win)?;
+            let mut j = 0usize;
+            while let Some(k) = win[j..].windows(4).position(|w| w == STAR_MAGIC) {
+                let at = q + (j + k) as u64;
+                j += k + 1;
+                hits += 1;
+                if hits > MAX_MAGIC_HITS {
+                    return Err(msg("cut part search found too many candidates; refusing"));
+                }
+                let Some(p) = at.checked_sub(8).filter(|&p| p >= s + MIN_STAR_BYTES) else {
+                    continue;
+                };
+                if frame_at(src, p, limit, max_star).is_some()
+                    && star_header(src, p + 8, PEEK.min(limit - p - 8))
+                        .is_ok_and(|(d, _, _)| d == want)
+                {
+                    found = Some(p);
+                    break;
+                }
+            }
+            q = q.saturating_add(SCAN_BLOCK);
+        }
+        let p = found.ok_or_else(|| {
+            msg(format!(
+                "part {} of {n} is cut and part {} could not be found after it; refusing",
+                i + 1,
+                i + 2
+            ))
+        })?;
+        stars.push((s, p - s));
+        cut.push((i as usize, len));
+        pos = p;
+    }
+    if stars.len() != n as usize || pos != limit {
+        return Err(msg("pack parts do not reach the end of the file; refusing"));
+    }
+    if cut.is_empty() {
+        return Err(msg("nothing is cut short; refusing"));
+    }
+    for &(i, declared) in &cut {
+        let have = stars[i].1;
+        if have < MIN_STAR_BYTES || have.saturating_mul(2) < declared {
+            return Err(msg(format!(
+                "part {} of {n} lost more than half its bytes; refusing",
+                i + 1
+            )));
+        }
+    }
+    let facets_rebuilt = list.is_none() && rebuild_list;
+    let facets = match list {
+        Some(f) => Some(f),
+        None if !rebuild_list => None,
+        None => {
+            // The list went with the end of the file: each part's own header names it.
+            let mut f = Vec::with_capacity(stars.len());
+            for (k, &(o, l)) in stars.iter().enumerate() {
+                if k & 255 == 0 {
+                    crate::repair_ctl::check()?;
+                }
+                f.push(star_header(src, o, l)?.0);
+            }
+            Some(f)
+        }
+    };
+    let first_whole = (0..stars.len()).find(|k| !cut.iter().any(|&(j, _)| j == *k));
+    let guard = first_whole.and_then(|k| star_guard(src, stars[k].0, stars[k].1));
+    Ok(PackLayout {
+        head,
+        head_bytes: hb,
+        stars,
+        trailer_off: limit,
+        trailer: facets.map_or(Trailer::Missing, Trailer::Valid),
+        source: HeadSource::Intact,
+        guarded: guard.is_some(),
+        pack_id: guard.map_or([0u8; 16], |g| g.pack_id),
+        facets_rebuilt,
+        framing_rebuilt: cut.iter().any(|&(i, _)| i + 1 < n as usize),
+        cut,
+    })
 }
 
 /// Lay out the pack at `path` (see [`layout`]).
@@ -2520,18 +2768,19 @@ pub(crate) mod tests {
             if wipe {
                 t[..hl].fill(0);
             }
-            for cut in [
-                hl,
-                sp[0].1,
-                sp[0].1 + 4,
-                sp[1].1 - 10,
-                sp[2].1 + 8,
-                sp[3].1 - 1,
-            ] {
+            for cut in [hl, sp[0].1, sp[0].1 + 4, sp[1].1 - 10, sp[2].1 + 8] {
                 assert!(
                     open(&dir, &t[..cut], None).is_err(),
                     "cut {cut} wipe {wipe}"
                 );
+            }
+            // One byte cut off the last part (and the facet list with it): with the
+            // head intact the part is padded and its own repair restores it exactly;
+            // with the head wiped there is no resync, so it is refused.
+            let cut = sp[3].1 - 1;
+            match open(&dir, &t[..cut], None) {
+                Ok(got) => assert!(!wipe && got == plain(), "cut {cut} wipe {wipe}"),
+                Err(_) => assert!(wipe, "cut {cut}: head intact, must restore"),
             }
             // Only (part of) the facet list cut off: every star is there and checks
             // out on its own, so the file comes back whole.
