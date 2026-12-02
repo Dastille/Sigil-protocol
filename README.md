@@ -1064,9 +1064,11 @@ See [docs/RELEASE-SIGNING-DESIGN.md](docs/RELEASE-SIGNING-DESIGN.md).
   archive renamed to a non-Sigil name, with its markers only in the middle, would get that
   message instead of the damage message. `mend` on such a file still exits 2 (as before),
   not 1.
-- `sigil keygen -o me.sgk` with no `--pass` / `--passkey` still writes the secret identity
-  unprotected (owner-only file, but plain bytes) so existing scripts keep working; it prints a
-  warning. Use `--pass -` or `--passkey`. A passphrase-protected identity asks for its
+- `sigil keygen -o me.sgk` on a terminal asks for a passphrase (twice, hidden) unless you
+  add `--no-pass`; run from a script, or with `--json`, `--legacy` or `--passkey`, it is not
+  asked, and with no `--pass` it still writes the secret identity unprotected (owner-only
+  file, but plain bytes) so existing scripts keep working, with a warning. Use `--pass-file`
+  in scripts. A passphrase-protected identity asks for its
   passphrase on a terminal; in scripts give `--identity-pass-file PATH` (there is no
   environment-variable option).
 

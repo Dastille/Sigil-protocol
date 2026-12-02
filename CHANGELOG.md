@@ -67,6 +67,11 @@
 
 ### Messages
 
+- `keygen` on a terminal now asks for a passphrase (twice, hidden) by default, because a
+  locked key costs nothing and an unlocked one can be used by anyone who copies it. The
+  prompt comes after the existing-file check, so nobody types a passphrase for a run that
+  would be refused. New `--no-pass` writes the key without one. Scripts (no terminal) and
+  `--json`, `--legacy` or `--passkey` are not asked, so existing scripts behave as before.
 - `deluge --channel` with neither `--loss` nor `--extra` now plans for 10% packet loss (as
   `--loss 10%`) instead of 16 spare packets per block, which for a 3 MB file was about 6.5%
   and failed after ordinary loss. It says so (`planning for 10% packet loss (the default…)`),

@@ -393,3 +393,30 @@ fn identity_protect_and_unprotect_with_passphrase() {
     assert_eq!(&fs::read(d.join("back.sgk")).unwrap()[0..4], b"SGKP");
     assert!(!d.join("back.sgk.sigil-tmp").exists());
 }
+
+#[test]
+fn keygen_without_a_terminal_is_not_asked_and_no_pass_is_accepted() {
+    // No terminal here (stdin is null), so a script is never asked for a passphrase: the
+    // key is written unprotected, with a warning, as before. `--no-pass` says so outright.
+    let s = common::scratch("keygen-no-tty");
+    let d = s.path();
+    let o = ok(d, &["keygen", "-o", "a.sgk"]);
+    assert!(text(&o).contains("is not protected"), "{}", text(&o));
+    ok(d, &["keygen", "--no-pass", "-o", "b.sgk"]);
+    assert!(d.join("b.sgk.pub").is_file());
+    // --no-pass cannot be combined with a passphrase.
+    fs::write(d.join("pw"), "correct horse\n").expect("write");
+    let mut pw = fs::metadata(d.join("pw")).expect("meta").permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        pw.set_mode(0o600);
+        fs::set_permissions(d.join("pw"), pw).expect("chmod");
+    }
+    let o = sigil(
+        d,
+        &["keygen", "--no-pass", "--pass-file", "pw", "-o", "c.sgk"],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!d.join("c.sgk").exists());
+}

@@ -1010,6 +1010,10 @@ enum Cmd {
         /// Like --pass, but read the new passphrase from the first line of a file only you can read
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with_all = ["pass", "legacy", "passkey"], value_parser = parse_pass_file)]
         pass_file: Option<String>,
+        /// Write the key without a passphrase. On a terminal, `keygen` asks for one by
+        /// default (twice, hidden); scripts and `--json` are never asked
+        #[arg(long = "no-pass", conflicts_with_all = ["pass", "pass_file", "passkey", "legacy"])]
+        no_pass: bool,
     },
     /// Identity key-file tools: passkey protect / unprotect / backup keys / info.
     #[command(name = "identity")]
@@ -6088,7 +6092,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             no_uv,
             pass,
             pass_file,
-            json: _,
+            no_pass,
+            json,
         } => {
             // Never lose a key by accident: refuse existing files before generating, write
             // to private work paths, then place the public half and the key.
@@ -6107,6 +6112,25 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 Some(outs.add(&pub_dest)?)
             };
             let key_work = outs.add(&output)?;
+            // Existing files were refused above, before anyone types a passphrase.
+            // On a terminal a new key is locked by default: ask for a passphrase (twice,
+            // hidden) unless --no-pass, --legacy or --passkey was given. Scripts and
+            // --json are never asked.
+            let pass = if pass.is_none()
+                && pass_file.is_none()
+                && !no_pass
+                && !legacy
+                && !passkey
+                && !json
+                && can_prompt()
+            {
+                eprintln!(
+                    "A new key should be locked with a passphrase (add --no-pass to skip it)."
+                );
+                Some(prompt_pass("New passphrase: ", true)?)
+            } else {
+                pass
+            };
             if let Some(pw) = pass.or(pass_file).map(zeroize::Zeroizing::new) {
                 let pk =
                     sigil::keygen_ecc_with_pass(&key_work, pub_work.as_deref(), pw.as_bytes())?;
