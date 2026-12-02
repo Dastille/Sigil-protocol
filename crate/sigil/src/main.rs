@@ -4472,6 +4472,9 @@ fn print_about(
         about.tone = tone;
         about.status = Some(text);
     }
+    // The long `--details` walk may still have a progress line on stderr; clear it
+    // before the view is written, or the lead would share that line.
+    sigil::tty_progress::finish();
     let j = format!(",\"about\":{}", sigil::identify::to_json(&about));
     if !summary_on() {
         return j;

@@ -84,7 +84,8 @@
   one-line progress indicator is written to stderr so a long check is not
   mistaken for a hang. When stdout is a terminal, the technical report is a short
   readable section; when stdout is piped, scripts still get the full report.
-  `--json` is unchanged.
+  `--json` is unchanged. The progress line is cleared before the view is written, so
+  it never shares a line with the lead.
 
 - Default `sigil scry` view: the title is `SIGIL ·` and the type in use (`Reflection`,
   `Seal`, `Glyph`, `Tome`, `Codex`, and the other kinds), not `Archive ·`. The word
