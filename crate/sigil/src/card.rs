@@ -1002,16 +1002,8 @@ fn lead_line(a: &About, file: Option<&str>) -> String {
                 None => format!("{who} is a Tome, {health}."),
             }
         }
-        What::LargeFile => {
-            let health = health_word(a);
-            match a.large.as_ref() {
-                Some(f) => format!(
-                    "{who} is {health}: {}.",
-                    count(u64::from(f.parts), "part", "parts")
-                ),
-                None => format!("{who} is {health}."),
-            }
-        }
+        // The part count is on the `file` row (as in the default view), not repeated here.
+        What::LargeFile => format!("{who} is {}.", health_word(a)),
         What::Constellation | What::Atlas => {
             let kind = if a.what == What::Atlas {
                 "an atlas"
@@ -1971,69 +1963,64 @@ fn technical_human(report: &str, a: &About) -> String {
 }
 
 fn work_report_human(text: &str, a: &About) -> String {
+    work_report_rows(text, a)
+        .into_iter()
+        .map(|(k, v)| format!("{k:<TYPE_W$} {v}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Facts from a large-file pack's technical report that the rows above do not
+/// already show. The part count, name and original size are on the `file` row, so
+/// they are not repeated; the per-part list stays in `--json` and in the report
+/// written when stdout is not a terminal.
+fn work_report_rows(text: &str, a: &About) -> Vec<(&'static str, String)> {
     let head = text.lines().next().unwrap_or(text);
     let mut orig = None;
     let mut chunk = None;
     let mut stars = None;
-    let mut overture = None;
+    let mut start = None;
     for tok in head.split_whitespace() {
         if let Some(v) = tok.strip_prefix("orig=") {
-            orig = Some(v);
+            orig = v.parse::<u64>().ok();
         } else if let Some(v) = tok.strip_prefix("chunk=") {
-            chunk = Some(v);
+            chunk = v.parse::<u64>().ok();
         } else if let Some(v) = tok.strip_prefix("stars=") {
-            stars = Some(v);
+            stars = v.parse::<u64>().ok();
         } else if let Some(v) = tok.strip_prefix("overture=") {
-            overture = Some(v.split('/').next().unwrap_or(v));
+            start = v.split('/').next().and_then(|n| n.parse::<u64>().ok());
         }
     }
-    let first_mib = head.find("first ~").and_then(|i| {
-        head[i + "first ~".len()..]
-            .split_whitespace()
-            .next()
-            .map(str::to_string)
-    });
-    let parts = a
-        .large
-        .as_ref()
-        .map(|f| u64::from(f.parts))
-        .or_else(|| stars.and_then(|s| s.parse().ok()))
-        .unwrap_or(0);
-    let mut lines = Vec::new();
-    let mut one = count(parts, "part", "parts");
-    if let Some(o) = orig {
-        if o != "(locked)" {
-            if let Ok(n) = o.parse::<u64>() {
-                one.push_str(&format!(" · original {}", crate::pretty::human_bytes(n)));
-            }
+    let parts = a.large.as_ref().map(|f| u64::from(f.parts)).or(stars);
+    let size_shown = a.large.as_ref().is_some_and(|f| f.size.is_some());
+    let mut rows = Vec::new();
+    if !size_shown {
+        if let Some(n) = orig {
+            rows.push(("size", crate::pretty::human_bytes(n)));
         }
     }
     if let Some(c) = chunk {
-        if let Ok(n) = c.parse::<u64>() {
-            one.push_str(&format!(" · {} chunks", crate::pretty::human_bytes(n)));
-        }
+        // The largest a part can be (fixed parts are this size, the last one smaller).
+        rows.push((
+            "parts",
+            format!("up to {} each", crate::pretty::human_bytes(c)),
+        ));
     }
-    lines.push(one);
-    if let (Some(ov), Some(mib)) = (overture, first_mib) {
-        if let Ok(o) = ov.parse::<u64>() {
-            let follow = parts.saturating_sub(o);
-            lines.push(format!(
-                "{o} overture (first ~{mib} MiB) · {}",
-                count(follow, "follow part", "follow parts")
+    // The first parts that can be opened before the rest of the file is copied. When
+    // that is every part, it is not a separate fact.
+    if let (Some(o), Some(c), Some(p)) = (start, chunk, parts) {
+        if o > 0 && o < p {
+            rows.push((
+                "start-up",
+                format!(
+                    "first {} (~{})",
+                    count(o, "part", "parts"),
+                    crate::pretty::human_bytes(o.saturating_mul(c))
+                ),
             ));
         }
     }
-    let facets = text
-        .lines()
-        .filter(|l| l.trim_start().starts_with("facet "))
-        .count();
-    if facets > 0 {
-        lines.push(format!(
-            "each part was checked ({} listed in --json)",
-            count(facets as u64, "facet", "facets")
-        ));
-    }
-    lines.join("\n")
+    rows
 }
 
 fn classic_report_human(line: &str) -> Option<String> {
@@ -2626,7 +2613,14 @@ fn minimal_at(
     let _ = used;
 
     if details {
-        if let Some(report) = report.filter(|s| !s.is_empty()) {
+        // A large-file pack's facts are drawn as rows (dim key, as above); when the
+        // rows above already say everything, there is no Details section.
+        let pack_rows = report
+            .filter(|r| r.trim_start().starts_with("work  "))
+            .map(|r| work_report_rows(r.trim(), a));
+        let report =
+            report.filter(|s| !s.is_empty() && pack_rows.as_ref().is_none_or(|r| !r.is_empty()));
+        if let Some(report) = report {
             out.push(Ln::new());
             let mut rule = Ln::new();
             // Dim rule + word, not a gold or emerald heading: colour is not for section names.
@@ -2639,11 +2633,20 @@ fn minimal_at(
                 &format!("{}{label}{}", y.h.repeat(left), y.h.repeat(right)),
             );
             out.push(rule);
-            for line in technical_human(report, a).lines() {
-                for part in wrap(line, w) {
+            if let Some(rows) = &pack_rows {
+                for (k, v) in rows {
                     let mut ln = Ln::new();
-                    ln.add(st, "", &part);
+                    ln.add(st, DIM, &format!("{k:<TYPE_W$} "));
+                    ln.add(st, "", v);
                     out.push(ln);
+                }
+            } else {
+                for line in technical_human(report, a).lines() {
+                    for part in wrap(line, w) {
+                        let mut ln = Ln::new();
+                        ln.add(st, "", &part);
+                        out.push(ln);
+                    }
                 }
             }
         }
