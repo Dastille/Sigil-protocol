@@ -562,6 +562,21 @@ fn salvage_v1(cx: &mut Ctx<'_, '_>, path: &Path, checked: bool, start: u64) -> R
                 .into(),
         );
     }
+    // A plain star whose own header name is one chunk (`name.NNNN`, possibly cut at
+    // 16 bytes) of a file some other list entry names is that file's part, not a file.
+    let listed: Vec<Option<&str>> = opened.iter().map(|(f, _)| f.listed.as_deref()).collect();
+    let heads: Vec<Option<&str>> = opened
+        .iter()
+        .map(|(_, o)| {
+            o.prefix
+                .as_deref()
+                .filter(|_| o.plain_star && !o.chunk_like)
+        })
+        .collect();
+    let parts = parts_of_listed(&listed, &heads);
+    for ((_, o), part) in opened.iter_mut().zip(parts) {
+        o.chunk_like |= part;
+    }
     for (f, o) in opened {
         place_one(cx, f, o, trust_list)?;
     }
@@ -888,6 +903,8 @@ struct Opened {
     whole_name: bool,
     /// A plain star named like one chunk of a large-file pack (`name.0003`).
     chunk_like: bool,
+    /// A plain star (not a large-file pack) that its own header could be read from.
+    plain_star: bool,
     last_err: String,
 }
 
@@ -900,6 +917,7 @@ fn open_one<S: Src>(cx: &Ctx<'_, '_>, src: &mut S, f: &Found, seq: usize) -> Res
         prefix: None,
         whole_name: false,
         chunk_like: false,
+        plain_star: false,
         last_err: String::from("no key opened it"),
     };
     if f.cut {
@@ -913,6 +931,7 @@ fn open_one<S: Src>(cx: &Ctx<'_, '_>, src: &mut S, f: &Found, seq: usize) -> Res
     }
     let (prefix, is_pack) = star_name_prefix(&star.0);
     o.chunk_like = !is_pack && prefix.as_deref().is_some_and(chunk_name);
+    o.plain_star = !is_pack;
     o.prefix = prefix;
     if let (Some(n), Some(p), true) = (&f.listed, &o.prefix, f.trusted) {
         // A plain star keeps its whole path when it fits in 16 bytes; a large-file pack
@@ -970,7 +989,14 @@ fn place_one(cx: &mut Ctx<'_, '_>, f: Found, o: Opened, trust_list: bool) -> Res
         });
         return Ok(());
     };
-    if o.chunk_like && !(f.trusted && f.listed.is_some()) {
+    // Only a list name that the star's own header agrees with vouches for a chunk-like
+    // star (a plain file really named `notes.0001`). A list entry read out of a large
+    // file's chunk framing (its name is junk) does not.
+    let vouched = f.trusted
+        && f.listed.as_deref().is_some_and(|n| {
+            safe_rel(n) && o.prefix.as_deref() == Some(crate::tome_guard::header_prefix(n).as_str())
+        });
+    if o.chunk_like && !vouched {
         // Found without a list entry of its own: most likely one part of a large file
         // whose pack head is damaged. Written alone it would look like the whole file.
         cx.report.outcomes.push(Outcome::Lost {
@@ -1148,6 +1174,45 @@ fn chunk_name(name: &str) -> bool {
     b.len() >= 5 && b[b.len() - 5] == b'.' && b[b.len() - 4..].iter().all(u8::is_ascii_digit)
 }
 
+/// The 16-byte header name `prefix` is a chunk of the large file named `base`:
+/// `base.NNNN`, cut at 16 bytes when longer (then the number may be cut short or gone).
+fn chunk_of(prefix: &str, base: &str) -> bool {
+    let stem = format!("{base}.");
+    let (p, s) = (prefix.as_bytes(), stem.as_bytes());
+    let k = s.len().min(16);
+    if p.len() < k || p[..k] != s[..k] {
+        return false;
+    }
+    let rest = &p[k..];
+    if !rest.iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    if s.len() + 4 <= 16 {
+        rest.len() == 4
+    } else {
+        p.len() == 16
+    }
+}
+
+/// For each star header name in `heads`, whether it is a chunk of a file named by a
+/// list entry other than that star's own (`listed[i]` belongs to `heads[i]`). Its own
+/// entry is skipped: a plain file with a long top-level name keeps the same 16 bytes a
+/// chunk of that name would. Bounded: at most 100 000 names are compared.
+fn parts_of_listed(listed: &[Option<&str>], heads: &[Option<&str>]) -> Vec<bool> {
+    let bases: Vec<(usize, &str)> = listed
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| Some((i, (*n)?.rsplit('/').next()?)))
+        .filter(|(_, b)| !b.is_empty() && !b.contains('\0'))
+        .take(100_000)
+        .collect();
+    heads
+        .iter()
+        .enumerate()
+        .map(|(i, h)| h.is_some_and(|p| bases.iter().any(|&(j, b)| j != i && chunk_of(p, b))))
+        .collect()
+}
+
 /// `recovered-names/NNNN-<prefix>` (or `NNNN-unnamed`), made safe as one file name.
 fn recovered_rel(seq: usize, prefix: Option<&str>) -> String {
     let clean: String = prefix
@@ -1221,6 +1286,27 @@ mod tests {
             "recovered-names/0007-dir_sub_file.t"
         );
         assert_eq!(recovered_rel(12, None), "recovered-names/0012-unnamed");
+        assert!(chunk_of("random-8m.bin.00", "random-8m.bin"));
+        assert!(chunk_of("duck-and-cover.m", "duck-and-cover.mp3"));
+        assert!(chunk_of("a.bin.0003", "a.bin"));
+        assert!(!chunk_of("a.bin.003", "a.bin"));
+        assert!(!chunk_of("a.bin", "a.bin"));
+        assert!(!chunk_of("other.bin.0000", "a.bin"));
+        assert!(!chunk_of("random-8m.bin.0x", "random-8m.bin"));
+        // A long-named plain file is not flagged by its own entry, only by another's.
+        let n = Some("a-long-file-name.mp3");
+        assert_eq!(
+            parts_of_listed(&[n], &[Some("a-long-file-name")]),
+            vec![false]
+        );
+        assert_eq!(
+            parts_of_listed(&[n, Some("\0\0")], &[None, Some("a-long-file-name")]),
+            vec![false, true]
+        );
+        assert_eq!(
+            parts_of_listed(&[None, n], &[Some("a-long-file-n"), None]),
+            vec![false, false]
+        );
         assert_eq!(recovered_rel(3, Some("..")), "recovered-names/0003-unnamed");
         assert!(safe_rel("a/b.txt"));
         assert!(!safe_rel("../x"));

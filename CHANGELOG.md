@@ -17,6 +17,12 @@
 
 ### Safety
 
+- `unseal --salvage` no longer writes the first chunk of a big file as if it were the
+  file. When a large file's pack head is damaged, salvage can find its first chunk on its
+  own; that chunk was written under `recovered-names/` and listed as "renamed". It is now
+  listed as lost ("it looks like one part of a large file whose pack head is damaged"),
+  also when the chunk's stored name is cut at 16 bytes. The exit code still says
+  something was lost. No format change.
 - No command writes over a file that is already there unless you add `--force` (`-f`).
   Before, `inscribe` / `seal`, `unseal`, `gather -o`, `keygen` and `seal-folder-names`
   silently replaced an existing output, and `sigil inscribe -o notes.txt notes.txt`
