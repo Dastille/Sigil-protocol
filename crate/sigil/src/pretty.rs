@@ -109,7 +109,7 @@ pub fn health_from_mark_scry(line: &str, bad: Option<&str>) -> Option<Health> {
         }
     }
     if field(line, "merkle").is_some_and(|m| m != "closed") {
-        hurt.push("merkle tree open".to_string());
+        hurt.push("piece list incomplete".to_string());
     }
     if field(line, "keystone").is_some_and(|k| k != "intact") {
         hurt.push("keystone damaged".to_string());
@@ -551,7 +551,7 @@ mod tests {
         assert_eq!(
             health_from_mark_scry(torn, None),
             Some(Health::NeedsRepair(
-                "2 of 16 pieces lost, merkle tree open".into()
+                "2 of 16 pieces lost, piece list incomplete".into()
             ))
         );
         assert!(matches!(

@@ -17,6 +17,10 @@
 
 ### Safety
 
+- Classic `scry --details` now says "piece list complete" or "piece list incomplete"
+  instead of "merkle closed" / "merkle open" (the hash tree of pieces matches the
+  label, or it does not). The `merkle=` field on the technical report line, and JSON
+  field names, are unchanged. No format change.
 - Default `scry` on a large-file Sigil now notices when the file is shorter than it
   was written (three small reads: the part list at the end of the file, then the last
   part's guard). A cut file no longer says "label checks out"; it says "the file is

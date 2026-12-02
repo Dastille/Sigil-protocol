@@ -2121,7 +2121,13 @@ fn classic_report_human(line: &str, counted: bool) -> Option<String> {
         }
     }
     if let Some(m) = merkle {
-        bits.push(format!("merkle {m}"));
+        // closed / ok: every piece is present and the piece list matches the label.
+        // open: some pieces are missing, or the list does not match.
+        bits.push(match m {
+            "closed" | "ok" => "piece list complete".into(),
+            "open" => "piece list incomplete".into(),
+            other => format!("piece list {other}"),
+        });
     }
     if let Some(k) = keystone {
         bits.push(format!("label {k}"));
@@ -4111,7 +4117,10 @@ mod tests {
             "{s}"
         );
         assert!(s.contains("■ ■ ■ ■ ■ ■ ■ ■ □ □ □ □ □ □ □ □"), "{s}");
-        assert!(s.contains("version 2 · merkle ok · label ok"), "{s}");
+        assert!(
+            s.contains("version 2 · piece list complete · label ok"),
+            "{s}"
+        );
         // Each piece fact once: on the `pieces` row only.
         assert!(
             !s.contains("rebuild it") && !s.contains("pieces intact"),
@@ -4135,7 +4144,10 @@ mod tests {
             !s.contains("rebuild it") && !s.contains("pieces intact"),
             "{s}"
         );
-        assert!(s.contains("version 2 · merkle open · label ok"), "{s}");
+        assert!(
+            s.contains("version 2 · piece list incomplete · label ok"),
+            "{s}"
+        );
     }
 
     fn row_has_unit(s: &str, key: &str, value: &str) -> bool {

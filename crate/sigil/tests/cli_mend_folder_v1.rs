@@ -129,7 +129,7 @@ fn mend_fails_closed_when_a_member_is_beyond_repair() {
 }
 
 /// `verify` on a plain folder pack says "needs mend" for repairable damage (like
-/// `merkle=open` on one file), stays quiet when healthy, and exits 2 beyond repair.
+/// a file whose piece list is incomplete), stays quiet when healthy, and exits 2 beyond repair.
 #[test]
 fn verify_reports_needs_mend_then_clean_after_mend() {
     for big in [false, true] {

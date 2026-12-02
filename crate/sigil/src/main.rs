@@ -6022,14 +6022,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 .map(|(p, c)| format!("{} ({c}/{})", p.display(), rep.n))
                 .collect();
             say!(
-                "mended {} copies → {} (good shards per copy: {}; pooled {}/{n}, need {need}; now live {live}/{n}, merkle {ok})",
+                "mended {} copies → {} (good shards per copy: {}; pooled {}/{n}, need {need}; now live {live}/{n}, piece list {ok})",
                 paths.len(),
                 output.display(),
                 names.join(", "),
                 rep.live_combined,
                 n = h.n,
                 need = rep.k,
-                ok = if merkle_ok { "ok" } else { "open" }
+                ok = if merkle_ok { "complete" } else { "incomplete" }
             );
         }
         Cmd::Mend {
@@ -6214,10 +6214,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             done.merkle_ok
                         ));
                         say!(
-                            "mended {} → {} (live {live}/{n}, need {k}, merkle {ok})",
+                            "mended {} → {} (live {live}/{n}, need {k}, piece list {ok})",
                             input.display(),
                             output.display(),
-                            ok = if done.merkle_ok { "ok" } else { "open" },
+                            ok = if done.merkle_ok {
+                                "complete"
+                            } else {
+                                "incomplete"
+                            },
                         );
                         mend_guidance(&output, false, auto_soft, done.header.encrypted());
                         return Ok(());
@@ -6271,11 +6275,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 h.n
             ));
             say!(
-                "mended {} → {} (live {live}/{n}, need {k}, merkle {ok}{soft_note})",
+                "mended {} → {} (live {live}/{n}, need {k}, piece list {ok}{soft_note})",
                 input.display(),
                 output.display(),
                 n = h.n,
-                ok = if merkle_ok { "ok" } else { "open" },
+                ok = if merkle_ok { "complete" } else { "incomplete" },
                 soft_note = if used_soft { ", soft salvage" } else { "" }
             );
             mend_guidance(&output, used_soft, auto_soft, h.encrypted());
