@@ -1,4 +1,4 @@
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use sigil::{
     add_to_constellation, backend_by_name, copy_sigil_binary, deluge_pieces, format_bakeoff_report,
     gather_pieces, hex32, inject_initrd, inscribe_path_to, inscribe_stars_dir_to, install_hooks,
@@ -3931,13 +3931,87 @@ fn show_brand_banner() {
     );
 }
 
+/// The command list in `sigil --help`: everyday commands first and a short line for each
+/// one (the full text stays in `sigil COMMAND --help`); a lab benchmark is hidden from the
+/// list (it still runs); `check` is another name for `scry`.
+fn cli_command() -> clap::Command {
+    const ORDER: &[(&str, &str)] = &[
+        (
+            "seal",
+            "Inscribe a file or folder into a .sg1 Sigil Archive",
+        ),
+        (
+            "unseal",
+            "De-scribe a .sg1 back to the original file or folder",
+        ),
+        ("scry", "Check a .sg1 without unpacking it or needing a key"),
+        ("mend", "Repair a damaged Sigil into a new healthy copy"),
+        (
+            "open",
+            "De-scribe to a temporary place, open it, delete it on Enter",
+        ),
+        (
+            "verify",
+            "Check a .sg1 thoroughly, optionally reading the data back",
+        ),
+        (
+            "keygen",
+            "Make an identity key (asks for a passphrase on a terminal)",
+        ),
+        ("sign", "Sign a Sigil (writes file.sg1.sig)"),
+        (
+            "scatter",
+            "Split a .sg1 into piece files to spread over drives or links",
+        ),
+        ("gather", "Rebuild a .sg1 from a folder of pieces"),
+        (
+            "deluge",
+            "Send more pieces, or Channel mana, until the far side has enough",
+        ),
+        ("vault", "Keep versions of a file or folder in a Codex"),
+        ("frost", "Spread a Seal across cold drives"),
+    ];
+    let mut cmd = Cli::command();
+    for (i, (name, short)) in ORDER.iter().enumerate() {
+        cmd = cmd.mut_subcommand(*name, |c| {
+            let full = c.get_about().cloned();
+            let c = c.display_order(i).about(*short);
+            match full {
+                Some(f) if f.to_string() != *short => c.long_about(f),
+                _ => c,
+            }
+        });
+    }
+    // The rest keep their order, after the everyday ones.
+    let rest: Vec<String> = cmd
+        .get_subcommands()
+        .map(|c| c.get_name().to_string())
+        .filter(|n| !ORDER.iter().any(|(o, _)| o == n))
+        .collect();
+    for (i, name) in rest.into_iter().enumerate() {
+        cmd = cmd.mut_subcommand(name, |c| c.display_order(ORDER.len() + i));
+    }
+    cmd.mut_subcommand("scry", |c| c.visible_alias("check"))
+        .mut_subcommand("bench-mds", |c| c.hide(true))
+}
+
+fn parse_cli() -> Cli {
+    let matches = cli_command().get_matches();
+    Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit())
+}
+
+fn try_parse_cli() -> Result<Cli, clap::Error> {
+    let matches = cli_command().try_get_matches()?;
+    Cli::from_arg_matches(&matches)
+}
+
 fn main() {
     show_brand_banner();
     // Parse once without asking for a passphrase, to refuse a missing input first.
     DEFER_PROMPT.store(true, std::sync::atomic::Ordering::Relaxed);
-    let early = Cli::try_parse().ok().and_then(|c| missing_input(&c.cmd));
+    let early = try_parse_cli().ok().and_then(|c| missing_input(&c.cmd));
     DEFER_PROMPT.store(early.is_some(), std::sync::atomic::Ordering::Relaxed);
-    let mut cli = Cli::parse();
+    let mut cli = parse_cli();
     if let Some(p) = cli.identity_pass_file.take() {
         let _ = ID_PASS.set(zeroize::Zeroizing::new(p));
     }
