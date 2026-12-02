@@ -86,6 +86,7 @@ pub mod shown;
 pub mod status;
 #[cfg(test)]
 mod tome_list_measure;
+pub mod tty_progress;
 
 /// Benchmark / oracle hooks for the RS codec (not a stable API).
 #[doc(hidden)]

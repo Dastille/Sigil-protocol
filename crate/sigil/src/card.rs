@@ -1885,18 +1885,216 @@ fn pieces_block(
 /// facts about this file, a structure diagram, and a hint to `--details`.
 /// Behaviour lives in the wiki and behind `--details`. `file` is the path as given.
 pub fn minimal(a: &About, st: &CardStyle, file: Option<&str>) -> String {
+    spine(a, st, file, false, None)
+}
+
+/// `--details` as Spine: the #54 plain lead, then the same typographic view as
+/// default `scry` (emerald title and hairline, same label column, same pieces
+/// depiction). Health and lock are each said once (in the lead and the `lock`
+/// row). Extra fact rows that belong behind `--details` (a healthy label's
+/// copy count) are included. `report` is the technical check, shown as a short
+/// readable section, not a dump of every part.
+pub fn details(a: &About, st: &CardStyle, file: Option<&str>, report: Option<&str>) -> String {
+    let lead = painted_lead(a, st, file);
+    let body = spine(a, st, file, true, report);
+    format!("{lead}\n\n{body}")
+}
+
+fn spine(
+    a: &About,
+    st: &CardStyle,
+    file: Option<&str>,
+    details: bool,
+    report: Option<&str>,
+) -> String {
     let max = st.width.clamp(MIN_WIDTH, MAX_WIDTH).saturating_sub(EDGE);
     // First pass at the widest allowed card to learn how wide the content really is; the
     // card is then drawn that wide, so a short name is not stranded far from its size.
-    let (_, needed) = minimal_at(a, st, file, max);
-    let w = needed.clamp(MIN_CARD.min(max), max);
-    minimal_at(a, st, file, w).0
+    let (_, needed) = minimal_at(a, st, file, max, details, report);
+    let lead_w = if details {
+        cols(&lead_line(a, file))
+    } else {
+        0
+    };
+    let w = needed.max(lead_w).clamp(MIN_CARD.min(max), max);
+    minimal_at(a, st, file, w, details, report).0
+}
+
+/// Colour only a problem in the lead (`needs repair` amber, `not recoverable` red).
+/// `healthy` stays in the default foreground.
+fn painted_lead(a: &About, st: &CardStyle, file: Option<&str>) -> String {
+    let plain = lead_line(a, file);
+    if !st.color {
+        return plain;
+    }
+    let (needle, tone) = match a.tone {
+        Tone::Warn => ("needs repair", Tone::Warn),
+        Tone::Bad => ("not recoverable from this copy alone", Tone::Bad),
+        _ => return plain,
+    };
+    let Some(i) = plain.find(needle) else {
+        return plain;
+    };
+    let mut o = String::new();
+    o.push_str(&plain[..i]);
+    o.push_str("\x1b[");
+    o.push_str(health_code(tone));
+    o.push('m');
+    o.push_str(needle);
+    o.push_str("\x1b[0m");
+    o.push_str(&plain[i + needle.len()..]);
+    o
+}
+
+/// A short, readable form of the technical report for a person at a terminal.
+/// Full facet listings stay in `--json` and in the report written when stdout is
+/// not a terminal.
+fn technical_human(report: &str, a: &About) -> String {
+    let text = report.trim();
+    if text.lines().next().is_some_and(|l| l.starts_with("work  ")) {
+        return work_report_human(text, a);
+    }
+    if let Some(line) = text.lines().next() {
+        if let Some(human) = classic_report_human(line) {
+            return human;
+        }
+    }
+    // Anything else: the first few lines, then a count of what was left out.
+    const KEEP: usize = 8;
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= KEEP {
+        return text.to_string();
+    }
+    let mut out = lines[..KEEP].join("\n");
+    out.push_str(&format!("\n… {} more lines", lines.len() - KEEP));
+    out
+}
+
+fn work_report_human(text: &str, a: &About) -> String {
+    let head = text.lines().next().unwrap_or(text);
+    let mut orig = None;
+    let mut chunk = None;
+    let mut stars = None;
+    let mut overture = None;
+    for tok in head.split_whitespace() {
+        if let Some(v) = tok.strip_prefix("orig=") {
+            orig = Some(v);
+        } else if let Some(v) = tok.strip_prefix("chunk=") {
+            chunk = Some(v);
+        } else if let Some(v) = tok.strip_prefix("stars=") {
+            stars = Some(v);
+        } else if let Some(v) = tok.strip_prefix("overture=") {
+            overture = Some(v.split('/').next().unwrap_or(v));
+        }
+    }
+    let first_mib = head.find("first ~").and_then(|i| {
+        head[i + "first ~".len()..]
+            .split_whitespace()
+            .next()
+            .map(str::to_string)
+    });
+    let parts = a
+        .large
+        .as_ref()
+        .map(|f| u64::from(f.parts))
+        .or_else(|| stars.and_then(|s| s.parse().ok()))
+        .unwrap_or(0);
+    let mut lines = Vec::new();
+    let mut one = count(parts, "part", "parts");
+    if let Some(o) = orig {
+        if o != "(locked)" {
+            if let Ok(n) = o.parse::<u64>() {
+                one.push_str(&format!(" · original {}", crate::pretty::human_bytes(n)));
+            }
+        }
+    }
+    if let Some(c) = chunk {
+        if let Ok(n) = c.parse::<u64>() {
+            one.push_str(&format!(" · {} chunks", crate::pretty::human_bytes(n)));
+        }
+    }
+    lines.push(one);
+    if let (Some(ov), Some(mib)) = (overture, first_mib) {
+        if let Ok(o) = ov.parse::<u64>() {
+            let follow = parts.saturating_sub(o);
+            lines.push(format!(
+                "{o} overture (first ~{mib} MiB) · {}",
+                count(follow, "follow part", "follow parts")
+            ));
+        }
+    }
+    let facets = text
+        .lines()
+        .filter(|l| l.trim_start().starts_with("facet "))
+        .count();
+    if facets > 0 {
+        lines.push(format!(
+            "each part was checked ({} listed in --json)",
+            count(facets as u64, "facet", "facets")
+        ));
+    }
+    lines.join("\n")
+}
+
+fn classic_report_human(line: &str) -> Option<String> {
+    let line = line
+        .strip_prefix("NOT recoverable  ")
+        .or_else(|| line.strip_prefix("damaged  "))
+        .unwrap_or(line);
+    let line = line.strip_prefix("ok  ")?;
+    let mut live = None;
+    let mut need = None;
+    let mut merkle = None;
+    let mut keystone = None;
+    let mut ver = None;
+    for part in line.split_whitespace() {
+        if let Some(v) = part.strip_prefix("v") {
+            if v.chars().all(|c| c.is_ascii_digit()) {
+                ver = Some(v);
+            }
+        } else if let Some(v) = part.strip_prefix("live=") {
+            live = Some(v);
+        } else if let Some(v) = part.strip_prefix("need=") {
+            need = Some(v);
+        } else if let Some(v) = part.strip_prefix("merkle=") {
+            merkle = Some(v);
+        } else if let Some(v) = part.strip_prefix("keystone=") {
+            keystone = Some(v);
+        }
+    }
+    let mut bits = Vec::new();
+    if let Some(v) = ver {
+        bits.push(format!("version {v}"));
+    }
+    if let Some(l) = live {
+        bits.push(format!("{l} pieces intact"));
+    }
+    if let Some(n) = need {
+        bits.push(format!("any {n} rebuild it"));
+    }
+    if let Some(m) = merkle {
+        bits.push(format!("merkle {m}"));
+    }
+    if let Some(k) = keystone {
+        bits.push(format!("label {k}"));
+    }
+    if bits.is_empty() {
+        return None;
+    }
+    Some(bits.join(" · "))
 }
 
 /// The narrowest a default-view card is drawn, whatever it holds.
 const MIN_CARD: usize = 44;
 
-fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (String, usize) {
+fn minimal_at(
+    a: &About,
+    st: &CardStyle,
+    file: Option<&str>,
+    w: usize,
+    details: bool,
+    report: Option<&str>,
+) -> (String, usize) {
     let full = card(
         a,
         file.and_then(|f| std::path::Path::new(f).file_name()?.to_str()),
@@ -1911,11 +2109,16 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
     // (constellation / atlas name, once), then the health badge. Colour the
     // badge only when there is a problem; healthy is ✔ in the default foreground
     // so the brand green cannot be read as a health colour.
-    let badge = full
-        .badges
-        .iter()
-        .rev()
-        .find(|(b, _, _)| b != "LOCKED" && b != "NO LOCK");
+    // Default view: health badge only (lock is the `lock` row). Details view:
+    // the lead already says whether it is healthy, so the badge is omitted.
+    let badge = if details {
+        None
+    } else {
+        full.badges
+            .iter()
+            .rev()
+            .find(|(b, _, _)| b != "LOCKED" && b != "NO LOCK")
+    };
     let badge_text = badge.map(|(b, t, _)| {
         let word = badge_word(b);
         if st.unicode && (*t == Tone::Good || *b == "LABEL OK") {
@@ -1967,6 +2170,10 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
     if a.what != What::Atlas {
         if let Some(l) = l {
             add_key(&mut out, st, "lock", &lock_fact(l));
+            // Default view: a healthy label is silent. `--details` names the copies.
+            if details && !l.from_spare && l.keystone {
+                add_key(&mut out, st, "label", &label_copies_text(l));
+            }
         }
     }
     if l.is_some_and(|l| l.covenant)
@@ -2390,8 +2597,9 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
     }
 
     // A status line only when this file is not healthy (the badge already says ok),
-    // and only when it was not already drawn as a check row.
-    if check.is_none() {
+    // and only when it was not already drawn as a check row. The details view's
+    // lead already carries that fact.
+    if check.is_none() && !details {
         if let Some(s) = full.integrity.iter().find(|r| r.key == "Status") {
             if let Some(fact) = status_fact(tone, &s.value, missing).filter(|_| tone != Tone::Good)
             {
@@ -2417,13 +2625,37 @@ fn minimal_at(a: &About, st: &CardStyle, file: Option<&str>, w: usize) -> (Strin
     }
     let _ = used;
 
-    out.push(Ln::new());
-    // Never repeat the path: the user just typed it, and a long path wraps the line.
-    let hint = "More: sigil scry --details <file>".to_string();
-    for part in wrap(&hint, w) {
-        let mut ln = Ln::new();
-        ln.add(st, DIM, &part);
-        out.push(ln);
+    if details {
+        if let Some(report) = report.filter(|s| !s.is_empty()) {
+            out.push(Ln::new());
+            let mut rule = Ln::new();
+            // Dim rule + word, not a gold or emerald heading: colour is not for section names.
+            let label = " Details ".to_string();
+            let left = 2;
+            let right = w.saturating_sub(left + cols(&label));
+            rule.add(
+                st,
+                DIM,
+                &format!("{}{label}{}", y.h.repeat(left), y.h.repeat(right)),
+            );
+            out.push(rule);
+            for line in technical_human(report, a).lines() {
+                for part in wrap(line, w) {
+                    let mut ln = Ln::new();
+                    ln.add(st, "", &part);
+                    out.push(ln);
+                }
+            }
+        }
+    } else {
+        out.push(Ln::new());
+        // Never repeat the path: the user just typed it, and a long path wraps the line.
+        let hint = "More: sigil scry --details <file>".to_string();
+        for part in wrap(&hint, w) {
+            let mut ln = Ln::new();
+            ln.add(st, DIM, &part);
+            out.push(ln);
+        }
     }
     let needed = out
         .iter()
@@ -3758,5 +3990,107 @@ mod tests {
             .unwrap_or("");
         assert!(name.starts_with("abcdefghijklmnop"), "{name}");
         assert!(!name.contains("16 bytes"), "{name}");
+    }
+
+    #[test]
+    fn details_says_health_and_lock_once_in_the_spine_and_keeps_the_lead() {
+        let a = about(What::Archive, Some(label(8, 16, Lock::None)));
+        let s = details(
+            &a,
+            &plain(80, true),
+            Some("/tmp/media/Photos/s.sg1"),
+            Some("ok  v2 live=16 need=8 merkle=ok keystone=ok"),
+        );
+        let lines: Vec<&str> = s.lines().collect();
+        assert_eq!(
+            lines[0],
+            "s.sg1 is healthy: 16 of 16 pieces intact (any 8 rebuild it)."
+        );
+        assert!(lines[1].is_empty(), "{s}");
+        assert!(lines[2].starts_with("SIGIL · Reflection"), "{s}");
+        assert!(
+            !s.contains("IDENTITY") && !s.contains("NO LOCK") && !s.contains("HEALTHY"),
+            "{s}"
+        );
+        assert!(!s.contains("More: sigil scry --details"), "{s}");
+        assert_eq!(s.matches("healthy").count(), 1, "{s}");
+        assert_eq!(
+            s.lines()
+                .filter(|l| l.trim_start().starts_with("lock"))
+                .count(),
+            1,
+            "{s}"
+        );
+        assert!(row_has_unit(&s, "lock", "none"), "{s}");
+        assert!(
+            s.lines()
+                .any(|l| l.contains("label") && l.contains("4 copies + 1 in each piece")),
+            "{s}"
+        );
+        assert!(s.contains("■ ■ ■ ■ ■ ■ ■ ■ □ □ □ □ □ □ □ □"), "{s}");
+        assert!(
+            s.contains("version 2 · 16 pieces intact · any 8 rebuild it · merkle ok · label ok"),
+            "{s}"
+        );
+    }
+
+    fn row_has_unit(s: &str, key: &str, value: &str) -> bool {
+        s.lines().any(|l| {
+            let t = l.trim_start();
+            t.starts_with(key) && t.contains(value)
+        })
+    }
+
+    #[test]
+    fn details_colours_only_a_problem_in_the_lead_and_uses_emerald_on_the_title() {
+        let mut a = about(What::Archive, Some(label(8, 16, Lock::None)));
+        a.tone = Tone::Bad;
+        a.status = Some("NOT recoverable from this copy alone".into());
+        a.live = Some(3);
+        let st = CardStyle {
+            color: true,
+            unicode: true,
+            width: 80,
+            depth: ColorDepth::True,
+        };
+        let s = details(&a, &st, Some("/tmp/media/Photos/s.sg1"), None);
+        let lead = s.lines().next().unwrap_or("");
+        assert!(
+            lead.contains("s.sg1 is not recoverable from this copy alone.")
+                || lead.contains("not recoverable from this copy alone"),
+            "{lead}"
+        );
+        assert!(
+            lead.contains("\x1b[1;31mnot recoverable from this copy alone\x1b[0m"),
+            "{lead:?}"
+        );
+        assert!(s.contains("\x1b[1;38;2;51;162;110m"), "{s:?}");
+        assert!(!s.contains("\x1b[1;32m"), "no green healthy: {s:?}");
+        assert!(!s.contains("\x1b[38;5;179m"), "no gold headings: {s:?}");
+        assert!(!s.contains("HEALTHY") && !s.contains("NO LOCK"), "{s}");
+    }
+
+    #[test]
+    fn technical_human_shortens_a_work_pack_facet_dump() {
+        let mut a = about(What::LargeFile, None);
+        a.large = Some(crate::identify::LargeFacts {
+            parts: 12,
+            name: Some("pack".into()),
+            size: Some(1000),
+        });
+        let report = "work  name=pack orig=1000 chunk=1048576 stars=12 overture=2/12 (first ~2 MiB to start)\nfacet     0  overture  off=0  10 bytes  ok\nfacet     1  follow  off=10  10 bytes  ok";
+        let s = technical_human(report, &a);
+        assert!(s.contains("12 parts"), "{s}");
+        assert!(
+            s.contains("original 1000 B") || s.contains("original 1.0"),
+            "{s}"
+        );
+        assert!(s.contains("1.0 MiB chunks"), "{s}");
+        assert!(s.contains("2 overture (first ~2 MiB)"), "{s}");
+        assert!(
+            s.contains("each part was checked (2 facets listed in --json)"),
+            "{s}"
+        );
+        assert!(!s.contains("facet     0"), "{s}");
     }
 }

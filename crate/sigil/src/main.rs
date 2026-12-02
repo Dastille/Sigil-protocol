@@ -61,6 +61,11 @@ static SCRY_MINIMAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// what to do). Exit codes are unchanged.
 static MINIMAL_SHOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
+/// The `--details` view already included a readable technical section on a terminal
+/// stdout, so `scry_verdict` must not dump the raw report again.
+static DETAILS_TECHNICAL_SHOWN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// True while a core command runs with `--json`.
 fn json_on() -> bool {
     JSON_MODE.load(std::sync::atomic::Ordering::Relaxed)
@@ -700,8 +705,8 @@ enum Cmd {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
-        /// Show the full card and the technical report (at a terminal the default is a
-        /// short view: kind, health, lock and a picture of how the file is built)
+        /// Run the full check in the same typography as the default view, plus a short
+        /// technical section (scripts still get the full report on a pipe; --json is unchanged)
         #[arg(long, short = 'v')]
         details: bool,
         /// Key for a Warded Tome: list its (hidden) member names
@@ -4449,16 +4454,19 @@ fn show_about(
     input: &Path,
     status: Option<(sigil::identify::Tone, String)>,
 ) {
-    let j = print_about(about, input, status);
+    let j = print_about(about, input, status, None);
     json_extra(&j);
 }
 
 /// [`show_about`] without the JSON step: returns the `,"about":{...}` field to add later
 /// (after `report`, so existing `--json` field order is kept).
+/// `report` is the technical check; on a terminal `--details` view it is shown in a
+/// short readable form and not dumped again on stdout.
 fn print_about(
     mut about: sigil::identify::About,
     input: &Path,
     status: Option<(sigil::identify::Tone, String)>,
+    report: Option<&str>,
 ) -> String {
     if let Some((tone, text)) = status {
         about.tone = tone;
@@ -4495,14 +4503,24 @@ fn print_about(
         return j;
     }
     if tty || forced == Some("card") {
-        // A person at a terminal: the card. Stored names are escaped inside it, and its own
-        // color codes are only there when the style asks for them.
+        // A person at a terminal: the Spine details view (same typography as default
+        // `scry`, plus the #54 lead). Colour and layout follow DESIGN.md: facts once,
+        // healthy uncoloured, emerald only on the title and hairline.
         let style = sigil::card::CardStyle::from_env(tty, term_cols());
+        let include_report = std::io::stdout().is_terminal();
         let _ = writeln!(
             err,
             "{}",
-            sigil::card::render(&about, &style, input.file_name().and_then(|n| n.to_str()),)
+            sigil::card::details(
+                &about,
+                &style,
+                input.to_str(),
+                if include_report { report } else { None },
+            )
         );
+        if include_report {
+            DETAILS_TECHNICAL_SHOWN.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         return j;
     }
     // Forced on without a terminal (SIGIL_SUMMARY=1 into a log): the plain aligned rows.
@@ -4697,11 +4715,14 @@ fn scry_verdict(
             about,
             input,
             Some(about_status(condition, st, target)),
+            Some(&text),
         ))
     } else {
         None
     };
-    say!("{text}");
+    if !DETAILS_TECHNICAL_SHOWN.load(std::sync::atomic::Ordering::Relaxed) {
+        say!("{text}");
+    }
     json_extra(&format!(",\"report\":{}", jq(&text)));
     if let Some(j) = about_json {
         json_extra(&j);
@@ -5480,6 +5501,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("warning: {w}");
             }
             SCRY_MINIMAL.store(!details && !json, std::sync::atomic::Ordering::Relaxed);
+            let _progress = {
+                use std::io::IsTerminal;
+                sigil::tty_progress::enable_if(details && !json && std::io::stderr().is_terminal())
+            };
             verify_cmd(
                 input,
                 pass.or(pass_file),

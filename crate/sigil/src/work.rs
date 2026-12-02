@@ -573,6 +573,7 @@ pub fn scry_facets(input: &Path) -> Result<Vec<Facet>> {
     let mut remain = head.orig_total;
     let mut orig_off = 0u64;
     for i in 0..head.stars {
+        crate::tty_progress::part(i + 1, head.stars);
         let mut lenb = [0u8; 8];
         reader
             .read_exact(&mut lenb)
@@ -660,6 +661,7 @@ pub fn index_pack(input: &Path) -> Result<(WorkHead, Vec<StarLoc>)> {
     let mut remain = head.orig_total;
     let mut orig_off = 0u64;
     for i in 0..head.stars {
+        crate::tty_progress::part(i + 1, head.stars);
         let mut lenb = [0u8; 8];
         if f.read_exact(&mut lenb).is_err() {
             break;
@@ -773,6 +775,7 @@ pub fn check_pack_headers(input: &Path) -> Result<PackHeaderCheck> {
     let mut bad_headers = Vec::new();
     let mut digests: Vec<[u8; 32]> = Vec::new();
     for i in 0..head.stars {
+        crate::tty_progress::part(i + 1, head.stars);
         let mut lenb = [0u8; 8];
         if f.read_exact(&mut lenb).is_err() {
             break;
