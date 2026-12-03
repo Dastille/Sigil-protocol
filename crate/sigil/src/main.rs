@@ -777,6 +777,8 @@ enum Cmd {
         json: bool,
     },
     /// Extra pieces: keep raining until the far side has any k. Alias: rain.
+    ///
+    /// Warns when the archive is not locked: anyone holding one piece, or some Channel packets, can read parts of it.
     #[command(visible_alias = "rain")]
     Deluge {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr. Not with --watch
@@ -5877,6 +5879,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     "answered report: wrote {n} missing packets → {}",
                     output.display()
                 );
+                warn_if_unlocked_pieces(&data, "some of these packets");
                 dispatch(&output, &rsync, &rclone, wormhole, false)?;
                 return Ok(());
             }
@@ -5945,6 +5948,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 say!("{}", channel_spare_line(data.len() as u64, count));
                 say!("far side: sigil gather -o rebuilt.sg1 <folder>");
+                warn_if_unlocked_pieces(&data, "some of these packets");
                 dispatch(&output, &rsync, &rclone, wormhole, false)?;
             } else {
                 let from = match from {
@@ -6027,6 +6031,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     say!("far side can: sigil gather --watch -o rebuilt.sg1 <folder>");
                     dispatch(&output, &rsync, &rclone, wormhole, false)?;
                 }
+                warn_if_unlocked_pieces(&data, "one of these pieces");
             }
         }
         Cmd::Gather {
@@ -8026,8 +8031,9 @@ fn run_kit(cmd: KitCmd) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Warning for `frost place` / `scatter` when the archive has no Ward (no passphrase and
-/// no encrypt-to key): each piece carries the plain header (name) and a slice of the data.
+/// Warning for `frost place` / `scatter` / `deluge` / Channel mana when the archive has no
+/// Ward (no passphrase and no encrypt-to key): each piece or packet can show the name and
+/// parts of the data.
 const UNLOCKED_PIECES_WARNING: &str = "this archive is not locked. Anyone holding just {who} \
 can read parts of it and see its name. To keep it private, seal it again with a passphrase \
 (--pass -) or with --to KEY, and spread that copy instead.";

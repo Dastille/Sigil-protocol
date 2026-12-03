@@ -29,6 +29,11 @@
   parts of it and see its name. `--json` adds `"locked"` and, when it is `false`, the
   same `"warning"` text. Pieces written and exit codes are unchanged; a locked archive gets
   no warning.
+- `sigil deluge` and Channel mana (`deluge --channel`, including `--answer`) now give the
+  same warning when the archive is not locked: anyone holding one piece, or some packets,
+  can read parts of it and see its name. `--json` adds `"locked"` and, when it is `false`,
+  the same `"warning"` text. Pieces or packets written and exit codes are unchanged; a
+  locked archive gets no warning.
 - Commands that read a Sigil Archive (`scry`, `verify`, `unseal`, `mend`,
   and also `show`, `open`, `scatter`, `dispatch`, `overture`, `sign`,
   `seal-folder-names`) on an empty file, a file too short to hold a Sigil

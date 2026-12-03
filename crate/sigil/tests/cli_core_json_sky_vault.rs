@@ -143,9 +143,12 @@ fn deluge_keygen_seal_folder_names_as_json() {
     let (c, _, e) = run(&d, &["seal", "a", "-o", "a.sg1"]);
     assert_eq!(c, 0, "{e}");
     let j = json(&d, &["deluge", "a.sg1", "-o", "rain", "--json"], 0);
-    assert_eq!(
-        j,
-        "{\"ok\":true,\"cmd\":\"deluge\",\"exit\":0,\"output\":\"rain\"}\n"
+    // An unlocked archive adds "locked":false and the warning text (cli_deluge_unlocked_warning.rs).
+    assert!(
+        j.starts_with(
+            "{\"ok\":true,\"cmd\":\"deluge\",\"exit\":0,\"output\":\"rain\",\"locked\":false,\"warning\":\""
+        ),
+        "{j}"
     );
     let (c, _, e) = run(&d, &["deluge", "a.sg1", "-o", "r2", "--json", "--watch"]);
     assert_eq!(c, 2, "{e}");
