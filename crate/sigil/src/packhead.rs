@@ -2117,6 +2117,252 @@ fn resync_with<S: Src>(src: &mut S, rebuild_list: bool) -> Result<PackLayout> {
     })
 }
 
+/// How far (each way) [`resync_shifted`] looks for the next part when bytes were
+/// inserted into or deleted from a part: 1 MiB.
+const SHIFT_SLACK: u64 = 1 << 20;
+
+/// Read a large-file pack whose parts changed length because bytes were inserted
+/// into or deleted from one of them (a dropped or repeated block in a copy, a
+/// transfer that skipped bytes). Decoder-only; nothing on disk is changed and the
+/// `.sg1` format is the same.
+///
+/// The head at byte 0 must parse and the SGFC list must end the file. Each part's
+/// length prefix says where the next part should start. When the next part's frame
+/// is not there, it is looked for within [`SHIFT_SLACK`] either side of that spot:
+/// a frame (`length` then `SGIL`) whose star header carries the SHA-256 the list
+/// names for that part. The part in between keeps its declared length in
+/// [`PackLayout::cut`]; it may now be shorter or longer, and the part's own repair
+/// (which re-aligns shards on their own headers) and checks decide whether it
+/// opens. Refused: a frame not found or confirmed, a part more than half cut or
+/// more than [`SHIFT_SLACK`] longer than declared, anything left over. Bounded:
+/// one pass over at most `stars` frames, 64 MiB of searching in total, 64 magic
+/// hits per search.
+pub(crate) fn resync_shifted<S: Src>(src: &mut S) -> Result<PackLayout> {
+    let size = src.size();
+    let (limit, list) = find_facet_list(src)?;
+    let n = u32::try_from(list.len()).map_err(|_| msg("the part list is too long; refusing"))?;
+    if n == 0 || u64::from(n).saturating_mul(8 + MIN_STAR_BYTES) > size {
+        return Err(msg("the part list names more parts than the file can hold"));
+    }
+    // The head at byte 0, when it still parses and agrees with the list.
+    let mut hb = vec![0u8; MAX_HEAD.min(size) as usize];
+    src.read_at(0, &mut hb)?;
+    let mut cur = std::io::Cursor::new(&hb[..]);
+    let parsed = read_head(&mut cur).ok().filter(|h| h.stars == n);
+    let head_len = cur.position();
+    let head_lost = parsed.is_none();
+    let max_star = match &parsed {
+        Some(h) => resync_max_star(h.chunk_size),
+        None => MAX_STAR_SCAN,
+    };
+    let mut stars: Vec<(u64, u64)> = Vec::with_capacity(n as usize);
+    let mut cut: Vec<(usize, u64)> = Vec::new();
+    let mut searched = 0u64;
+    let matches = |src: &mut S, p: u64, want: &[u8; 32]| -> bool {
+        frame_at(src, p, limit, max_star).is_some()
+            && star_header(src, p + 8, PEEK.min(limit - p - 8)).is_ok_and(|(d, _, _)| d == *want)
+    };
+    // Look for the frame of the part with SHA-256 `want` in `[lo, hi)`; the match
+    // nearest `near` wins.
+    let mut find =
+        |src: &mut S, lo: u64, hi: u64, near: u64, want: &[u8; 32]| -> Result<Option<u64>> {
+            let mut best: Option<u64> = None;
+            let mut hits = 0u32;
+            let mut q = lo;
+            let mut win = vec![0u8; SCAN_BLOCK as usize + 3];
+            while q < hi {
+                let take = ((hi - q).min(SCAN_BLOCK) + 3).min(limit - q) as usize;
+                searched = searched.saturating_add(take as u64);
+                if searched > MAX_FRAMING_SCAN_BYTES {
+                    return Err(msg("shifted part search ran past its byte limit; refusing"));
+                }
+                crate::repair_ctl::check()?;
+                win.resize(take, 0);
+                src.read_at(q, &mut win)?;
+                let mut j = 0usize;
+                while let Some(k) = win[j..].windows(4).position(|w| w == STAR_MAGIC) {
+                    let at = q + (j + k) as u64;
+                    j += k + 1;
+                    hits += 1;
+                    if hits > MAX_MAGIC_HITS {
+                        return Err(msg(
+                            "shifted part search found too many candidates; refusing",
+                        ));
+                    }
+                    let Some(p) = at.checked_sub(8) else { continue };
+                    if p >= lo
+                        && matches(src, p, want)
+                        && best.is_none_or(|b| p.abs_diff(near) < b.abs_diff(near))
+                    {
+                        best = Some(p);
+                    }
+                }
+                q = q.saturating_add(SCAN_BLOCK);
+            }
+            Ok(best)
+        };
+    let mut pos;
+    if head_lost {
+        // The head and the front of part 0 are gone: part 0 is whatever comes before
+        // part 1's frame. A one-part pack has nothing to anchor on.
+        if n < 2 {
+            return Err(msg(
+                "the pack head is damaged and there is no second part to anchor on; refusing",
+            ));
+        }
+        let p1 = find(
+            src,
+            0,
+            limit.min(max_star.saturating_add(1 << 20)),
+            0,
+            &list[1],
+        )?
+        .filter(|&p| p >= MIN_STAR_BYTES)
+        .ok_or_else(|| msg("the pack head is damaged and part 2 could not be found; refusing"))?;
+        stars.push((0, p1));
+        cut.push((0, p1));
+        pos = p1;
+    } else {
+        pos = head_len;
+    }
+    for i in u32::from(head_lost)..n {
+        if i & 255 == 0 {
+            crate::repair_ctl::check()?;
+        }
+        let gone = || {
+            msg(format!(
+                "part {} of {n} could not be found; refusing",
+                i + 1
+            ))
+        };
+        let Some(len) = frame_at(src, pos, limit, max_star) else {
+            return Err(gone());
+        };
+        if !matches(src, pos, &list[i as usize]) {
+            return Err(gone());
+        }
+        let s = pos + 8;
+        let end = s.saturating_add(len);
+        if i + 1 == n {
+            if end == limit {
+                stars.push((s, len));
+            } else if limit > s
+                && limit - s >= len / 2
+                && limit - s <= len.saturating_add(SHIFT_SLACK)
+            {
+                stars.push((s, limit - s));
+                cut.push((i as usize, len));
+            } else {
+                return Err(msg(format!(
+                    "part {} of {n} changed length too much; refusing",
+                    i + 1
+                )));
+            }
+            pos = limit;
+            break;
+        }
+        let want = list[(i + 1) as usize];
+        if end < limit && matches(src, end, &want) {
+            stars.push((s, len));
+            pos = end;
+            continue;
+        }
+        // Bytes were inserted into or deleted from part i: the next frame is near `end`.
+        let lo = end.saturating_sub(SHIFT_SLACK).max(s + MIN_STAR_BYTES);
+        let hi = end.saturating_add(SHIFT_SLACK).min(limit);
+        let p = find(src, lo, hi, end, &want)?
+            .filter(|&p| p >= s + MIN_STAR_BYTES)
+            .ok_or_else(|| {
+                msg(format!(
+                "part {} of {n} changed length and part {} could not be found after it; refusing",
+                i + 1,
+                i + 2
+            ))
+            })?;
+        let span = p - s;
+        if span.saturating_mul(2) < len {
+            return Err(msg(format!(
+                "part {} of {n} lost more than half its bytes; refusing",
+                i + 1
+            )));
+        }
+        stars.push((s, span));
+        cut.push((i as usize, len));
+        pos = p;
+    }
+    if stars.len() != n as usize || pos != limit {
+        return Err(msg("pack parts do not reach the end of the file; refusing"));
+    }
+    if cut.is_empty() {
+        return Err(msg("no part changed length; refusing"));
+    }
+    let first_whole = (0..stars.len()).find(|k| !cut.iter().any(|&(j, _)| j == *k));
+    let guard = first_whole.and_then(|k| star_guard(src, stars[k].0, stars[k].1));
+    let (head, head_bytes, source) = match parsed {
+        Some(h) => {
+            hb.truncate(head_len as usize);
+            (h, hb, HeadSource::Intact)
+        }
+        None => {
+            // Any one intact guard holds the whole head; otherwise rebuild it the way
+            // a lost head is rebuilt from the list and the parts' own headers.
+            let from_guard = guard.as_ref().and_then(|g| {
+                let h = read_head_from_bytes(&g.head).ok()?;
+                (h.stars == n).then(|| (h, g.head.clone(), HeadSource::Guard))
+            });
+            match from_guard {
+                Some(t) => t,
+                None => {
+                    let mut hdrs = Vec::with_capacity(stars.len());
+                    for (k, &(o, l)) in stars.iter().enumerate() {
+                        crate::repair_ctl::check()?;
+                        let (d, ol, name) = star_header(src, o, l)?;
+                        if d != list[k] {
+                            return Err(msg("a part does not match the part list; refusing"));
+                        }
+                        hdrs.push((ol, name));
+                    }
+                    let total = hdrs.iter().try_fold(0u64, |a, (l, _)| a.checked_add(*l));
+                    let total = total.ok_or_else(|| msg("the part lengths overflow"))?;
+                    let chunk_size =
+                        hdrs.iter()
+                            .map(|(l, _)| *l)
+                            .max()
+                            .unwrap_or(0)
+                            .clamp(64 * 1024, u32::MAX as u64) as u32;
+                    let name = hdrs
+                        .first()
+                        .and_then(|(_, nm)| name_from_star0(nm))
+                        .unwrap_or_default();
+                    let h = WorkHead {
+                        version: 2,
+                        chunk_size,
+                        orig_total: total,
+                        name,
+                        stars: n,
+                        overture: choose_overture(n, total, chunk_size, DEFAULT_OVERTURE_MB),
+                    };
+                    let hb2 = head_to_bytes(&h);
+                    (h, hb2, HeadSource::FacetList)
+                }
+            }
+        }
+    };
+    Ok(PackLayout {
+        head,
+        head_bytes,
+        stars,
+        trailer_off: limit,
+        trailer: Trailer::Valid(list),
+        source,
+        guarded: guard.is_some(),
+        pack_id: guard.map_or([0u8; 16], |g| g.pack_id),
+        facets_rebuilt: false,
+        framing_rebuilt: true,
+        cut,
+    })
+}
+
 /// Lay out the pack at `path` (see [`layout`]).
 pub(crate) fn layout_path(path: &Path) -> Result<PackLayout> {
     layout(&mut FileSrc::open(path)?)
@@ -2928,6 +3174,134 @@ pub(crate) mod tests {
         let (rep, fixed) = mend(&dir, &bad);
         assert_eq!(rep.head, HeadSource::Guard);
         assert_eq!(fixed, pack);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn mend_result(dir: &Path, bytes: &[u8]) -> std::result::Result<Vec<u8>, String> {
+        let p = dir.join("sh-in.sg1");
+        let o = dir.join("sh-out.sg1");
+        let _ = std::fs::remove_file(&o);
+        std::fs::write(&p, bytes).unwrap();
+        match mend_pack_path(&p, &o, false) {
+            Ok(_) => Ok(std::fs::read(&o).unwrap()),
+            Err(e) => {
+                assert!(!o.exists(), "no output on failure");
+                assert!(!dir.join("sh-out.sg1.mend-part").exists(), "no part file");
+                Err(e.to_string())
+            }
+        }
+    }
+
+    #[test]
+    fn shifted_pack_heals_inserted_and_deleted_bytes_and_a_dropped_front_byte_exact() {
+        let dir = tmp("shifted-heal");
+        let pack = new_pack(&dir, "plain.bin", None, crate::Mode::Reflection);
+        let sp = star_ranges(&pack);
+        let want = plain();
+        let mid = |i: usize| (sp[i].0 + sp[i].1) / 2;
+        let mut cases: Vec<(&str, Vec<u8>)> = Vec::new();
+        for i in 0..sp.len() {
+            let mut ins = pack.clone();
+            ins.insert(mid(i), 0x5a);
+            cases.push(("insert 1 byte", ins));
+            let mut del = pack.clone();
+            del.remove(mid(i));
+            cases.push(("delete 1 byte", del));
+        }
+        let mut ins100 = pack.clone();
+        ins100.splice(mid(1)..mid(1), [0xa5u8; 100]);
+        cases.push(("insert 100 bytes", ins100));
+        let mut del100 = pack.clone();
+        del100.drain(mid(2)..mid(2) + 100);
+        cases.push(("delete 100 bytes", del100));
+        // Several parts each lose or gain bytes.
+        let mut multi = pack.clone();
+        multi.drain(mid(2)..mid(2) + 7);
+        multi.insert(mid(1), 1);
+        cases.push(("two parts shifted", multi));
+        // The front goes: the head, a length and part of part 0.
+        for drop in [1usize, 40, 600, 2000] {
+            cases.push(("front dropped", pack[drop..].to_vec()));
+        }
+        for (what, bad) in cases {
+            let fixed = mend_result(&dir, &bad).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(
+                fixed, pack,
+                "{what}: mended pack is byte for byte the original"
+            );
+            assert_eq!(open(&dir, &fixed, None).unwrap(), want, "{what}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shifted_pack_stays_fail_closed_never_returns_other_bytes() {
+        let dir = tmp("shifted-closed");
+        let pack = new_pack(&dir, "plain.bin", None, crate::Mode::Reflection);
+        let sp = star_ranges(&pack);
+        let mid = |i: usize| (sp[i].0 + sp[i].1) / 2;
+        // 1. Swapped parts plus a shifted byte: refused.
+        let mut sw = pack.clone();
+        let a = pack[sp[1].0..sp[1].1].to_vec();
+        sw[sp[1].0..sp[1].1].copy_from_slice(&pack[sp[2].0..sp[2].1]);
+        sw[sp[2].0..sp[2].1].copy_from_slice(&a);
+        sw.insert(mid(0), 9);
+        assert!(mend_result(&dir, &sw).is_err());
+        // 2. A shifted byte and a corrupted facet digest: refused.
+        let mut bad = pack.clone();
+        bad.insert(mid(1), 9);
+        let n = bad.len();
+        bad[n - 32 * 3 - 1] ^= 0xff;
+        assert!(mend_result(&dir, &bad).is_err());
+        // 3. A whole part removed: refused.
+        let mut gone = pack.clone();
+        gone.drain(sp[1].0 - 8..sp[1].1);
+        assert!(mend_result(&dir, &gone).is_err());
+        // 4. More bytes inserted than the search looks across: refused.
+        let mut big = pack.clone();
+        big.splice(mid(1)..mid(1), vec![0x33u8; SHIFT_SLACK as usize + 4096]);
+        assert!(mend_result(&dir, &big).is_err());
+        // 5. A part that lost more than half its bytes: refused.
+        let mut half = pack.clone();
+        half.drain(sp[1].0 + 64..sp[1].0 + 64 + (sp[1].1 - sp[1].0) * 3 / 4);
+        assert!(mend_result(&dir, &half).is_err());
+        // 6. A shifted byte in an otherwise clean copy where the part list is gone: refused.
+        let mut nolist = pack.clone();
+        nolist.insert(mid(1), 9);
+        let n = nolist.len();
+        nolist[n - 60..].fill(0);
+        assert!(mend_result(&dir, &nolist).is_err());
+        // 7. Seeded property: random shifts and cuts give the original pack or a refusal.
+        let mut x = 0x9e3779b97f4a7c15u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for _ in 0..24 {
+            let mut b = pack.clone();
+            for _ in 0..(1 + next() % 3) {
+                let at = 1 + (next() as usize) % (b.len() - 2);
+                match next() % 3 {
+                    0 => b.insert(at, next() as u8),
+                    1 => {
+                        b.remove(at);
+                    }
+                    _ => {
+                        let e = (at + 1 + (next() as usize) % 300).min(b.len());
+                        b.drain(at..e);
+                    }
+                }
+            }
+            if let Ok(fixed) = mend_result(&dir, &b) {
+                assert_eq!(
+                    open(&dir, &fixed, None).unwrap(),
+                    plain(),
+                    "a shifted pack mends to the original bytes or is refused"
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

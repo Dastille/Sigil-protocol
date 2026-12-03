@@ -111,6 +111,35 @@ clean full-length pack or refuses. The default `scry` stays a label peek: it
 never calls a cut it cannot classify "NOT recoverable", and when it sees a part
 cut short it says so and points to `sigil scry --details`. No format change.
 
+## Inserted, deleted or dropped bytes (mend only)
+
+Bytes that were inserted into or deleted from a large file's pack (a block repeated
+or skipped by a copy tool, a transfer that dropped a few bytes) shift everything
+after them, so the length frames no longer point at the next part. The same goes
+for bytes dropped from the very front of the file, which take the head, the first
+length and the front of part 0 with them. `sigil mend` handles both after the
+ordinary layout has failed to produce a pack that mends:
+
+- The part list at the end of the file (`SGFC`) must be intact. It gives the part
+  count and the SHA-256 of each part, in order.
+- Each part's length frame says where the next frame should start. When the next
+  frame is not there, `mend` looks up to 1 MiB either side of that spot for a frame
+  (a length, then a star magic) whose star header carries the SHA-256 the list names
+  for that part. The nearest match wins. A part that lost more than half its bytes,
+  or grew by more than 1 MiB, is refused.
+- When the front is gone, part 0 is whatever comes before part 1's frame. The head
+  is restored byte for byte from any one intact guard, or rebuilt from the list and
+  the parts' own headers as for any other lost head.
+- Each part is then mended on its own (the part's own repair re-aligns its shards on
+  their own headers) and must pass its own checks and match the list, or nothing is
+  written. Swapped parts, a missing part, a damaged list and an unconfirmable frame
+  are all refused. Scans are bounded: 64 MiB in total, 64 magic hits per search.
+
+The `.sg1` format is unchanged and `mend` writes the same pack a clean write would.
+How many shifted spots one part survives is set by that part's own repair data: each
+inserted or deleted run spoils the shard it lands in, so a part opens while that
+count is within its repair shards.
+
 ## Guards in new packs
 
 Every pack written from now on puts a guard right after each star's seal, inside

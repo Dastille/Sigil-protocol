@@ -24,6 +24,11 @@
 
 ### Safety
 
+- `sigil mend` now repairs a large-file Sigil Archive (over 4 MiB) that has had bytes inserted or
+  deleted inside it, or dropped from its front. Before, one inserted or deleted byte in a
+  multi-MiB file, or a few hundred bytes dropped from the front, made `mend` refuse. It
+  finds each part again by its own header and the part list, mends each part, and writes
+  nothing unless every part checks out. Format unchanged. [docs/PACK-HEAD-REPAIR.md](docs/PACK-HEAD-REPAIR.md).
 - `sigil frost place` and `sigil scatter` now warn on stderr when the archive is not
   locked (no passphrase and no encrypt-to key): anyone holding one drive or piece can read
   parts of it and see its name. `--json` adds `"locked"` and, when it is `false`, the
