@@ -213,7 +213,7 @@ On disk a star is `stars/ab/<sha256>.sg1` and a version is `versions/vN.sg1`; th
 unchanged. What *you* see goes by the names in the card / CHART:
 
 ```sh
-sigil ls Sky                    # every list name, size, short fingerprint (MISSING star flagged)
+sigil ls Sky                    # every list name, size, short fingerprint (missing files flagged)
 sigil ls Sky docs/              # only names under docs/
 sigil ls Sky docs/a.txt         # walk into that member (nest / breadcrumb), trail starts at docs/a.txt
 sigil ls notes.txt.sigil        # versions as  notes.txt@v1  notes.txt@v2 (tip) …

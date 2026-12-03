@@ -108,11 +108,17 @@ pub fn health_from_mark_scry(line: &str, bad: Option<&str>) -> Option<Health> {
             hurt.push(format!("{} of {} pieces lost", p.total - p.live, p.total));
         }
     }
-    if field(line, "merkle").is_some_and(|m| m != "closed") {
+    let list_ok = field(line, "piece_list")
+        .map(|m| m == "complete")
+        .or_else(|| field(line, "merkle").map(|m| m == "closed" || m == "ok"));
+    if list_ok == Some(false) {
         hurt.push("piece list incomplete".to_string());
     }
-    if field(line, "keystone").is_some_and(|k| k != "intact") {
-        hurt.push("keystone damaged".to_string());
+    let headers_ok = field(line, "headers")
+        .map(|k| k == "intact")
+        .or_else(|| field(line, "keystone").map(|k| k == "intact"));
+    if headers_ok == Some(false) {
+        hurt.push("header copies damaged".to_string());
     }
     Some(if hurt.is_empty() {
         Health::Healthy
@@ -567,7 +573,7 @@ mod tests {
 
     #[test]
     fn mark_status_then_repair_budget() {
-        let line = "ok  v2  live=16/16 need=12 merkle=closed keystone=intact orig=2";
+        let line = "ok  v2  live=16/16 need=12 piece_list=complete headers=intact orig=2";
         let x = Extra {
             health: health_from_mark_scry(line, None),
             scry_line: Some(line),
@@ -589,7 +595,7 @@ mod tests {
 
     #[test]
     fn health_verdicts() {
-        let torn = "ok  v2  live=14/16 need=12 merkle=open keystone=intact orig=2";
+        let torn = "ok  v2  live=14/16 need=12 piece_list=incomplete headers=intact orig=2";
         assert_eq!(
             health_from_mark_scry(torn, None),
             Some(Health::NeedsRepair(

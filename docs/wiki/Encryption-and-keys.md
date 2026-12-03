@@ -24,7 +24,7 @@ $ sigil seal --pass-file my-pass.txt -o secret.sg1 photo.jpg
 inscribed 2270725 bytes → secret.sg1
 
 $ sigil scry secret.sg1
-ok  v3  live=16/16 need=12 merkle=closed keystone=intact label=private (name, size and fingerprint inside the lock)
+ok  v3  live=16/16 need=12 piece_list=complete headers=intact label=private (name, size and fingerprint inside the lock)
 attestation: none (no .sig beside this file)
 ```
 
@@ -97,7 +97,7 @@ without being able to read it:
 
 ```
 $ sigil mend secret-torn.sg1
-mended secret-torn.sg1 → secret-torn.mended.sg1 (live 16/16, need 12, merkle ok)
+mended secret-torn.sg1 → secret-torn.mended.sg1 (live 16/16, need 12, piece list complete)
 Your repaired copy is secret-torn.mended.sg1 (no -o given, so Sigil picked a new name next to the original). The damaged file was left as it is.
 To double-check the repaired copy: sigil verify secret-torn.mended.sg1
 

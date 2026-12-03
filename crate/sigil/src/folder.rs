@@ -1888,7 +1888,7 @@ pub fn mend_sealed_dir(input: &Path, output: &Path, soft: bool) -> Result<String
         w.write_all(&encode_sealed_head(ver, n, hlen)).map_err(io)?;
         packhead::copy_range(&mut healed, 0, hlen, &mut w)?;
         w.flush().map_err(io)?;
-        "ok"
+        "complete"
     } else {
         // A classic body is one in-memory seal (at most the `--chunk` it was sealed with).
         let mut body = vec![0u8; len as usize];
@@ -1906,9 +1906,9 @@ pub fn mend_sealed_dir(input: &Path, output: &Path, soft: bool) -> Result<String
         }
         fs::write(&part.0, encode_sealed(ver, n, &healed)).map_err(io)?;
         if crate::work::star_torn(&healed) {
-            "open"
+            "incomplete"
         } else {
-            "ok"
+            "complete"
         }
     };
     let mut fixed = Vec::new();
@@ -1932,7 +1932,7 @@ pub fn mend_sealed_dir(input: &Path, output: &Path, soft: bool) -> Result<String
         format!(", head {} rebuilt", fixed.join(" and "))
     };
     Ok(format!(
-        "mended {} → {} ({kind}, {n} files, body merkle {state}{head})",
+        "mended {} → {} ({kind}, {n} files, body piece list {state}{head})",
         input.display(),
         output.display()
     ))

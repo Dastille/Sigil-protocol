@@ -22,13 +22,13 @@ Here 200 KB in the middle of the file was overwritten with zeros, as a failing d
 
 ```
 $ sigil scry torn.sg1
-ok  v2  live=14/16 need=12 merkle=open keystone=intact orig=2270725 entropy=7988 name=photo.jpg
+ok  v2  live=14/16 need=12 piece_list=incomplete headers=intact orig=2270725 entropy=7988 name=photo.jpg
 attestation: none (no .sig beside this file)
 needs repair: 14/16 shards intact (need 12) (run: sigil mend torn.sg1)
 ```
 
 Two of the 16 pieces are damaged. 12 are needed and 14 are fine, so it can be repaired.
-`merkle=open` means the overall fingerprint no longer matches until it is repaired.
+`piece_list=incomplete` means the piece list no longer matches until it is repaired.
 
 Look before repairing (optional):
 
@@ -44,12 +44,12 @@ Repair:
 
 ```
 $ sigil mend torn.sg1
-mended torn.sg1 → torn.mended.sg1 (live 16/16, need 12, merkle ok)
+mended torn.sg1 → torn.mended.sg1 (live 16/16, need 12, piece list complete)
 Your repaired copy is torn.mended.sg1 (no -o given, so Sigil picked a new name next to the original). The damaged file was left as it is.
 To double-check the repaired copy: sigil verify torn.mended.sg1
 
 $ sigil verify torn.mended.sg1
-ok  v2  live=16/16 need=12 merkle=closed keystone=intact orig=2270725 entropy=7988 name=photo.jpg
+ok  v2  live=16/16 need=12 piece_list=complete headers=intact orig=2270725 entropy=7988 name=photo.jpg
 attestation: none (no .sig beside this file)
 ```
 
@@ -57,7 +57,7 @@ Run it again and Sigil picks the next free name rather than overwrite anything:
 
 ```
 $ sigil mend torn.sg1
-mended torn.sg1 → torn.mended-2.sg1 (live 16/16, need 12, merkle ok)
+mended torn.sg1 → torn.mended-2.sg1 (live 16/16, need 12, piece list complete)
 ```
 
 To choose the name yourself, add `-o fixed.sg1`.
@@ -72,7 +72,7 @@ out of time, `scry` exits **6** and says to run `sigil mend` to find out.)
 
 ```
 $ sigil scry rot.sg1
-damaged  v2  live=0/16 need=12 merkle=open keystone=intact orig=2270725 entropy=7988 name=photo.jpg
+damaged  v2  live=0/16 need=12 piece_list=incomplete headers=intact orig=2270725 entropy=7988 name=photo.jpg
 attestation: none (no .sig beside this file)
 damaged — run sigil mend rot.sg1 (0 of 16 shards intact, 12 needed; the deeper repair restores it)
 
@@ -93,7 +93,7 @@ Estimated time: under 10 seconds on a computer like the one this was measured on
 Nothing was written. To repair it: sigil mend rot.sg1
 
 $ sigil mend rot.sg1
-mended rot.sg1 → rot.mended.sg1 (live 16/16, need 12, merkle ok, soft salvage)
+mended rot.sg1 → rot.mended.sg1 (live 16/16, need 12, piece list complete, soft salvage)
 The quick repair was not enough, so Sigil used the deeper repair for bit rot. The result passed the full check (Merkle root and true name).
 Your repaired copy is rot.mended.sg1 (no -o given, so Sigil picked a new name next to the original). The damaged file was left as it is.
 To double-check the repaired copy: sigil verify rot.mended.sg1
@@ -162,10 +162,10 @@ If you have another copy of this Sigil (a backup, a USB stick), give both and Si
   sigil mend copyA.sg1 other-copy.sg1
 
 $ sigil mend copyA.sg1 copyB.sg1 -o fixed.sg1
-mended 2 copies → fixed.sg1 (good shards per copy: copyA.sg1 (11/16), copyB.sg1 (10/16); pooled 16/16, need 12; now live 16/16, merkle ok)
+mended 2 copies → fixed.sg1 (good shards per copy: copyA.sg1 (11/16), copyB.sg1 (10/16); pooled 16/16, need 12; now live 16/16, piece list complete)
 
 $ sigil verify fixed.sg1
-ok  v2  live=16/16 need=12 merkle=closed keystone=intact orig=2270725 entropy=7988 name=photo.jpg
+ok  v2  live=16/16 need=12 piece_list=complete headers=intact orig=2270725 entropy=7988 name=photo.jpg
 attestation: none (no .sig beside this file)
 ```
 
@@ -189,7 +189,7 @@ Repair: needs the deeper repair, and the damage is heavy: it may take longer and
 Estimated time: about 80 seconds on a computer like the one this was measured on (a rough guess, padded high).
 Working on it now. Nothing is written until the result passes the full check, and Ctrl-C stops without touching the original.
 Repairing… 5 seconds so far, about 70 seconds left. Ctrl-C stops safely.
-mended one.sg1 → one.mended.sg1 (live 44/44, need 33, merkle ok, soft salvage)
+mended one.sg1 → one.mended.sg1 (live 44/44, need 33, piece list complete, soft salvage)
 The quick repair was not enough, so Sigil used the deeper repair for bit rot. The result passed the full check (Merkle root and true name).
 ```
 

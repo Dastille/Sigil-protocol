@@ -111,7 +111,10 @@ fn ls_constellation_shows_names_not_hashes() {
     // missing star is flagged by name
     fs::remove_file(&star).unwrap();
     let o = ok(&dir, &["ls", "Sky"]);
-    assert!(o.contains("b.txt") && o.contains("MISSING star"), "{o}");
+    assert!(
+        o.contains("b.txt") && o.contains("missing") && !o.contains("star"),
+        "{o}"
+    );
     assert!(fails(&dir, &["ls", "Sky", "b.txt"]).contains("missing"));
     assert_ne!(
         before,

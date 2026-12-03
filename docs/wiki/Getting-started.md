@@ -56,7 +56,7 @@ $ stat -c '%s bytes  %n' photo.jpg photo.sg1 photo-strong.sg1
 
 ```
 $ sigil scry photo.sg1
-ok  v2  live=16/16 need=12 merkle=closed keystone=intact orig=2270725 entropy=7988 name=photo.jpg
+ok  v2  live=16/16 need=12 piece_list=complete headers=intact orig=2270725 entropy=7988 name=photo.jpg
 attestation: none (no .sig beside this file)
 ```
 
@@ -64,8 +64,8 @@ How to read it:
 
 - `ok` — the file is healthy.
 - `live=16/16 need=12` — all 16 pieces are intact, and 12 are needed.
-- `merkle=closed` — the overall fingerprint of the pieces matches.
-- `keystone=intact` — the spare copies of the file's header (its label) are fine.
+- `piece_list=complete` — every piece is present and the piece list matches the label.
+- `headers=intact` — the spare copies of the file's header (its label) are fine.
 - `attestation: none` — nobody has signed this Sigil (signing is optional).
 
 `sigil verify photo.sg1` does the same check. Neither needs a passphrase, and neither

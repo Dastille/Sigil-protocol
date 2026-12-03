@@ -54,7 +54,7 @@ $ sigil frost mend frost -o back.sg1
 frost mend 4527319 bytes → back.sg1
 
 $ sigil verify back.sg1
-ok  v3  live=16/16 need=8 merkle=closed keystone=intact label=private (name, size and fingerprint inside the lock)
+ok  v3  live=16/16 need=8 piece_list=complete headers=intact label=private (name, size and fingerprint inside the lock)
 attestation: none (no .sig beside this file)
 
 $ sigil unseal --pass-file my-pass.txt -o cold-back.jpg back.sg1
