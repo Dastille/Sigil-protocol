@@ -24,6 +24,17 @@
 
 ### Safety
 
+- Commands that read a Sigil Archive (`scry`, `verify`, `unseal`, `mend`,
+  and also `show`, `open`, `scatter`, `dispatch`, `overture`, `sign`,
+  `seal-folder-names`) on an empty file, a file too short to hold a Sigil
+  magic, or a key/identity file (`.sgk`, `.pub`, or the same bytes under any
+  name) now say so in one plain sentence and exit 1. They no longer print a
+  raw IO error (`failed to fill whole buffer`) or Keystone-damage wording
+  for those inputs. A missing path and a folder given in place of a file
+  were already plain on `scry` / `verify` / `unseal` / `mend`; `open` and
+  `scatter` now use the same wording (and `show` on a missing path no longer
+  prints a raw `os error`). The command writes nothing. No format change.
+
 - `sigil scry` (and `verify`) on a valid scatter piece (`.sgp`) is facts only
   and exits 0, the same as a valid Channel mana packet. It no longer prints a
   green-ish ✔ / "ok" (or `about.status` "this piece checks out") and then fails

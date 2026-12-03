@@ -4060,39 +4060,69 @@ fn mend_failed(input: &Path, why: &str) -> String {
     )
 }
 
-/// "Can't find X" for a missing input of inscribe / unseal / scry / verify / mend (exit 1,
-/// as before), checked before any passphrase prompt, key file or Ward is read.
-fn missing_input(cmd: &Cmd) -> Option<Box<dyn std::error::Error>> {
-    let inputs: Vec<&PathBuf> = match cmd {
-        Cmd::Seal { input, .. }
-        | Cmd::Unseal { input, .. }
+/// Refuse a mistaken input (exit 1) before any passphrase prompt, key file or
+/// Ward is read: a missing path for inscribe and for commands that read a Sigil
+/// Archive, and, for those archive-reading commands, an empty or too-short file
+/// or a key/identity file given in place of an archive. `seal` / `inscribe` only
+/// get the missing-path check (an empty file or a key can be sealed on purpose).
+fn early_input(cmd: &Cmd) -> Option<Box<dyn std::error::Error>> {
+    let (inputs, archive): (Vec<&PathBuf>, bool) = match cmd {
+        Cmd::Seal { input, .. } => (vec![input], false),
+        Cmd::Unseal { input, .. }
         | Cmd::Scry { input, .. }
-        | Cmd::Verify { input, .. } => vec![input],
-        Cmd::Mend { input, more, .. } => std::iter::once(input).chain(more).collect(),
+        | Cmd::Verify { input, .. }
+        | Cmd::Show { input, .. }
+        | Cmd::Open { input, .. }
+        | Cmd::Scatter { input, .. }
+        | Cmd::Dispatch { input, .. }
+        | Cmd::Overture { input, .. }
+        | Cmd::Sign { input, .. }
+        | Cmd::SealFolderNames { input, .. } => (vec![input], true),
+        Cmd::Mend { input, more, .. } => (std::iter::once(input).chain(more).collect(), true),
         _ => return None,
     };
-    inputs
-        .into_iter()
-        .find_map(|p| sigil::input_check::missing(p))
-        .map(|m| hinted_err(m, Vec::new(), 1))
+    for p in inputs {
+        if let Some(m) = sigil::input_check::missing(p) {
+            return Some(hinted_err(m, Vec::new(), 1));
+        }
+        if archive {
+            if let Some(m) = sigil::input_check::identity_as_archive(p) {
+                return Some(hinted_err(m, Vec::new(), 1));
+            }
+            if let Some(m) = sigil::input_check::too_short(p) {
+                return Some(hinted_err(m, Vec::new(), 1));
+            }
+        }
+    }
+    None
 }
 
 /// The input of a command that reads a Sigil Archive (unseal / scry / verify / mend), and
 /// whether a not-a-Sigil wording may apply (not a mend that pools more copies).
 fn read_input(cmd: &Cmd) -> Option<(PathBuf, bool)> {
     match cmd {
-        Cmd::Unseal { input, .. } | Cmd::Scry { input, .. } | Cmd::Verify { input, .. } => {
-            Some((input.clone(), true))
-        }
+        Cmd::Unseal { input, .. }
+        | Cmd::Scry { input, .. }
+        | Cmd::Verify { input, .. }
+        | Cmd::Show { input, .. }
+        | Cmd::Open { input, .. }
+        | Cmd::Scatter { input, .. }
+        | Cmd::Dispatch { input, .. }
+        | Cmd::Overture { input, .. }
+        | Cmd::Sign { input, .. }
+        | Cmd::SealFolderNames { input, .. } => Some((input.clone(), true)),
         Cmd::Mend { input, more, .. } => Some((input.clone(), more.is_empty())),
         _ => None,
     }
 }
 
-/// Reword three raw errors of a reading command, keeping each exit code: a folder given
-/// as the archive ("Is a directory"), a missing file, and a file with no header left that
-/// holds no Sigil marker at all (see [`sigil::input_check::not_a_sigil`]). Only the
-/// wording changes; the read and any repair already ran and failed. Other errors pass.
+/// Reword raw errors of a reading command: a folder given as the archive, a missing
+/// file, an empty or too-short file (including the raw `read_exact` "failed to fill
+/// whole buffer" string), a key/identity file given as an archive, and a file with no
+/// header left that holds no Sigil marker (see [`sigil::input_check::not_a_sigil`]).
+/// Empty, too-short, and identity mistakes use exit 1 (same as a missing path). Other
+/// rewords keep the exit code the read already produced. Only the wording changes;
+/// the read and any repair already ran and failed. Other errors pass.
 fn reword_input_error(
     e: Box<dyn std::error::Error>,
     ctx: Option<&(PathBuf, bool)>,
@@ -4119,6 +4149,28 @@ fn reword_input_error(
         if let Some(m) = sigil::input_check::missing(input) {
             return hinted_err(m, Vec::new(), code);
         }
+    }
+    if *single
+        && (msg.contains(sigil::input_check::FILL_BUFFER)
+            || msg.contains(sigil::input_check::NO_HEADER_LEFT))
+    {
+        if let Some(m) = sigil::input_check::identity_as_archive(input) {
+            return hinted_err(m, Vec::new(), 1);
+        }
+        if let Some(m) = sigil::input_check::too_short(input) {
+            return hinted_err(m, Vec::new(), 1);
+        }
+    }
+    if *single && msg.contains(sigil::input_check::FILL_BUFFER) {
+        // A file longer than the magic can still end mid-header. Never show the raw IO string.
+        return hinted_err(
+            format!(
+                "{} is too short to be a Sigil file.",
+                sigil::shown::name(&input.to_string_lossy())
+            ),
+            Vec::new(),
+            1,
+        );
     }
     if *single && msg.contains(sigil::input_check::NO_HEADER_LEFT) {
         if let Some(m) = sigil::input_check::not_a_sigil(input) {
@@ -4275,9 +4327,10 @@ fn try_parse_cli() -> Result<Cli, clap::Error> {
 
 fn main() {
     show_brand_banner();
-    // Parse once without asking for a passphrase, to refuse a missing input first.
+    // Parse once without asking for a passphrase, to refuse a missing, empty, too-short,
+    // or identity-as-archive input first.
     DEFER_PROMPT.store(true, std::sync::atomic::Ordering::Relaxed);
-    let early = try_parse_cli().ok().and_then(|c| missing_input(&c.cmd));
+    let early = try_parse_cli().ok().and_then(|c| early_input(&c.cmd));
     DEFER_PROMPT.store(early.is_some(), std::sync::atomic::Ordering::Relaxed);
     let mut cli = parse_cli();
     if let Some(p) = cli.identity_pass_file.take() {
