@@ -318,8 +318,8 @@ fn shred_makes_the_segment_unreadable_but_the_log_still_verifies_and_anchors_hol
     );
     assert!(
         o.contains("shred 5")
-            && o.contains("1 key record(s) destroyed")
-            && o.contains("1 ciphertext file(s) unlinked"),
+            && o.contains("1 key record destroyed")
+            && o.contains("1 ciphertext file unlinked"),
         "{o}"
     );
     assert!(
@@ -391,7 +391,7 @@ fn shred_makes_the_segment_unreadable_but_the_log_still_verifies_and_anchors_hol
     // mend has nothing to do for a shredded segment and does not report it missing
     let o = ok(&d, &["log", "mend", "ev"]);
     assert!(
-        o.contains("checked 3 segment(s), healed 0") && !o.contains("missing"),
+        o.contains("checked 3 segments, healed 0") && !o.contains("missing"),
         "{o}"
     );
     // shredding twice, or an entry that is not a segment, is an error and changes nothing
@@ -426,7 +426,7 @@ fn shred_range_and_the_honest_limit_of_a_restored_key_ring() {
     let ring_backup = fs::read(ring(&c)).unwrap();
     let ct2 = fs::read(seg(&c, 2)).unwrap();
     let o = ok(&d, &["log", "shred", "ev", "--from", "2", "--to", "4"]);
-    assert!(o.contains("segment(s) 2-4"), "{o}");
+    assert!(o.contains("segments 2-4"), "{o}");
     assert_eq!(read_keyed(&d, &[]), "batch 1\nbatch 5\nbatch 6\n");
     // The honest limit: someone who kept a copy of the key ring AND of the ciphertext before the
     // shred can still decrypt it by hand. sigil's own reads refuse, and verify says the shred is
@@ -443,13 +443,13 @@ fn shred_range_and_the_honest_limit_of_a_restored_key_ring() {
     assert!(o.contains("shred-key-present"), "{o}");
     // gc finishes the job (the same thing an interrupted shred needs)
     let dry = ok(&d, &["gc", "ev"]);
-    assert!(dry.contains("dead key(s)") && dry.contains("2-4"), "{dry}");
+    assert!(dry.contains("dead keys") && dry.contains("2-4"), "{dry}");
     assert!(
         fs::read(ring(&c)).unwrap() == ring_backup,
         "dry run changes nothing"
     );
     let r = ok(&d, &["gc", "ev", "--apply"]);
-    assert!(r.contains("removed") && r.contains("dead key(s)"), "{r}");
+    assert!(r.contains("removed") && r.contains("dead keys"), "{r}");
     assert_eq!(run(&d, &["log", "verify", "ev"]).0, 0);
     assert_eq!(read_keyed(&d, &[]), "batch 1\nbatch 5\nbatch 6\n");
 }
@@ -493,7 +493,7 @@ fn compaction_after_a_shred_drops_dead_files_and_keys_and_keeps_anchors() {
             "a.pub",
         ],
     );
-    assert!(o.contains("key record(s) destroyed"), "{o}");
+    assert!(o.contains("key record") && o.contains("destroyed"), "{o}");
     // only the merged segment (and its key) remain
     let live: Vec<u64> = (1..=8).filter(|s| seg(&c, *s).is_file()).collect();
     assert_eq!(live, vec![7]);
@@ -560,7 +560,7 @@ fn a_member_of_a_compaction_segment_can_only_be_shredded_with_its_siblings() {
     // all of them together: the merged file's key is destroyed and the file goes
     let o = ok(&d, &["log", "shred", "ev", "--from", "1", "--to", "4"]);
     assert!(
-        o.contains("1 key record(s) destroyed") && o.contains("1 ciphertext file(s) unlinked"),
+        o.contains("1 key record destroyed") && o.contains("1 ciphertext file unlinked"),
         "{o}"
     );
     assert!(!seg(&c, 5).exists());
@@ -579,7 +579,7 @@ fn plain_tombstone_then_compact_also_destroys_the_old_key_and_a_tombstone_can_be
     // the tombstoned segment is still on disk and keyed: shred hardens it
     assert!(seg(&c, 1).is_file());
     let o = ok(&d, &["log", "shred", "ev", "--seq", "1"]);
-    assert!(o.contains("1 key record(s) destroyed"), "{o}");
+    assert!(o.contains("1 key record destroyed"), "{o}");
     assert!(!seg(&c, 1).exists());
     // tombstone + compact: the key goes with the file
     ok(&d, &["log", "tombstone", "ev", "--seq", "2"]);
@@ -596,7 +596,7 @@ fn plain_tombstone_then_compact_also_destroys_the_old_key_and_a_tombstone_can_be
             "a.pub",
         ],
     );
-    assert!(o.contains("key record(s) destroyed"), "{o}");
+    assert!(o.contains("key record") && o.contains("destroyed"), "{o}");
     assert_eq!(read_keyed(&d, &[]), "batch 3\n");
     assert_eq!(
         run(&d, &["log", "verify", "ev", "--identity", "a.sgk"]).0,
@@ -634,7 +634,7 @@ fn compaction_crash_leaves_an_orphan_key_that_gc_reclaims() {
     assert_eq!(read_keyed(&d, &[]), "batch 1\nbatch 3\n");
     // the key of the merged file is only reclaimed together with its orphan file, never while an append could be mid-flight
     let r = ok(&d, &["gc", "ev", "--apply", "--temp-age", "0"]);
-    assert!(r.contains("dead key(s)"), "{r}");
+    assert!(r.contains("dead keys"), "{r}");
     let (code, o) = run(&d, &["log", "verify", "ev"]);
     assert_eq!(code, 0, "{o}");
     assert_eq!(read_keyed(&d, &[]), "batch 1\nbatch 3\n");

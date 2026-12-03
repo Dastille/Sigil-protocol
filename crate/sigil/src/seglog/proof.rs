@@ -425,11 +425,15 @@ impl ProofCheck {
                 "sealed entry (private INDEX; size and SHA-256 not disclosed by this proof)"
                     .to_string()
             }
-            Op::Seg => format!("segment, {} byte(s), sha {}", e.size, hex32(&e.sha)),
+            Op::Seg => format!(
+                "segment, {}, sha {}",
+                crate::pretty::count(e.size, "byte", "bytes"),
+                hex32(&e.sha)
+            ),
             Op::Compact { of } => format!(
-                "compaction of {}, {} byte(s), sha {}",
+                "compaction of {}, {}, sha {}",
                 fmt_ranges(of),
-                e.size,
+                crate::pretty::count(e.size, "byte", "bytes"),
                 hex32(&e.sha)
             ),
             Op::Tomb { del, shred, .. } => format!(
@@ -653,8 +657,8 @@ pub fn check_proof(p: &Proof, opts: &ProofCheckOpts) -> Result<ProofCheck> {
             }
             if sha != entry.sha || len != entry.size {
                 return Err(bad(format!(
-                    "the file is not this entry's bytes (entry: {} byte(s), sha {})",
-                    entry.size,
+                    "the file is not this entry's bytes (entry: {}, sha {})",
+                    crate::pretty::count(entry.size, "byte", "bytes"),
                     hex32(&entry.sha)
                 )));
             }

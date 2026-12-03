@@ -40,7 +40,7 @@ fn skipped_paths_are_listed_and_the_tome_is_still_written() {
     assert!(o.status.success(), "{out}\n{err}");
     // Empty folders are kept with the file details (the default), so not listed.
     assert!(
-        err.contains("WARNING: 3 path(s) in src are not packed"),
+        err.contains("WARNING: 3 paths in src are not packed"),
         "{err}"
     );
     for line in [
@@ -72,7 +72,7 @@ fn skipped_paths_are_listed_and_the_tome_is_still_written() {
     let o = sigil(&dir, &["inscribe", "src", "-o", "d.sg1", "--dotfiles"]);
     let (out, err) = text(&o);
     assert!(o.status.success(), "{out}\n{err}");
-    assert!(err.contains("WARNING: 1 path(s)"), "{err}");
+    assert!(err.contains("WARNING: 1 path"), "{err}");
     assert!(
         !err.contains(".env") && !err.contains("--dotfiles"),
         "{err}"

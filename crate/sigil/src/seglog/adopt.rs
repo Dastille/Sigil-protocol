@@ -117,13 +117,19 @@ impl AdoptReport {
             tail.push_str(&format!(", {} left in place", self.skipped.len()));
         }
         if self.ignored > 0 {
-            tail.push_str(&format!(", {} non-star file(s) ignored", self.ignored));
+            tail.push_str(&format!(
+                ", {} ignored",
+                crate::pretty::count(self.ignored as u64, "non-star file", "non-star files")
+            ));
         }
         if self.dry_run {
             tail.push_str("  (dry run: nothing changed)");
         } else {
             if self.removed > 0 {
-                tail.push_str(&format!("; removed {} original(s)", self.removed));
+                tail.push_str(&format!(
+                    "; removed {}",
+                    crate::pretty::count(self.removed as u64, "original", "originals")
+                ));
             }
             if let Some(r) = &self.root {
                 tail.push_str(&format!("  root {}…", &hex32(r)[..16]));

@@ -860,7 +860,9 @@ fn guard_hit_cap(size: u64) -> u64 {
 
 fn guard_budget_exceeded(hits: u64, off: u64, distinct_heads: usize) -> crate::Error {
     msg(format!(
-        "work pack guard scan limit reached after {hits} SGHG hit(s) and {distinct_heads} candidate head(s) at byte {off} (could not find an intact pack-head guard within the hit, candidate, and CPU budget); refusing"
+        "work pack guard scan limit reached after {} and {} at byte {off} (could not find an intact pack-head guard within the hit, candidate, and CPU budget); refusing",
+        crate::pretty::count(hits, "SGHG hit", "SGHG hits"),
+        crate::pretty::count(distinct_heads as u64, "candidate head", "candidate heads"),
     ))
 }
 

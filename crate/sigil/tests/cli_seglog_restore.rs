@@ -65,7 +65,7 @@ fn file_and_folder_restore_byte_exact_latest_version() {
         &d,
         &["log", "restore", "ev", "2024/notes.txt", "-o", "n.txt"],
     );
-    assert!(o.contains("1 file(s)"), "{o}");
+    assert!(o.contains("1 file"), "{o}");
     assert_eq!(fs::read(d.join("n.txt")).unwrap(), b"version two\n");
     // default output name; refuses to overwrite
     ok(&d, &["log", "restore", "ev", "top.txt"]);

@@ -169,7 +169,7 @@ fn erase_one_batch_of_a_compaction_segment() {
             "gdpr",
         ],
     );
-    assert!(out.contains("rewriting only segment file(s) 4"), "{out}");
+    assert!(out.contains("rewriting only segment file 4"), "{out}");
     // the old file is gone, the separate segment 5 is byte-identical
     assert!(!seg(&d, "ev", 4).exists());
     assert_eq!(fs::read(seg(&d, "ev", 5)).unwrap(), seg5);

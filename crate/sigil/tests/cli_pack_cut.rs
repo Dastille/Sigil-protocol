@@ -324,7 +324,7 @@ fn a_cut_pack_is_described_in_plain_words_everywhere() {
         let _ = std::fs::remove_file(d.join("m.sg1"));
         let t = text(&sigil(&d, &["mend", "x.sg1", "-o", "m.sg1"]));
         no_jargon(&t, what);
-        assert!(t.contains("healed 1 part(s):"), "{what}: {t}");
+        assert!(t.contains("healed 1 part:"), "{what}: {t}");
     }
     // Cuts that cannot be rebuilt say so in one plain sentence, with the part.
     for (what, bad) in [

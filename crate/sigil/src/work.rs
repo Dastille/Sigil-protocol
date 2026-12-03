@@ -1303,7 +1303,10 @@ pub fn pack_mend_summary(rep: &PackMendReport) -> String {
         parts.push("part list rebuilt".into());
     }
     if rep.guards_restored > 0 {
-        parts.push(format!("restored {} part guard(s)", rep.guards_restored));
+        parts.push(format!(
+            "restored {}",
+            crate::pretty::count(rep.guards_restored, "part guard", "part guards")
+        ));
     }
     match rep.head {
         crate::packhead::HeadSource::FacetList => {
@@ -1321,8 +1324,8 @@ pub fn pack_mend_summary(rep: &PackMendReport) -> String {
             .map(|i| i.saturating_add(1).to_string())
             .collect();
         parts.push(format!(
-            "healed {} part(s): {}",
-            rep.mended.len(),
+            "healed {}: {}",
+            crate::pretty::count(rep.mended.len() as u64, "part", "parts"),
             list.join(", ")
         ));
     } else if parts.is_empty() {
@@ -2424,14 +2427,14 @@ mod tests {
         r.mended = vec![1, 3];
         assert_eq!(
             crate::work::pack_mend_summary(&r),
-            "part lengths rebuilt; healed 2 part(s): 2, 4"
+            "part lengths rebuilt; healed 2 parts: 2, 4"
         );
         r.facets_rebuilt = true;
         r.head = HeadSource::Guard;
         r.guards_restored = 1;
         assert_eq!(
             crate::work::pack_mend_summary(&r),
-            "part lengths rebuilt; part list rebuilt; restored 1 part guard(s); file head restored from a guard copy; healed 2 part(s): 2, 4"
+            "part lengths rebuilt; part list rebuilt; restored 1 part guard; file head restored from a guard copy; healed 2 parts: 2, 4"
         );
     }
 

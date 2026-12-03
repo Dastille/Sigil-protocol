@@ -887,7 +887,7 @@ pub fn rows(a: &About) -> Vec<(&'static str, String)> {
             r.push(("What it is", format!("Codex: vault of a {of}{name}{count}")));
             match c.recipients {
                 Some(0) => r.push(("Locked", "new versions are not sealed to keys by default; each version keeps its own lock".into())),
-                Some(n) => r.push(("Locked", format!("new versions are sealed to {n} remembered identity key(s)"))),
+                Some(n) => r.push(("Locked", format!("new versions are sealed to {}", crate::pretty::count(n, "remembered identity key", "remembered identity keys")))),
                 None => {}
             }
         }

@@ -315,13 +315,22 @@ impl CompactReport {
         let mut s = format!("log compact {}  rule: {}\n", dir.display(), self.rule);
         for g in &self.groups {
             s.push_str(&format!(
-                "  merge segment file(s) {} → new segment {}: {} batch(es) [{}], {} plain bytes{}\n",
-                g.sources.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "),
+                "  merge {} {} → new segment {}: {} [{}], {} plain bytes{}\n",
+                crate::pretty::noun(g.sources.len() as u64, "segment file", "segment files"),
+                g.sources
+                    .iter()
+                    .map(|x| x.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 g.new_seq,
-                g.members.len(),
+                crate::pretty::count(g.members.len() as u64, "batch", "batches"),
                 fmt_ranges(&compress(&g.members)),
                 g.bytes,
-                if g.dropped.is_empty() { String::new() } else { format!("; drops deleted {}", fmt_ranges(&compress(&g.dropped))) }
+                if g.dropped.is_empty() {
+                    String::new()
+                } else {
+                    format!("; drops deleted {}", fmt_ranges(&compress(&g.dropped)))
+                }
             ));
         }
         for p in &self.purge {
@@ -344,11 +353,14 @@ impl CompactReport {
         }
         if self.apply {
             s.push_str(&format!(
-                "compacted: {} new segment(s), {} old file(s) erased{}, {} → {} sealed bytes{}\n",
-                self.groups.len(),
-                self.removed,
+                "compacted: {}, {} erased{}, {} → {} sealed bytes{}\n",
+                crate::pretty::count(self.groups.len() as u64, "new segment", "new segments"),
+                crate::pretty::count(self.removed, "old file", "old files"),
                 if self.keys_destroyed > 0 {
-                    format!(", {} key record(s) destroyed", self.keys_destroyed)
+                    format!(
+                        ", {} destroyed",
+                        crate::pretty::count(self.keys_destroyed, "key record", "key records")
+                    )
                 } else {
                     String::new()
                 },
@@ -360,9 +372,14 @@ impl CompactReport {
             ));
         } else if !(self.groups.is_empty() && self.purge.is_empty()) {
             s.push_str(&format!(
-                "dry run: nothing was changed. {} merge(s), {} file(s) to erase; re-run with --apply\n",
-                self.groups.len(),
-                self.purge.len() + self.groups.iter().map(|g| g.sources.len()).sum::<usize>()
+                "dry run: nothing was changed. {}, {} to erase; re-run with --apply\n",
+                crate::pretty::count(self.groups.len() as u64, "merge", "merges"),
+                crate::pretty::count(
+                    (self.purge.len() + self.groups.iter().map(|g| g.sources.len()).sum::<usize>())
+                        as u64,
+                    "file",
+                    "files"
+                )
             ));
         }
         s
@@ -391,7 +408,11 @@ fn describe_rule(o: &CompactOpts<'_>) -> String {
         v.push(format!("seq {a}-{b}"));
     }
     if let Some(f) = o.only_files {
-        v.push(format!("only segment file(s) {}", fmt_ranges(&compress(f))));
+        v.push(format!(
+            "only {} {}",
+            crate::pretty::noun(f.len() as u64, "segment file", "segment files"),
+            fmt_ranges(&compress(f))
+        ));
     }
     if v.is_empty() {
         "every live segment".into()

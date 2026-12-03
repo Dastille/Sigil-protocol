@@ -2383,7 +2383,7 @@ impl Listing {
         );
         if self.log.segkeys || st.tomb_count() + st.compact_count() > 0 {
             s.push_str(&format!(
-                "  [log={}:{} {} deleted, {} tombstone(s), {} compaction(s){}]",
+                "  [log={}:{} {} deleted, {}, {}{}]",
                 self.log.format,
                 if self.log.segkeys {
                     " per-segment keys,"
@@ -2391,8 +2391,8 @@ impl Listing {
                     ""
                 },
                 st.deleted_count(),
-                st.tomb_count(),
-                st.compact_count(),
+                crate::pretty::count(st.tomb_count(), "tombstone", "tombstones"),
+                crate::pretty::count(st.compact_count(), "compaction", "compactions"),
                 if self.log.segkeys {
                     format!(", {} shredded", st.shred_count())
                 } else {
@@ -2409,9 +2409,9 @@ impl Listing {
         }
         if !st.handovers().is_empty() {
             s.push_str(&format!(
-                "  [log={}: signer handed over {} time(s)]",
+                "  [log={}: signer handed over {}]",
                 self.log.format,
-                st.handovers().len()
+                crate::pretty::count(st.handovers().len() as u64, "time", "times")
             ));
         }
         s.push('\n');
@@ -2502,7 +2502,11 @@ impl Listing {
             })
             .sum();
         if pend > 0 {
-            s.push_str(&format!("{pend} byte(s) of deleted data are still on disk: `sigil log compact --apply` erases them\n"));
+            s.push_str(&format!(
+                "{} of deleted data {} still on disk: `sigil log compact --apply` erases them\n",
+                crate::pretty::count(pend, "byte", "bytes"),
+                if pend == 1 { "is" } else { "are" }
+            ));
         }
         s
     }
@@ -3167,7 +3171,7 @@ fn load(log: &Log, opts: &CheckOpts<'_>) -> Loaded {
                 "head-signer",
                 HEAD_FILE,
                 if chain.len() > 1 {
-                    format!("HEAD is signed by a different key than the log's signer at seq {} ({}…, after {} handover(s))", h.seq, &hex32(&want)[..16], chain.len() - 1)
+                    format!("HEAD is signed by a different key than the log's signer at seq {} ({}…, after {})", h.seq, &hex32(&want)[..16], crate::pretty::count((chain.len() - 1) as u64, "handover", "handovers"))
                 } else {
                     "HEAD is signed by a different key than the one pinned at init".to_string()
                 },
@@ -3340,8 +3344,8 @@ pub fn check(path: &Path, opts: &CheckOpts<'_>) -> Result<CheckReport> {
             "signer-handovers",
             "INDEX",
             format!(
-                "signer handed over {} time(s): {}… → {}… (each handover signed by the outgoing key; earlier HEADs, anchors and proofs stay valid)",
-                st.handovers().len(),
+                "signer handed over {}: {}… → {}… (each handover signed by the outgoing key; earlier HEADs, anchors and proofs stay valid)",
+                crate::pretty::count(st.handovers().len() as u64, "time", "times"),
                 &hex32(&pin)[..16],
                 &hex32(&last)[..16]
             ),
@@ -3352,11 +3356,15 @@ pub fn check(path: &Path, opts: &CheckOpts<'_>) -> Result<CheckReport> {
         .ok()
         .and_then(|m| m.extra.get("signer-added").cloned())
     {
+        let first = n
+            .parse::<u64>()
+            .map(|k| crate::pretty::count(k, "entry was", "entries were"))
+            .unwrap_or_else(|_| format!("{n} entries were"));
         rep.findings.push(fnd(
             Severity::Info,
             "signer-added",
             "CONTAINER",
-            format!("signer added after init (`log add-signer`): the first {n} entr(ies) were written unsigned; the signer vouched for them when it signed the HEAD covering them"),
+            format!("signer added after init (`log add-signer`): the first {first} written unsigned; the signer vouched for them when it signed the HEAD covering them"),
             None,
         ));
     }
@@ -3365,7 +3373,7 @@ pub fn check(path: &Path, opts: &CheckOpts<'_>) -> Result<CheckReport> {
             Severity::Info,
             "shreds",
             "INDEX",
-            format!("{} segment(s) crypto-shredded: their keys are destroyed, the entries (and every anchor) still verify", st.shred_count()),
+            format!("{} crypto-shredded: their keys are destroyed, the entries (and every anchor) still verify", crate::pretty::count(st.shred_count(), "segment", "segments")),
             None,
         ));
     }
@@ -3375,9 +3383,9 @@ pub fn check(path: &Path, opts: &CheckOpts<'_>) -> Result<CheckReport> {
             "tombstones",
             "INDEX",
             format!(
-                "{} segment(s) deleted by {} tombstone(s) (log={})",
-                st.deleted_count(),
-                st.tomb_count(),
+                "{} deleted by {} (log={})",
+                crate::pretty::count(st.deleted_count(), "segment", "segments"),
+                crate::pretty::count(st.tomb_count(), "tombstone", "tombstones"),
                 log.format
             ),
             None,
@@ -3388,7 +3396,14 @@ pub fn check(path: &Path, opts: &CheckOpts<'_>) -> Result<CheckReport> {
             Severity::Info,
             "compactions",
             "INDEX",
-            format!("{} compaction segment(s); original entries stay in the INDEX, their anchors still verify", st.compact_count()),
+            format!(
+                "{}; original entries stay in the INDEX, their anchors still verify",
+                crate::pretty::count(
+                    st.compact_count(),
+                    "compaction segment",
+                    "compaction segments"
+                )
+            ),
             None,
         ));
     }
@@ -3443,8 +3458,9 @@ pub fn check(path: &Path, opts: &CheckOpts<'_>) -> Result<CheckReport> {
                 "deleted-data",
                 subject.clone(),
                 format!(
-                    "compaction segment {} still contains deleted segment(s) {} ({} bytes of plain data)",
+                    "compaction segment {} still contains deleted {} {} ({} bytes of plain data)",
                     e.seq,
+                    crate::pretty::noun(dirty.len() as u64, "segment", "segments"),
                     fmt_ranges(&compress(&dirty)),
                     dirty.iter().map(|m| st.size_of(*m)).sum::<u64>()
                 ),

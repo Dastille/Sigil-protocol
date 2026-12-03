@@ -71,7 +71,7 @@ fn folder_adopted_in_natural_order_and_originals_removed() {
     // dry run changes nothing
     let plan = ok(&d, &["log", "adopt", "ev", "pile", "--dry-run"]);
     assert!(
-        plan.contains("would adopt 3") && plan.contains("1 non-star file(s) ignored"),
+        plan.contains("would adopt 3") && plan.contains("1 non-star file ignored"),
         "{plan}"
     );
     assert_eq!(index(&d).lines().count(), 1, "dry run wrote INDEX");
@@ -79,7 +79,7 @@ fn folder_adopted_in_natural_order_and_originals_removed() {
 
     let out = ok(&d, &["log", "adopt", "ev", "pile"]);
     assert!(
-        out.contains("adopted 3") && out.contains("removed 3 original(s)"),
+        out.contains("adopted 3") && out.contains("removed 3 originals"),
         "{out}"
     );
     assert!(!s1.exists() && !s2.exists() && !s10.exists());

@@ -150,7 +150,7 @@ fn atlas_bag_deep_read() {
         assert!(t.contains("\"beyond_repair\":1"), "{t}");
         assert!(!t.contains("\"health\":\"healthy\""), "{t}");
         assert!(
-            t.contains("NOT recoverable: 1 star(s) beyond repair"),
+            t.contains("NOT recoverable: 1 star beyond repair"),
             "text agrees: {t}"
         );
     }

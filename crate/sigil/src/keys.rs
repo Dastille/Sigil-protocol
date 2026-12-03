@@ -594,7 +594,7 @@ pub struct SgtoEdit<'a> {
     pub replace: bool,
     /// Drop the X25519 records of these recipients (matched by their 8-byte hint).
     pub remove: &'a [PublicIdentity],
-    /// Drop the passphrase record(s).
+    /// Drop the passphrase records.
     pub drop_pass: bool,
     /// Wrap the CEK for these recipients too (skipped when already a recipient).
     pub add: &'a [PublicIdentity],

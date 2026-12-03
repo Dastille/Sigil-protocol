@@ -65,7 +65,7 @@ impl GcKind {
             GcKind::Temp => "temp file",
             GcKind::StaleStaging => "stale staging",
             GcKind::EmptyDir => "empty folder",
-            GcKind::DeadKey => "dead key(s)",
+            GcKind::DeadKey => "dead keys",
         }
     }
 }
@@ -166,7 +166,10 @@ impl GcReport {
                 i.bytes
             ));
         }
-        s.push_str(&format!("  kept {} referenced member(s)\n", self.kept));
+        s.push_str(&format!(
+            "  kept {}\n",
+            crate::pretty::count(self.kept, "referenced member", "referenced members")
+        ));
         for l in &self.left {
             let rel = l.strip_prefix(&self.root).unwrap_or(l);
             s.push_str(&format!("  left alone: {}\n", rel.display()));
@@ -179,9 +182,9 @@ impl GcReport {
             s.push_str("nothing to reclaim\n");
         } else if self.apply {
             s.push_str(&format!(
-                "reclaimed {} of {} item(s), {} bytes\n",
+                "reclaimed {} of {}, {} bytes\n",
                 self.removed_count(),
-                n,
+                crate::pretty::count(n as u64, "item", "items"),
                 self.items
                     .iter()
                     .filter(|i| i.removed)
@@ -190,8 +193,8 @@ impl GcReport {
             ));
         } else {
             s.push_str(&format!(
-                "dry run: nothing was changed. {} item(s), {} bytes could be reclaimed; re-run with --apply\n",
-                n,
+                "dry run: nothing was changed. {}, {} bytes could be reclaimed; re-run with --apply\n",
+                crate::pretty::count(n as u64, "item", "items"),
                 self.reclaimable_bytes()
             ));
         }
@@ -420,7 +423,9 @@ fn gc_log(dir: &Path, opts: &GcOpts<'_>) -> Result<GcReport> {
                         removed: false,
                     });
                     rep.notes.push(format!(
-                        "dead key record(s) for segment(s) {} in keys/{shard:04}.sg1",
+                        "dead {} for {} {} in keys/{shard:04}.sg1",
+                        crate::pretty::noun(seqs.len() as u64, "key record", "key records"),
+                        crate::pretty::noun(seqs.len() as u64, "segment", "segments"),
                         crate::seglog::fmt_ranges(&crate::seglog::compress(seqs))
                     ));
                 }
@@ -548,8 +553,8 @@ fn gc_vault(vdir: &Path, opts: &GcOpts<'_>) -> Result<GcReport> {
         let cold = vdir.join(container::COLD_DIR);
         if cold.is_dir() {
             rep.notes.push(format!(
-                "cold/ holds {} cold folder(s) (Frost Rune); gc never touches them",
-                entries(&cold).len()
+                "cold/ holds {} (Frost Rune); gc never touches them",
+                crate::pretty::count(entries(&cold).len() as u64, "cold folder", "cold folders")
             ));
         }
         stale_staging(vdir, opts, &mut rep);

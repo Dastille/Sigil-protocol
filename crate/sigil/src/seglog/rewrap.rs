@@ -67,8 +67,9 @@ impl RewrapReport {
         let mut what = Vec::new();
         if self.shards > 0 {
             what.push(format!(
-                "{} segment key(s) in {} shard(s)",
-                self.records, self.shards
+                "{} in {}",
+                crate::pretty::count(self.records, "segment key", "segment keys"),
+                crate::pretty::count(self.shards, "shard", "shards")
             ));
         }
         if self.index_key {
@@ -87,7 +88,10 @@ impl RewrapReport {
             },
             what.join(" + "),
             if self.removed > 0 {
-                format!(", {} recipient record(s) removed", self.removed)
+                format!(
+                    ", {} removed",
+                    crate::pretty::count(self.removed, "recipient record", "recipient records")
+                )
             } else {
                 String::new()
             }

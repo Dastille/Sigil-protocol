@@ -91,7 +91,7 @@ fn constellation_remove_frees_star_but_keeps_shared_bytes() {
     assert!(star(&c, b"beta").is_file());
     // real remove
     let o = ok(&dir, &["constellation", "remove", "Sky", "b.txt"]);
-    assert!(o.contains("1 star file(s) freed"), "{o}");
+    assert!(o.contains("1 star file freed"), "{o}");
     assert!(
         !star(&c, b"beta").exists() && !star(&c, b"beta").parent().unwrap().exists(),
         "empty shard folder goes too"
@@ -100,11 +100,11 @@ fn constellation_remove_frees_star_but_keeps_shared_bytes() {
     assert!(!s.contains("b.txt") && !s.contains("MISSING"), "{s}");
     // a.txt and dir/d.txt share bytes: removing one keeps the star
     let o = ok(&dir, &["constellation", "remove", "Sky", "a.txt"]);
-    assert!(o.contains("0 star file(s) freed"), "{o}");
+    assert!(o.contains("0 star files freed"), "{o}");
     assert!(star(&c, b"alpha").is_file());
     // folder prefix
     let o = ok(&dir, &["constellation", "rm", "Sky", "dir/d.txt"]);
-    assert!(o.contains("1 star file(s) freed"), "{o}");
+    assert!(o.contains("1 star file freed"), "{o}");
     assert!(!star(&c, b"alpha").exists());
     // everything still restores
     ok(&dir, &["de-scribe", "-o", "out", "Sky.sigil"]);
@@ -126,7 +126,7 @@ fn constellation_remove_folder_prefix_and_keep_stars_then_gc() {
         &["constellation", "remove", "Sky", "dir/", "--keep-stars"],
     );
     assert!(
-        o.contains("2 name(s) off the list") && o.contains("0 star file(s) freed"),
+        o.contains("2 names off the list") && o.contains("0 star files freed"),
         "{o}"
     );
     assert!(star(&c, b"gamma").is_file(), "--keep-stars leaves the star");

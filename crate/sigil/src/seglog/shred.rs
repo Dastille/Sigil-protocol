@@ -187,7 +187,7 @@ pub struct ShredRewriteReport {
 }
 
 /// Erase batches that share a compaction segment with live ones: a tombstone, then a compaction of
-/// **only** the segment file(s) holding them, so the other batches are re-sealed into a new file
+/// **only** the segment files holding them, so the other batches are re-sealed into a new file
 /// (in a segment-keys log under a fresh key) and the old file and its key are destroyed. Other
 /// segment files are not touched (dead files that were already waiting to be erased are erased).
 /// Fails before writing anything when `copts.read` cannot open the holders or no key is given
@@ -274,8 +274,9 @@ pub fn shred_rewrite(
     )
     .map_err(|e| {
         err(format!(
-            "batches are tombstoned (entry #{}) but rewriting segment file(s) {} failed: {e}; run `sigil log compact --apply` to finish",
+            "batches are tombstoned (entry #{}) but rewriting {} {} failed: {e}; run `sigil log compact --apply` to finish",
             tomb.entry,
+            crate::pretty::noun(holders.len() as u64, "segment file", "segment files"),
             fmt_ranges(&compress(&holders))
         ))
     })?;

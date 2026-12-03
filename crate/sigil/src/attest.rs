@@ -201,7 +201,7 @@ mod tests {
         let rep = dir.join("report.txt");
         std::fs::write(
             &rep,
-            b"scrub: 1 Sigil(s), 0 repaired, 0 uncorrectable, 1 clean\n",
+            b"scrub: 1 Sigil, 0 repaired, 0 uncorrectable, 1 clean\n",
         )
         .unwrap();
         attest(&rep, &key).unwrap();
@@ -209,7 +209,7 @@ mod tests {
         assert_eq!(ok, format!("attestation: good  pubkey={}", hex::encode(pk)));
         std::fs::write(
             &rep,
-            b"scrub: 1 Sigil(s), 0 repaired, 0 uncorrectable, 9 clean\n",
+            b"scrub: 1 Sigil, 0 repaired, 0 uncorrectable, 9 clean\n",
         )
         .unwrap();
         let bad = verify_attestation(&rep).unwrap();

@@ -196,7 +196,7 @@ fn segment_key_ring_add_remove_replace() {
             "b.pub",
         ],
     );
-    assert!(o.contains("3 segment key(s) in 1 shard"), "{o}");
+    assert!(o.contains("3 segment keys in 1 shard"), "{o}");
     for s in ["1", "2", "3"] {
         assert!(reads(&d, s, &["--identity", "a.sgk"]));
         assert!(reads(&d, s, &["--identity", "b.sgk"]));

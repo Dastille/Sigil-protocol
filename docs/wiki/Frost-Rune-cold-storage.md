@@ -79,8 +79,8 @@ a Frost Rune folder healthy and tells you the right check (result code 3, "not c
 
 ```
 $ sigil doctor --scrub frost
-scrub: 0 Sigil(s), 0 repaired, 0 uncorrectable, 0 clean
-NOT CHECKED: 4 piece file(s) (.sgp). Scrub only checks .sg1 files, so these were not checked at all and may be damaged or missing.
+scrub: 0 Sigils, 0 repaired, 0 uncorrectable, 0 clean
+NOT CHECKED: 4 piece files (.sgp). Scrub only checks .sg1 files, so these were not checked at all and may be damaged or missing.
   frost: Frost Rune folder, 4 piece(s). Check it with: sigil frost mend frost -o check.sg1 && sigil verify check.sg1
 ```
 

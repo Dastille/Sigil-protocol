@@ -82,7 +82,7 @@ fn ls_constellation_shows_names_not_hashes() {
     let before = fingerprints(&c);
     let o = ok(&dir, &["ls", "Sky"]);
     assert!(
-        o.contains("3 name(s)")
+        o.contains("3 names")
             && o.contains("b.txt")
             && o.contains("docs/a.txt")
             && o.contains("docs/c.txt"),
@@ -140,7 +140,7 @@ fn ls_never_changes_disk_and_works_on_flat_and_locked() {
     fs::write(dir.join("f.txt"), b"eff eff").unwrap();
     ok(&dir, &["constellation", "add", "Flat", "f.txt"]);
     let o = ok(&dir, &["ls", "Flat"]);
-    assert!(o.contains("f.txt") && o.contains("1 name(s)"), "{o}");
+    assert!(o.contains("f.txt") && o.contains("1 name"), "{o}");
 
     // warded card
     fs::write(dir.join("w.txt"), b"warded").unwrap();
@@ -210,7 +210,7 @@ fn mount_constellation_export_uses_list_names() {
     let before = fingerprints(&c);
     let o = ok(&dir, &["mount", "Sky.sigil", "mnt", "--export-dir", "out"]);
     assert!(
-        o.contains("exported 3 file(s)") && o.contains("seal intact"),
+        o.contains("exported 3 files") && o.contains("seal intact"),
         "{o}"
     );
     assert_eq!(fs::read(dir.join("out/b.txt")).unwrap(), b"beta beta");

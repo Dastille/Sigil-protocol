@@ -2644,7 +2644,7 @@ enum SkyCmd {
         #[arg(long)]
         json: bool,
         sky: PathBuf,
-        /// List name(s) to remove (`docs/a.txt`, or `docs/` for everything under it)
+        /// List names to remove (`docs/a.txt`, or `docs/` for everything under it)
         names: Vec<String>,
         /// Passphrase of a warded card
         #[arg(value_parser = PassParser(false), long)]
@@ -2655,7 +2655,7 @@ enum SkyCmd {
         /// Key file (a Talisman, e.g. on a USB stick) used instead of --pass
         #[arg(long)]
         talisman: Option<PathBuf>,
-        /// Encrypt-to recipient(s) the rewritten card keeps (same as on add)
+        /// Encrypt-to recipients the rewritten card keeps (same as on add)
         #[arg(long = "to")]
         to: Vec<String>,
         /// Identity (.sgk) that opens an encrypt-to card (repeatable)
@@ -3357,8 +3357,12 @@ fn verify_cmd(
             Err(_) if tome.as_ref().is_some_and(|t| t.truncated.is_some()) => {
                 match tome.as_ref().filter(|_| !sigil::is_sealed_dir_pack(&input)) {
                     Some(t) => format!(
-                        "Tome  cut off; {} undamaged member(s) before the cut",
-                        t.intact.len()
+                        "Tome  cut off; {} before the cut",
+                        sigil::pretty::count(
+                            t.intact.len() as u64,
+                            "undamaged member",
+                            "undamaged members"
+                        )
                     ),
                     None => "Tome  cut off (its body holds the member list)".to_string(),
                 }
@@ -3455,9 +3459,9 @@ fn verify_cmd(
     HEADER_ONLY.set(false);
     if let Some((pct, offset, r)) = deep {
         say!(
-            "read-data {pct}%: tried {} of {} part(s), {} bytes read, {} failed",
+            "read-data {pct}%: tried {} of {}, {} bytes read, {} failed",
             r.checked.len(),
-            r.total_parts,
+            sigil::pretty::count(r.total_parts, "part", "parts"),
             r.bytes_read,
             r.failed.len()
         );
@@ -3498,12 +3502,12 @@ fn verify_cmd(
         if r.key_only() {
             return Err(hinted_err(
                 format!(
-                    "deep read: {} of {} sampled part(s) could not be opened with the key given \
+                    "deep read: {} of {} could not be opened with the key given \
                      (key needed, wrong key, or a member locked with its own --ward key). \
                      This is a key problem, not damage: nothing was shown to be damaged. \
                      Give the right --pass-file / --identity (or --ward-file PATH=PWFILE for a warded member) and run it again",
                     r.failed.len(),
-                    r.checked.len()
+                    sigil::pretty::count(r.checked.len() as u64, "sampled part", "sampled parts")
                 ),
                 sigil::recovery::hints(
                     sigil::recovery::ArchiveKind::of(&input),
@@ -3523,9 +3527,9 @@ fn verify_cmd(
             let intact = tome.map(|t| t.intact).unwrap_or_default();
             return Err(hinted_err(
                 not_recoverable(&format!(
-                    "deep read: {} of {} sampled part(s) would not open",
+                    "deep read: {} of {} would not open",
                     r.failed.len(),
-                    r.checked.len()
+                    sigil::pretty::count(r.checked.len() as u64, "sampled part", "sampled parts")
                 )),
                 sigil::recovery::hints(
                     sigil::recovery::ArchiveKind::of(&input),
@@ -3599,16 +3603,21 @@ fn deep_read_status(r: &sigil::readdata::ReadDataReceipt) -> String {
         } else {
             format!(", {} not read", r.skipped.len())
         };
-        format!("deep read opened {n} of {of} part(s) to their original bytes{skipped}")
+        format!(
+            "deep read opened {n} of {} to their original bytes{skipped}",
+            sigil::pretty::count(of, "part", "parts")
+        )
     } else if r.key_only() {
         format!(
-            "structure checks out, but the deep read could not open {} of {n} part(s) with the key given (a key problem, not damage)",
-            r.failed.len()
+            "structure checks out, but the deep read could not open {} of {} with the key given (a key problem, not damage)",
+            r.failed.len(),
+            sigil::pretty::count(n, "part", "parts")
         )
     } else {
         format!(
-            "NOT healthy: the deep read found {} of {n} part(s) that will not open",
-            r.failed.len()
+            "NOT healthy: the deep read found {} of {} that will not open",
+            r.failed.len(),
+            sigil::pretty::count(n, "part", "parts")
         )
     }
 }
@@ -3865,9 +3874,10 @@ fn report_skips(
             .map(|(r, n)| format!("{n} {}", r.label()))
             .collect();
         eprintln!(
-            "WARNING: {} path(s) in {} are not packed into the Tome ({}):",
-            skips.total,
+            "WARNING: {} in {} {} not packed into the Tome ({}):",
+            sigil::pretty::count(skips.total, "path", "paths"),
             root.display(),
+            if skips.total == 1 { "is" } else { "are" },
             by.join(", ")
         );
         for s in skips.listed.iter().take(SKIPS_SHOWN) {
@@ -3897,8 +3907,8 @@ fn report_skips(
     }
     if skips.executables > 0 && !refusing && !details {
         eprintln!(
-            "note: file permissions are not stored in this layout; {} executable file(s) will restore without the executable bit",
-            skips.executables
+            "note: file permissions are not stored in this layout; {} will restore without the executable bit",
+            sigil::pretty::count(skips.executables, "executable file", "executable files")
         );
     }
 }
@@ -5039,8 +5049,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 report_skips(&input, &skips, fail_on_skip, details_written, dotfiles);
                 if fail_on_skip && skips.total > 0 {
                     return Err(format!(
-                        "--fail-on-skip: {} path(s) in {} would be left out of the Tome (listed above). Nothing was written",
-                        skips.total,
+                        "--fail-on-skip: {} in {} would be left out of the Tome (listed above). Nothing was written",
+                        sigil::pretty::count(skips.total, "path", "paths"),
                         input.display()
                     )
                     .into());
@@ -5454,8 +5464,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         eprintln!("note: {note}");
                     }
                     Ok(format!(
-                        "de-scribed {n} {} → {}",
-                        if n == 1 { "file" } else { "files" },
+                        "de-scribed {} → {}",
+                        sigil::pretty::count(n as u64, "file", "files"),
                         output.display()
                     ))
                 } else if let Some((n, note)) = sigil::unseal_lost_head_dir(
@@ -5475,8 +5485,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         eprintln!("note: {note}");
                     }
                     Ok(format!(
-                        "de-scribed {n} {} → {}",
-                        if n == 1 { "file" } else { "files" },
+                        "de-scribed {} → {}",
+                        sigil::pretty::count(n as u64, "file", "files"),
                         output.display()
                     ))
                 } else if is_constellation_input(&input) {
@@ -5489,8 +5499,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         &identities,
                     )?;
                     Ok(format!(
-                        "de-scribed {n} {} → {}",
-                        if n == 1 { "file" } else { "files" },
+                        "de-scribed {} → {}",
+                        sigil::pretty::count(n as u64, "file", "files"),
                         output.display()
                     ))
                 } else {
@@ -5679,11 +5689,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             sigil::fountain_loss::LOSS_TARGET_FAILURE,
                         )?;
                         say!(
-                            "--loss {:.4}%: {} extra packets per block ({} block(s), {} packets); chance of needing a resend at most {:.1e} if losses are independent",
+                            "--loss {:.4}%: {} extra packets per block ({}, {}); chance of needing a resend at most {:.1e} if losses are independent",
                             p * 100.0,
                             plan.extra,
-                            plan.blocks.len(),
-                            plan.packets(),
+                            sigil::pretty::count(plan.blocks.len() as u64, "block", "blocks"),
+                            sigil::pretty::count(plan.packets(), "packet", "packets"),
                             plan.failure_bound
                         );
                         if sequential {
@@ -6109,10 +6119,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 );
             } else {
                 say!(
-                    "mended atlas {} → {}: {} star(s) healed: {}",
+                    "mended atlas {} → {}: {} healed: {}",
                     input.display(),
                     output.display(),
-                    mended.len(),
+                    sigil::pretty::count(mended.len() as u64, "star", "stars"),
                     mended.join(", ")
                 );
             }
@@ -8559,8 +8569,12 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
             )?;
             if !got.skipped_deleted.is_empty() {
                 eprintln!(
-                    "note: skipped {} deleted segment(s): {}",
-                    got.skipped_deleted.len(),
+                    "note: skipped {}: {}",
+                    sigil::pretty::count(
+                        got.skipped_deleted.len() as u64,
+                        "deleted segment",
+                        "deleted segments"
+                    ),
                     seglog::fmt_ranges(&seglog::compress(&got.skipped_deleted))
                 );
             }
@@ -8644,8 +8658,8 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                         kind: "log".into(),
                         root: dir,
                         layout: format!(
-                            "Codex, {} segment(s){}{}",
-                            c.segments,
+                            "Codex, {}{}{}",
+                            sigil::pretty::count(c.segments, "segment", "segments"),
                             if c.signed {
                                 if c.handovers > 0 {
                                     format!(", signed (signer handed over {}×)", c.handovers)
@@ -8657,10 +8671,14 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                             },
                             if c.format >= 2 {
                                 format!(
-                                    ", log={}: {} deleted, {} compaction(s){}",
+                                    ", log={}: {} deleted, {}{}",
                                     c.format,
                                     c.deleted,
-                                    c.compactions,
+                                    sigil::pretty::count(
+                                        c.compactions,
+                                        "compaction",
+                                        "compactions"
+                                    ),
                                     if c.segkeys {
                                         format!(", per-segment keys, {} shredded", c.shredded)
                                     } else {
@@ -8730,8 +8748,9 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             println!(
-                "tombstone {}: deleted segment(s) {}{}  head {}:{}{}",
+                "tombstone {}: deleted {} {}{}  head {}:{}{}",
                 r.entry,
+                sigil::pretty::noun(r.deleted.len() as u64, "segment", "segments"),
                 seglog::fmt_ranges(&seglog::compress(&r.deleted)),
                 if r.already.is_empty() {
                     String::new()
@@ -8742,7 +8761,7 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                 hex::encode(r.root),
                 if r.signed { "  (signed)" } else { "" }
             );
-            println!("  reads and `log ls` honour it now; {} byte(s) stay on disk until `sigil log compact --apply` (or `gc --apply`)", r.pending_bytes);
+            println!("  reads and `log ls` honour it now; {} stay on disk until `sigil log compact --apply` (or `gc --apply`)", sigil::pretty::count(r.pending_bytes, "byte", "bytes"));
         }
         LogCmd::Shred {
             path,
@@ -8806,12 +8825,14 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                     return Ok(());
                 }
                 println!(
-                    "erased segment(s) {} (tombstone #{}) by rewriting only segment file(s) {}: {} old file(s) erased, {} key record(s) destroyed",
+                    "erased {} {} (tombstone #{}) by rewriting only {} {}: {} erased, {} destroyed",
+                    sigil::pretty::noun(r.tomb.deleted.len() as u64, "segment", "segments"),
                     seglog::fmt_ranges(&seglog::compress(&r.tomb.deleted)),
                     r.tomb.entry,
+                    sigil::pretty::noun(r.holders.len() as u64, "segment file", "segment files"),
                     seglog::fmt_ranges(&seglog::compress(&r.holders)),
-                    r.compact.removed,
-                    r.compact.keys_destroyed
+                    sigil::pretty::count(r.compact.removed, "old file", "old files"),
+                    sigil::pretty::count(r.compact.keys_destroyed, "key record", "key records")
                 );
                 println!("  Copies of the old file or its key (backups, snapshots, an exported key ring) are not reached: see docs/SEGMENT-LOG.md");
                 return Ok(());
@@ -8834,8 +8855,9 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             println!(
-                "shred {}: crypto-shredded segment(s) {}{}  head {}:{}{}",
+                "shred {}: crypto-shredded {} {}{}  head {}:{}{}",
                 r.entry,
+                sigil::pretty::noun(r.shredded.len() as u64, "segment", "segments"),
                 seglog::fmt_ranges(&seglog::compress(&r.shredded)),
                 if r.already.is_empty() {
                     String::new()
@@ -8847,8 +8869,9 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                 if r.signed { "  (signed)" } else { "" }
             );
             println!(
-                "  {} key record(s) destroyed, {} ciphertext file(s) unlinked; the INDEX entries and every pinned anchor still verify.\n  Copies of the key or of the old files (backups, snapshots, an exported key ring) are not reached: see docs/SEGMENT-LOG.md",
-                r.keys_destroyed, r.files_removed
+                "  {} destroyed, {} unlinked; the INDEX entries and every pinned anchor still verify.\n  Copies of the key or of the old files (backups, snapshots, an exported key ring) are not reached: see docs/SEGMENT-LOG.md",
+                sigil::pretty::count(r.keys_destroyed, "key record", "key records"),
+                sigil::pretty::count(r.files_removed, "ciphertext file", "ciphertext files")
             );
         }
         LogCmd::Compact {
@@ -9040,8 +9063,8 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                 hex::encode(r.root)
             );
             println!(
-                "  from the next write on, sign with the new key (--identity NEW.sgk); earlier HEADs, anchors and proofs stay valid.\n  verify --signer / check-proof --signer accept any key of the chain ({} handover(s) so far)",
-                r.handovers
+                "  from the next write on, sign with the new key (--identity NEW.sgk); earlier HEADs, anchors and proofs stay valid.\n  verify --signer / check-proof --signer accept any key of the chain ({} so far)",
+                sigil::pretty::count(r.handovers, "handover", "handovers")
             );
         }
         LogCmd::Prove {
@@ -9250,8 +9273,8 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             println!(
-                "log mend: checked {} segment(s), healed {}{}",
-                r.checked,
+                "log mend: checked {}, healed {}{}",
+                sigil::pretty::count(r.checked, "segment", "segments"),
                 r.mended.len(),
                 if r.mended.is_empty() {
                     String::new()
@@ -9268,7 +9291,12 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
             );
             if !r.keys_mended.is_empty() {
                 println!(
-                    "  key ring shard(s) healed: {}",
+                    "  {} healed: {}",
+                    sigil::pretty::count(
+                        r.keys_mended.len() as u64,
+                        "key ring shard",
+                        "key ring shards"
+                    ),
                     r.keys_mended
                         .iter()
                         .map(|s| format!("{s:04}"))
@@ -9482,12 +9510,12 @@ fn run_sky(cmd: SkyCmd) -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             say!(
-                "{}constellation {}: {} name(s) off the list, {} star file(s) freed, {} name(s) remain",
+                "{}constellation {}: {} off the list, {} freed, {} remain",
                 if r.dry_run { "dry run: " } else { "" },
                 sky.display(),
-                r.removed.len(),
-                r.stars_freed.len(),
-                r.remaining
+                sigil::pretty::count(r.removed.len() as u64, "name", "names"),
+                sigil::pretty::count(r.stars_freed.len() as u64, "star file", "star files"),
+                sigil::pretty::count(r.remaining, "name", "names")
             );
         }
         SkyCmd::Scry {

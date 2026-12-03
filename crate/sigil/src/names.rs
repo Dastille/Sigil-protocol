@@ -91,9 +91,9 @@ pub fn sky_entries(
 /// Text listing of a constellation, optionally narrowed to names under `prefix`.
 pub fn render_sky(sky: &Path, entries: &[SkyEntry], prefix: &str) -> String {
     let mut s = format!(
-        "{}  constellation  {} name(s)\n",
+        "{}  constellation  {}\n",
         sky.display(),
-        entries.len()
+        crate::pretty::count(entries.len() as u64, "name", "names")
     );
     let shown: Vec<&SkyEntry> = entries
         .iter()
@@ -133,11 +133,11 @@ pub fn render_vault(vdir: &Path) -> Result<String> {
         .unwrap_or("vault")
         .to_string();
     let mut s = format!(
-        "{}  vault  tip=v{}  retention={}  {} version(s)\n",
+        "{}  vault  tip=v{}  retention={}  {}\n",
         vdir.display(),
         chart.tip,
         chart.retention.label(),
-        chart.versions.len()
+        crate::pretty::count(chart.versions.len() as u64, "version", "versions")
     );
     let mut vs = chart.versions.clone();
     vs.sort_by_key(|v| v.n);

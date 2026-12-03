@@ -97,14 +97,14 @@ fn healthy_vault_and_constellation_exit_zero_and_json() {
     assert_eq!(c, 0, "{o}");
     assert!(
         o.contains("result: healthy")
-            && o.contains("verified 3 member(s)")
+            && o.contains("verified 3 members")
             && o.contains("Codex, format 1"),
         "{o}"
     );
     let (c, o) = doc(&dir, &["Sky"]);
     assert_eq!(c, 0, "{o}");
     assert!(
-        o.contains("constellation") && o.contains("verified 2 member(s)"),
+        o.contains("constellation") && o.contains("verified 2 members"),
         "{o}"
     );
     let (c, j) = doc(&dir, &["Sky.sigil", "--json"]);
@@ -369,7 +369,7 @@ fn folder_vault_and_work_pack_stars_are_verified() {
     ok(&dir, &["vault", "track", "photos"]);
     let (c, o) = doc(&dir, &["photos"]);
     assert_eq!(c, 0, "{o}");
-    assert!(o.contains("verified 1 member(s)"), "{o}");
+    assert!(o.contains("verified 1 member"), "{o}");
     let seal = dir.join("photos.sigil/versions/v1.sg1");
     let good = fs::read(&seal).unwrap();
     let mut b = good.clone();

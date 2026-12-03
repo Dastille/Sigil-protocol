@@ -1191,15 +1191,15 @@ pub(crate) fn assess_stars(
     let mut parts: Vec<String> = Vec::new();
     if !missing.is_empty() {
         parts.push(format!(
-            "{} star(s) missing: {}",
-            missing.len(),
+            "{} missing: {}",
+            crate::pretty::count(missing.len() as u64, "star", "stars"),
             missing.join(", ")
         ));
     }
     if !broken.is_empty() {
         parts.push(format!(
-            "{} star(s) beyond repair: {}",
-            broken.len(),
+            "{} beyond repair: {}",
+            crate::pretty::count(broken.len() as u64, "star", "stars"),
             broken.join("; ")
         ));
     }

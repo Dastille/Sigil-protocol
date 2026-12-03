@@ -292,8 +292,8 @@ impl ConsistencyCheck {
                 s.push_str(&format!("  new root signed by {}\n", hex32(&k)));
                 if self.signer_chain.len() > 1 {
                     s.push_str(&format!(
-                        "  signer chain: {} key(s) via handovers\n",
-                        self.signer_chain.len()
+                        "  signer chain: {} via handovers\n",
+                        crate::pretty::count(self.signer_chain.len() as u64, "key", "keys")
                     ));
                 }
             }

@@ -161,7 +161,7 @@ fn mend_soft_matches_old_path_on_damage_corpus() {
                     assert_eq!(
                         other.as_ref().ok(),
                         new.as_ref().ok(),
-                        "{mode:?} {lost:?} {ber} seed {seed}: {t} thread(s) differ from 8"
+                        "{mode:?} {lost:?} {ber} seed {seed}: {t} threads differ from 8"
                     );
                 }
                 if let Ok(n) = &new {
