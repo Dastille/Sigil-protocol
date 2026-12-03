@@ -231,12 +231,8 @@ fn has_marker(buf: &[u8]) -> bool {
 mod tests {
     use super::*;
 
-    fn scratch(tag: &str) -> std::path::PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("sigil-input-check-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
+    fn scratch(tag: &str) -> crate::test_tmp::Scratch {
+        crate::test_tmp::scratch(tag)
     }
 
     #[test]

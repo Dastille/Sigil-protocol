@@ -87,6 +87,8 @@ pub mod seglog;
 pub mod shown;
 pub mod status;
 #[cfg(test)]
+pub(crate) mod test_tmp;
+#[cfg(test)]
 mod tome_list_measure;
 pub mod tty_progress;
 
@@ -1443,9 +1445,7 @@ mod tests {
     #[test]
     fn work_pack_and_pieces() {
         use std::io::Write;
-        let dir = std::env::temp_dir().join(format!("sigil-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_tmp::scratch("test");
         let src = dir.join("in.bin");
         let mut f = std::fs::File::create(&src).unwrap();
         let payload: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
@@ -1493,8 +1493,7 @@ mod tests {
 
     #[test]
     fn folder_pack() {
-        let dir = std::env::temp_dir().join(format!("sigil-folder-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_tmp::scratch("folder");
         let src = dir.join("src");
         std::fs::create_dir_all(src.join("sub")).unwrap();
         std::fs::write(src.join("a.txt"), b"alpha").unwrap();
@@ -1576,8 +1575,7 @@ mod tests {
     fn deluge_rain_only() {
         let msg = b"send any eight rain drops, not the whole lake";
         let bytes = seal(msg, Mode::Seal, None, "lake.txt", false).unwrap();
-        let dir = std::env::temp_dir().join(format!("sigil-rain-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_tmp::scratch("rain");
         crate::pieces::deluge(&bytes, 16, &dir, false, None).unwrap();
         // keep only extra pieces 16..23 (k=8)
         for i in 0..16u8 {
@@ -1596,10 +1594,8 @@ mod tests {
     fn triad_lanes() {
         let msg = b"A and B mint different coupons for C";
         let bytes = seal(msg, Mode::Seal, None, "t.txt", false).unwrap();
-        let a = std::env::temp_dir().join(format!("sigil-lane-a-{}", std::process::id()));
-        let c = std::env::temp_dir().join(format!("sigil-lane-c-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&a);
-        let _ = std::fs::remove_dir_all(&c);
+        let a = crate::test_tmp::scratch("lane-a");
+        let c = crate::test_tmp::scratch("lane-c");
         crate::pieces::deluge(&bytes, 8, &a, true, Some(40)).unwrap();
         crate::pieces::deluge(&bytes, 8, &c, true, Some(80)).unwrap();
         // C's folder: 4 from A (40-43) + 4 from B (80-83) = 8 for Seal
@@ -1623,8 +1619,7 @@ mod tests {
     fn fountain_raptorq() {
         let msg = b"raptorq rain has no 255 ceiling";
         let bytes = seal(msg, Mode::Seal, None, "fq.txt", false).unwrap();
-        let dir = std::env::temp_dir().join(format!("sigil-ft-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_tmp::scratch("ft");
         crate::fountain::deluge_fountain(&bytes, &dir, 8).unwrap();
         let mut rqs: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
@@ -1668,8 +1663,7 @@ mod tests {
         let bytes = seal(b"hi", Mode::Glyph, None, "circle.txt", false).unwrap();
         let h = read_header(&bytes).unwrap();
         assert_eq!(h.name, "circle.txt");
-        let dir = std::env::temp_dir().join(format!("sigil-name-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::test_tmp::scratch("name");
         let mark = dir.join("x.sg1");
         std::fs::write(&mark, &bytes).unwrap();
         assert_eq!(payload_name(&mark).unwrap(), "circle.txt");
@@ -2182,8 +2176,7 @@ mod tests {
     fn attest_roundtrip() {
         let msg = b"sign me";
         let bytes = seal(msg, Mode::Glyph, None, "s.txt", false).unwrap();
-        let dir = std::env::temp_dir().join(format!("sigil-at-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::test_tmp::scratch("at");
         let mark = dir.join("m.sg1");
         std::fs::write(&mark, &bytes).unwrap();
         let key = dir.join("k.bin");
@@ -2200,9 +2193,7 @@ mod tests {
     #[test]
     fn cdc_inscribe_roundtrip() {
         use std::io::Write;
-        let dir = std::env::temp_dir().join(format!("sigil-cdc-rt-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_tmp::scratch("cdc-rt");
         let src = dir.join("in.bin");
         let payload: Vec<u8> = (0..900_000u32).map(|i| (i % 251) as u8).collect();
         std::fs::File::create(&src)
@@ -2294,9 +2285,7 @@ mod tests {
     #[test]
     fn cdc_edit_locality_inscribe() {
         use std::io::Write;
-        let dir = std::env::temp_dir().join(format!("sigil-cdc-edit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_tmp::scratch("cdc-edit");
         let fine = crate::CdcProfile {
             name: "test",
             min: crate::CDC_FLOOR,
@@ -2424,8 +2413,7 @@ mod tests {
 
     #[test]
     fn folder_encrypt_to_identity_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("sigil-folder-to-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_tmp::scratch("folder-to");
         std::fs::create_dir_all(dir.join("src/sub")).unwrap();
         std::fs::write(dir.join("src/a.txt"), b"alpha-to").unwrap();
         std::fs::write(dir.join("src/sub/b.txt"), b"beta-to").unwrap();
@@ -2465,9 +2453,7 @@ mod tests {
 
     #[test]
     fn work_pack_encrypt_to_identity() {
-        let dir = std::env::temp_dir().join(format!("sigil-work-to-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_tmp::scratch("work-to");
         let src = dir.join("big.bin");
         let payload = vec![0x5au8; 200 * 1024];
         std::fs::write(&src, &payload).unwrap();
@@ -2498,9 +2484,7 @@ mod tests {
 
     #[test]
     fn path_walk_identity_nested_mark() {
-        let dir = std::env::temp_dir().join(format!("sigil-path-id-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_tmp::scratch("path-id");
         let alice = crate::Identity::generate().unwrap();
         let inner = seal_kn_to(
             b"nested-clear",
@@ -2555,8 +2539,7 @@ mod tests {
 
     #[test]
     fn legacy_keygen_attest_seed() {
-        let dir = std::env::temp_dir().join(format!("sigil-legkey-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::test_tmp::scratch("legkey");
         let key = dir.join("legacy.bin");
         let pk = crate::keygen_legacy(&key).unwrap();
         assert_eq!(std::fs::read(&key).unwrap().len(), 32);

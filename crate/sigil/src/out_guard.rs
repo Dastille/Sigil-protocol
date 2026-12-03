@@ -301,16 +301,8 @@ fn put(work: &Path, out: &Path, force: bool) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn scratch(tag: &str) -> PathBuf {
-        let mut r = [0u8; 8];
-        getrandom::getrandom(&mut r).unwrap();
-        let d = std::env::temp_dir().join(format!(
-            "sigil-outguard-{tag}-{}-{:016x}",
-            std::process::id(),
-            u64::from_le_bytes(r)
-        ));
-        fs::create_dir(&d).unwrap();
-        d
+    fn scratch(tag: &str) -> crate::test_tmp::Scratch {
+        crate::test_tmp::scratch(tag)
     }
 
     fn entries(d: &Path) -> Vec<String> {

@@ -2459,15 +2459,8 @@ pub fn overture_report(input: &Path) -> Result<String> {
 mod tests {
     use super::*;
 
-    fn tmp(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "sigil-work-{tag}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn tmp(tag: &str) -> crate::test_tmp::Scratch {
+        crate::test_tmp::scratch(tag)
     }
 
     fn data(n: usize) -> Vec<u8> {

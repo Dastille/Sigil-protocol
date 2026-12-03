@@ -80,8 +80,8 @@ pub fn mend_command(input: &Path) -> String {
 mod tests {
     use super::*;
 
-    fn tmpdir(tag: &str) -> crate::staging::TempDir {
-        crate::staging::TempDir::create(tag).expect("scratch folder")
+    fn tmpdir(tag: &str) -> crate::test_tmp::Scratch {
+        crate::test_tmp::scratch(tag)
     }
 
     #[test]

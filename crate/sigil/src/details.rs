@@ -492,8 +492,7 @@ mod tests {
     fn a_missing_or_unknown_mode_is_never_applied() {
         assert!(has_mode(0) && has_mode(0o6755) && has_mode(0o7777));
         assert!(!has_mode(NO_MODE) && !has_mode(0o10000) && !has_mode(0o100644));
-        let dir = std::env::temp_dir().join(format!("sigil-details-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_tmp::scratch("details");
         let p = dir.join("f");
         fs::write(&p, b"x").unwrap();
         let before = fs::metadata(&p).unwrap().permissions();

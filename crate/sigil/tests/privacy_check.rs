@@ -10,6 +10,8 @@
 //! JPEG and PNG files are scanned in their metadata segments (EXIF, XMP, ICC,
 //! comments, text chunks, including compressed zTXt/iTXt), not their pixel data.
 
+mod common;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -384,19 +386,12 @@ fn tracked_rules() -> Rules {
 }
 
 fn scan_temp(files: &[(&str, String)], rules: &Rules) -> Vec<String> {
-    let dir = std::env::temp_dir().join(format!(
-        "sigil-privacy-{}-{}",
-        std::process::id(),
-        files.len()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    let dir = common::scratch("privacy");
     for (name, body) in files {
         fs::write(dir.join(name), body).unwrap();
     }
     let mut hits = Vec::new();
     walk(&dir, &dir, rules, &mut hits);
-    fs::remove_dir_all(&dir).unwrap();
     hits
 }
 
@@ -469,15 +464,12 @@ fn compressed_png_text_is_scanned() {
     it.extend_from_slice(&deflate(&format!("saved from {home}pic.png")));
     let mut clean = b"Comment\0\0".to_vec();
     clean.extend_from_slice(&deflate("made with a drawing program"));
-    let dir = std::env::temp_dir().join(format!("sigil-privacy-png-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    let dir = common::scratch("privacy-png");
     fs::write(dir.join("z.png"), png_with(b"zTXt", &z)).unwrap();
     fs::write(dir.join("i.png"), png_with(b"iTXt", &it)).unwrap();
     fs::write(dir.join("clean.png"), png_with(b"zTXt", &clean)).unwrap();
     let mut hits = Vec::new();
     walk(&dir, &dir, &rules, &mut hits);
-    fs::remove_dir_all(&dir).unwrap();
     assert!(hits.iter().any(|h| h.starts_with("z.png:")), "{hits:?}");
     assert!(hits.iter().any(|h| h.starts_with("i.png:")), "{hits:?}");
     assert!(!hits.iter().any(|h| h.starts_with("clean.png")), "{hits:?}");
@@ -497,14 +489,11 @@ fn image_metadata_is_scanned_but_pixels_are_not() {
     pixels.extend_from_slice(home.as_bytes()); // inside image data: ignored
     pixels.extend_from_slice(&[0xFF, 0xD9]);
     leak.extend_from_slice(&[0xFF, 0xD9]);
-    let dir = std::env::temp_dir().join(format!("sigil-privacy-img-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    let dir = common::scratch("privacy-img");
     fs::write(dir.join("leak.jpg"), &leak).unwrap();
     fs::write(dir.join("pixels.jpg"), &pixels).unwrap();
     let mut hits = Vec::new();
     walk(&dir, &dir, &rules, &mut hits);
-    fs::remove_dir_all(&dir).unwrap();
     assert!(hits.iter().any(|h| h.starts_with("leak.jpg:")), "{hits:?}");
     assert!(
         !hits.iter().any(|h| h.starts_with("pixels.jpg")),

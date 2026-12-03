@@ -4521,12 +4521,8 @@ mod tests {
         assert_eq!(make_head(&log, &[], None).signature_ok(&log.id), None);
     }
 
-    fn tmpdir(tag: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("sigil-rotate-unit-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
+    fn tmpdir(tag: &str) -> crate::test_tmp::Scratch {
+        crate::test_tmp::scratch(tag)
     }
 
     fn pk(i: &Identity) -> [u8; 32] {

@@ -379,8 +379,7 @@ mod tests {
     #[test]
     fn shards_hold_1000_segments_and_empty_shards_disappear() {
         assert_eq!((shard_of(1), shard_of(999), shard_of(1000)), (0, 0, 1));
-        let dir = std::env::temp_dir().join(format!("sigil-keyring-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = crate::test_tmp::scratch("keyring");
         let log = init_with(&dir.join("k"), None, true).unwrap();
         let me = Identity::generate().unwrap();
         let (m1, _) = new_key().unwrap();

@@ -941,8 +941,7 @@ mod tests {
 
     #[test]
     fn identity_roundtrip_file() {
-        let dir = std::env::temp_dir().join(format!("sigil-id-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::test_tmp::scratch("id");
         let path = dir.join("me.sgk");
         let pub_path = dir.join("me.pub");
         let pk = keygen_ecc(&path, Some(&pub_path)).unwrap();
@@ -955,8 +954,7 @@ mod tests {
 
     #[test]
     fn raw_identity_v2_roundtrip_owner_only() {
-        let dir = std::env::temp_dir().join(format!("sigil-id2-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::test_tmp::scratch("id2");
         let path = dir.join("pgp.sgk");
         let base = Identity::generate().unwrap();
         let id = Identity::from_raw(base.x25519_sk, base.ed25519_seed, Some([7u8; 20]));
@@ -978,8 +976,7 @@ mod tests {
 
     #[test]
     fn pass_protected_identity_file_roundtrip_and_sgto() {
-        let dir = std::env::temp_dir().join(format!("sigil-idp-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::test_tmp::scratch("idp");
         let path = dir.join("me.sgk");
         let pub_path = dir.join("me.pub");
         let pk = keygen_ecc_with_pass(&path, Some(&pub_path), b"open sesame").unwrap();

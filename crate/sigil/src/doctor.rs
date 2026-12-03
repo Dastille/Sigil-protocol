@@ -1113,7 +1113,8 @@ mod tests {
     fn damaged_pack_head_is_reported_as_mendable() {
         let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pack-v0");
         let pack = fs::read(fx.join("pack-v2-reflection.sg1")).unwrap();
-        let p = std::env::temp_dir().join(format!("sigil-doctor-ph-{}.sg1", std::process::id()));
+        let dir = crate::test_tmp::scratch("doctor-ph");
+        let p = dir.join("ph.sg1");
         fs::write(&p, &pack).unwrap();
         assert!(matches!(health_file(&p), Health::Ok));
         for (lo, hi) in [(0, 4), (9, 17)] {

@@ -16,7 +16,7 @@ use crate::folder::TreeOpts;
 use crate::salvage::{Outcome, SalvageOpts};
 use crate::*;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 fn xorshift(seed: u64) -> impl FnMut() -> u64 {
     let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -30,13 +30,8 @@ fn xorshift(seed: u64) -> impl FnMut() -> u64 {
 
 /// A fresh empty folder under the system temp folder (unique per call, so tests that
 /// run at the same time never share one).
-fn scratch(tag: &str) -> PathBuf {
-    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let d = std::env::temp_dir().join(format!("sigil-tl-{tag}-{}-{seq}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn scratch(tag: &str) -> crate::test_tmp::Scratch {
+    crate::test_tmp::scratch(tag)
 }
 
 /// The measured folder: 48 files, 200 B to 20 KB each (half text, half incompressible),
