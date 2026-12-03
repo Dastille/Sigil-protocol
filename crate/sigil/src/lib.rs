@@ -107,6 +107,7 @@ mod race;
 mod salvage;
 pub mod shared;
 mod show;
+mod showing_tmp;
 mod soft_ratchet;
 mod staging;
 mod tome_guard;

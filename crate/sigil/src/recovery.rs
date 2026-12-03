@@ -41,7 +41,7 @@ pub const EXIT_UNCONFIRMED: i32 = 6;
 
 /// People-facing table of every process exit code, used by `sigil --help`.
 /// Docs and tests must keep the same codes and meanings; the code is the source of truth.
-pub const EXIT_CODES_HELP: &str = "0 ok; 1 error, wrong or missing key, the output already exists (nothing written), or doctor warnings; 2 not recoverable / too damaged (nothing written; includes a damaged Tome folder list) or a usage error; 3 nothing could be checked; 4 repair skipped (too long, or you said no); 5 damaged, `sigil mend` repairs it (checked in memory; cannot open as-is); 6 damaged, repair not checked (time limit SIGIL_SCRY_PROBE_SECS, default 3 s; SIGIL_SCRY_PROBE_SECS=0; or the seal is over 32 MiB): run `sigil mend`; 7 `unseal --salvage` saved only part (see its report file); 130 stopped with Ctrl-C.";
+pub const EXIT_CODES_HELP: &str = "0 ok; 1 error, wrong or missing key, the output already exists (nothing written), or doctor warnings; 2 not recoverable / too damaged (nothing written; includes a damaged Tome folder list) or a usage error; 3 nothing could be checked; 4 repair skipped (too long, or you said no); 5 damaged, `sigil mend` repairs it (checked in memory; cannot open as-is); 6 damaged, repair not checked (time limit SIGIL_SCRY_PROBE_SECS, default 3 s; SIGIL_SCRY_PROBE_SECS=0; or the seal is over 32 MiB): run `sigil mend`; 7 `unseal --salvage` saved only part (see its report file); 130 stopped with Ctrl-C (SIGINT); 143 SIGTERM; 129 SIGHUP. `sigil show` deletes its temp plaintext on those three; SIGKILL cannot be caught.";
 
 /// Environment variable: seconds one command may spend on repair probes (`0` = no probes).
 pub const PROBE_SECS_ENV: &str = "SIGIL_SCRY_PROBE_SECS";
