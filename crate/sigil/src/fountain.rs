@@ -27,7 +27,8 @@
 //! Gather checks each v2 packet's SHA-256 (skips damaged files), groups packets by
 //! object (skips strays from another file), dedupes ESIs, and after decoding checks
 //! the result against the object SHA-256, so a forged packet fails closed instead
-//! of yielding different bytes.
+//! of yielding different bytes. When the folder holds complete mana for more than
+//! one file, gather refuses (nothing written) instead of silently rebuilding one.
 
 use crate::Result;
 use raptorq::{
@@ -46,6 +47,8 @@ pub const MAX_ESI: u32 = (1 << 24) - 1;
 /// Largest source block RFC 6330 supports (K'max, section 5.1.2 / Table 2).
 /// Start of the error `gather` gives when a Channel folder does not hold enough mana yet.
 pub(crate) const MANA_SHORT: &str = "not enough mana yet";
+/// Start of the error `gather` gives when a Channel folder holds complete mana for more than one file.
+pub(crate) const MANA_MIXED: &str = "this folder has complete Channel mana for more than one file";
 
 const MAX_K: u32 = 56_403;
 /// Refuse to allocate a decoder for more than this (a hostile OTI could ask for TBs).
@@ -458,6 +461,73 @@ struct Collected {
     sizes: Vec<u32>,
     have: Vec<u32>,
     uniq: Vec<EncodingPacket>,
+    /// Files that already have enough distinct packets to rebuild.
+    complete: usize,
+}
+
+/// True when this group already has at least as many distinct packets as source symbols.
+fn group_is_complete(cfg: &[u8; 12], pkts: &[&EncodingPacket]) -> bool {
+    let oti = ObjectTransmissionInformation::deserialize(cfg);
+    let Some(sizes) = block_sizes(&oti) else {
+        return false;
+    };
+    let needed: u32 = sizes.iter().sum();
+    if needed == 0 {
+        return false;
+    }
+    let mut seen: HashSet<(u8, u32)> = HashSet::new();
+    for pkt in pkts {
+        let id = pkt.payload_id();
+        seen.insert((id.source_block_number(), id.encoding_symbol_id()));
+    }
+    (seen.len() as u32) >= needed
+}
+
+/// How many distinct files in `parsed` already have enough packets to rebuild.
+///
+/// v2 packets are grouped by object id. Old v1 packets (no object id) are grouped
+/// by transmission parameters and only count as their own file when no v2 object
+/// with the same parameters is present (so old and new packets of one file still
+/// pool together).
+fn complete_file_count(parsed: &[(PathBuf, Parsed)]) -> usize {
+    let mut v2: BTreeMap<([u8; 12], [u8; 32]), Vec<&EncodingPacket>> = BTreeMap::new();
+    let mut v1: BTreeMap<[u8; 12], Vec<&EncodingPacket>> = BTreeMap::new();
+    for (_, x) in parsed {
+        match x.object {
+            Some(o) => v2.entry((x.cfg, o)).or_default().push(&x.pkt),
+            None => v1.entry(x.cfg).or_default().push(&x.pkt),
+        }
+    }
+    let mut n = 0usize;
+    for ((cfg, _), pkts) in &v2 {
+        if group_is_complete(cfg, pkts) {
+            n += 1;
+        }
+    }
+    for (cfg, pkts) in &v1 {
+        if v2.keys().any(|(c, _)| c == cfg) {
+            continue;
+        }
+        if group_is_complete(cfg, pkts) {
+            n += 1;
+        }
+    }
+    n
+}
+
+fn mixed_complete_err(n: usize) -> crate::Error {
+    err(format!(
+        "{MANA_MIXED} ({n} files); nothing was written. put each file's packets in its own folder, then run: sigil gather -o <file.sg1> <folder>"
+    ))
+}
+
+/// Error when `dir` already holds complete mana for more than one file; `None` otherwise
+/// (including an empty or short folder).
+pub fn mixed_complete_mana_error(dir: &Path) -> Option<crate::Error> {
+    match collect(dir) {
+        Ok(c) if c.complete >= 2 => Some(mixed_complete_err(c.complete)),
+        _ => None,
+    }
 }
 
 fn collect(dir: &Path) -> Result<Collected> {
@@ -509,6 +579,7 @@ fn collect(dir: &Path) -> Result<Collected> {
             None => return Err(err("no Channel mana (.mana files) here")),
         },
     };
+    let complete = complete_file_count(&parsed);
     // v2 packets of the chosen object first; old v1 packets with the same transmission
     // parameters after them (they carry no object id; the final check still applies).
     let mut ordered: Vec<EncodingPacket> = Vec::new();
@@ -546,6 +617,7 @@ fn collect(dir: &Path) -> Result<Collected> {
         sizes,
         have,
         uniq,
+        complete,
     })
 }
 
@@ -556,7 +628,11 @@ pub fn gather_fountain_report(dir: &Path) -> Result<(Vec<u8>, FountainReport)> {
         sizes,
         have,
         uniq,
+        complete,
     } = collect(dir)?;
+    if complete >= 2 {
+        return Err(mixed_complete_err(complete));
+    }
     rep.packets = uniq.len();
     let mut dec = Decoder::new(ObjectTransmissionInformation::deserialize(&chosen.0));
     let mut out = None;
@@ -677,6 +753,9 @@ pub fn fountain_progress(dir: &Path) -> FountainProgress {
 
 pub fn receiver_report(dir: &Path) -> Result<String> {
     let c = collect(dir)?;
+    if c.complete >= 2 {
+        return Err(mixed_complete_err(c.complete));
+    }
     let Some(obj) = c.chosen.1 else {
         return Err(err(
             "these are old v1 packets (no object id); --report needs mana from a current `deluge --channel`",
@@ -1269,5 +1348,43 @@ mod tests {
         );
         assert!(rq_files(&d).is_empty());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn two_complete_files_refuse_and_an_incomplete_stray_still_rebuilds() {
+        let a = mark(80_000);
+        let b = mark(90_000);
+        assert_ne!(a, b);
+        let (da, db, mix, mix2) = (
+            scratch("two-a"),
+            scratch("two-b"),
+            scratch("two-mix"),
+            scratch("two-stray"),
+        );
+        deluge_fountain(&a, &da, 2).unwrap();
+        deluge_fountain(&b, &db, 2).unwrap();
+        for (i, p) in rq_files(&da).iter().enumerate() {
+            fs::copy(p, mix.join(format!("a-{i}.mana"))).unwrap();
+        }
+        for (i, p) in rq_files(&db).iter().enumerate() {
+            fs::copy(p, mix.join(format!("b-{i}.mana"))).unwrap();
+        }
+        let e = gather_fountain(&mix).unwrap_err().to_string();
+        assert!(e.starts_with(MANA_MIXED), "{e}");
+        assert!(e.contains("2 files"), "{e}");
+        assert!(e.contains("nothing was written"), "{e}");
+
+        // One complete file plus a stray packet of another: still rebuilds, names the stray.
+        for (i, p) in rq_files(&da).iter().enumerate() {
+            fs::copy(p, mix2.join(format!("a-{i}.mana"))).unwrap();
+        }
+        fs::copy(&rq_files(&db)[0], mix2.join("zz-stray.mana")).unwrap();
+        let (back, rep) = gather_fountain_report(&mix2).unwrap();
+        assert_eq!(back, a);
+        assert_eq!(rep.stray.len(), 1);
+
+        for d in [da, db, mix, mix2] {
+            let _ = fs::remove_dir_all(&d);
+        }
     }
 }

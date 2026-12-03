@@ -24,6 +24,10 @@
 
 ### Safety
 
+- `sigil gather` on a Channel folder that holds complete mana for more than one
+  file now refuses (exit 2, nothing written) and says to put each file's packets
+  in its own folder. A single complete file with stray packets of an incomplete
+  second file is unchanged (`skipped … belongs to another file`).
 - A Warded or encrypt-to Tome whose folder header is dropped, or which is sitting
   inside other bytes, is no longer opened as one file. `unseal` (with the
   passphrase or identity) restores the folder and exits 0; `scry` with the key
