@@ -1191,12 +1191,13 @@ enum Cmd {
         /// Skip bit-level verification (existence and structure only)
         #[arg(long)]
         quick: bool,
-        /// Treat PATH as a folder of .sg1 Sigils: repair scattered bit flips (as `mend --soft`)
-        /// and rewrite a Sigil only when Merkle + true name pass; uncorrectable Sigils are
-        /// reported and left byte-identical. Exit 2 if any are uncorrectable. Frost Rune /
-        /// scatter pieces (.sgp) cannot be checked: they are listed as NOT CHECKED, exit 3.
-        /// A missing path, a file instead of a folder, or a folder with no .sg1 Sigils to
-        /// check also exits 3 ("nothing was checked"), never 0.
+        /// Treat PATH as a folder of .sg1 Sigils and .sgp pieces: repair scattered bit flips
+        /// in a Sigil (as `mend --soft`) and rewrite it only when Merkle + true name pass;
+        /// uncorrectable Sigils and damaged pieces are reported and left byte-identical.
+        /// Exit 2 if any are uncorrectable. Pieces are checked with the same verification as
+        /// `sigil scry` on a piece. A piece that cannot be checked, a limit hit, a missing
+        /// path, a file instead of a folder, or a folder with nothing to check exits 3
+        /// ("nothing was checked" / "could not check"), never 0.
         #[arg(long, conflicts_with_all = ["json", "fix", "quick"])]
         scrub: bool,
         /// Passphrase of a warded constellation card
