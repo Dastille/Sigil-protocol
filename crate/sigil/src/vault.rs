@@ -26,7 +26,7 @@
 use crate::folder::{inscribe_dir_to, is_dir_pack, tree_files, unseal_dir_mend_keys};
 use crate::header::locate_header;
 use crate::keys::{Identity, PublicIdentity};
-use crate::pieces::mend_bytes;
+use crate::pieces::mend_bytes_ex;
 use crate::{
     hex32, seal_kn_to, sha256, sha256_path, unseal_ex_keys, Mode, Result, DEFAULT_CHUNK,
     DEFAULT_PIECE,
@@ -1669,8 +1669,11 @@ pub fn restore_ex(
     // Mend + persist whenever unseal fails, or verify shows a damaged mark.
     let seal_bytes = match unseal_ex_keys(&raw, pass, &[], identities) {
         Ok(_) if !mark_torn(&raw) => raw,
-        opened => match mend_bytes(&raw) {
-            Ok(healed) => {
+        // Same deeper / soft-salvage mend as `sigil mend` (not hard-only `mend_bytes`).
+        // A tip with CRC-good shards below `need` can still be restored when the
+        // deeper repair recovers gold; refusing here contradicted `sigil mend`.
+        opened => match mend_bytes_ex(&raw, true) {
+            Ok((healed, _)) => {
                 // Persist only a healed mark that opens; atomic so a crash can't tear v{n}.
                 unseal_ex_keys(&healed, pass, &[], identities)?;
                 write_seal_atomic(&seal_path, &healed)?;
@@ -2494,6 +2497,63 @@ mod tests {
         assert_eq!(r.digest, sha256(b"mend-me-please-0123456789abcdef"));
         assert!(r.mended, "single-file restore should mend a torn Seal mark");
         // On-disk seal healed (Merkle clean).
+        let healed = fs::read(&seal_path).unwrap();
+        let (_, merkle_ok, _, _, _) = crate::verify(&healed).unwrap();
+        assert!(merkle_ok);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Bit-rot that leaves fewer than `need` CRC-good shards: hard `mend_bytes`
+    /// refuses, `sigil mend` (soft) recovers, and `vault restore` must do the same.
+    #[test]
+    fn restore_uses_deeper_mend_when_live_below_need() {
+        let dir = tmpdir("mend-deep");
+        let live = dir.join("photo.bin");
+        let mut x = 0xC0FFEEu64 | 1;
+        let gold: Vec<u8> = (0..80_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        fs::write(&live, &gold).unwrap();
+        track(&live, Mode::Seal, None, &[]).unwrap();
+        let chart = list_versions(&live).unwrap();
+        let seal_path = seal_path_in(&chart.vault_dir, &chart.versions[0].seal);
+        let bytes = fs::read(&seal_path).unwrap();
+        let h = locate_header(&bytes).unwrap().0;
+        let stride = crate::header::shard_stride(&h);
+        let prefix = crate::header::body_prefix(&h);
+        let lead = if h.ember() { crate::HEADER_SIZE } else { 0 }
+            + if h.vow() { crate::header::VOW_SIZE } else { 0 };
+        let sl = h.shard_len as usize;
+        let mut torn = bytes.clone();
+        // Wipe 8 shards (Seal need 8) and corrupt CRC trailers on two more
+        // so hard live < need, matching `mend_soft_salvages_crc_trailer_bitrot`.
+        for i in 0..8usize {
+            let off = prefix + i * stride;
+            torn[off..off + stride].fill(0);
+            torn[off] = 3;
+        }
+        for i in [8usize, 9] {
+            let crc_off = prefix + i * stride + lead + sl;
+            if crc_off < torn.len() {
+                torn[crc_off] ^= 0xff;
+            }
+        }
+        fs::write(&seal_path, &torn).unwrap();
+        assert!(
+            crate::pieces::mend_bytes(&torn).is_err(),
+            "hard mend must refuse so this is the deep path"
+        );
+        assert!(crate::pieces::mend_bytes_ex(&torn, true).is_ok());
+        fs::write(&live, b"garbage").unwrap();
+        let r = restore_ex(&live, Some(1), None, &[], &[], true).unwrap();
+        assert_eq!(fs::read(&live).unwrap(), gold);
+        assert_eq!(r.digest, sha256(&gold));
+        assert!(r.mended);
         let healed = fs::read(&seal_path).unwrap();
         let (_, merkle_ok, _, _, _) = crate::verify(&healed).unwrap();
         assert!(merkle_ok);

@@ -24,6 +24,14 @@
 
 ### Safety
 
+- `sigil vault restore` now uses the same deeper / soft-salvage repair as
+  `sigil mend` when a version seal is torn. Before, a bit-rotted tip with
+  fewer than `need` CRC-good shards was refused (`need 12 live shards to
+  mend, have 2`) even when `sigil mend` restored the file exactly. The
+  healed seal is still written atomically only after it opens and matches
+  the true name. A seal that the deeper repair cannot restore is still
+  refused and the live file is unchanged. No format change.
+
 - `sigil scry` on a classic mark whose official piece placements are short of
   `need` (for example two mid-file blocks swapped) now exits 5 and leads with
   `damaged`, not `ok`, when the copy will not open as-is and a repair probe
