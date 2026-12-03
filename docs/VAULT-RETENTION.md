@@ -1,18 +1,18 @@
 # Vault retention (full vs light)
 
-A **vault** tracks one live file (or one folder — see [VAULT-MOUNT-NEST.md](VAULT-MOUNT-NEST.md#folder-vaults--sgdr-dirty-re-seal)) with a sidecar chart dir `<live>.sgv/`. Inside: a `CHART` index and immutable version seals `v1.sg1`, `v2.sg1`, …. New commit = new seal; tip moves. History inside one seal is never rewritten.
+A **vault** tracks one live file (or one folder — see [VAULT-MOUNT-NEST.md](VAULT-MOUNT-NEST.md#folder-vaults--sgdr-dirty-re-seal)) in a Codex `<live>.sigil/`. Inside: a `CHART` index and immutable version seals `versions/v1.sg1`, `versions/v2.sg1`, …. New commit = new seal; tip moves. History inside one seal is never rewritten. An older `<live>.sgv/` sidecar still opens and keeps being used until you `sigil tidy` it.
 
 Think Bitcoin: **full** node vs **light/pruned** node.
 
 | Policy | Hot chart | Older versions |
 |--------|-----------|----------------|
-| **full** (default) | Keep every `vN.sg1` | Stay in `.sgv` forever |
+| **full** (default) | Keep every `vN.sg1` | Stay in the Codex forever |
 | **light keep=N** | Newest N only | Must go to a **Frost Rune cold folder** (`--cold DIR`) before leaving the chart — or `--force-drop` to discard |
 
 ## Everyday commands
 
 ```
-# Start tracking (creates notes.txt.sgv/ with v1; retention=full)
+# Start tracking (creates notes.txt.sigil/ with versions/v1.sg1; retention=full)
 ./sigil vault track ./notes.txt
 # optional: --mode seal  --pass-file house.txt  --to alice.pub
 
