@@ -1,0 +1,486 @@
+# Per-key access rights and a read-only Windows mount: design options (decision pending)
+
+**Status: design only. No code, no format change and no new command is part of this note.
+Everything it proposes is additive and opt-in. Statements about the current code were read in
+the source at the commit this note was written against; anything that was not checked is marked
+"unverified".**
+
+## Abstract
+
+Two things were asked for on 2 November 2026: (1) several keys with different rights over the
+same vault, in the style of Windows access lists (read, write, execute), and (2) a read-only
+mount of a vault or Tome on Windows, as Linux already has. Both have a cryptographic catch.
+Today every key that can open a Sigil Archive sees the same bytes, and encryption by itself
+gives nobody a "write" right. This note says what can be enforced by cryptography, what can only
+be detected, and what cannot be done, then compares ways to mount on Windows.
+
+Part 1 is about access rights (sections 1 to 7). Part 2 is the Windows mount (sections 8 to 11).
+Sections 12 to 15 cover tests, order, open questions and limits.
+
+## 1. What the code does today
+
+Checked in `crate/sigil/src/keys.rs`, `vault.rs`, `folder.rs`, `mount.rs` and `seglog.rs`:
+
+* **One content key per seal.** An encrypt-to seal has one random 32-byte content key (CEK).
+  `build_sgto` wraps that same CEK to every recipient; `unwrap_cek` returns it to whichever
+  recipient record opens. Every recipient therefore decrypts exactly the same bytes.
+* **The wrap is ECIES-style from vetted parts**, no custom primitive: an ephemeral X25519
+  Diffie-Hellman, HKDF-SHA256 (salt = ephemeral public key then recipient public key, info
+  `sigil-sgto-cek-v1`) and AES-256-GCM (NIST SP 800-38D, random 96-bit nonce, no associated
+  data) over the CEK. A recipient record is 101 bytes: kind, an 8-byte key hint in the clear,
+  ephemeral key, nonce, tag, wrapped key. The block ends in a CRC-32, which detects accidents
+  and authenticates nothing. SGTO v3 blocks are stored twice in a seal (front and `SGTS` spare);
+  see [sigil-v1.txt](sigil-v1.txt).
+* **Anyone can make a wrap.** Encrypting to a public key needs only the public key. So being a
+  recipient says who may *read*; it gives no information about who may *write*.
+* **One identity file holds two keys.** An `.sgk` identity derives an X25519 key (decrypt) and an
+  Ed25519 key (sign) from one master seed with HKDF (`split_master`). `CHART` `to=` lines
+  already store both public halves per recipient (`<x25519 hex>.<ed25519 hex>`), with an
+  all-zero Ed25519 half for a recipient given as a bare X25519 key.
+* **A folder vault has no signatures.** `vault.rs` signs nothing. The `CHART` is plain text with
+  no authentication; the version seals are only as trustworthy as write access to the folder.
+  Whoever can write the Codex folder can add a version sealed to the public recipients.
+* **A segment log already has two roles.** A log made with `init --identity` pins one Ed25519
+  signer; every write needs that key (`signer_gate`), handed on only by a signed handover
+  (`log rotate-signer`). A reader is any key the data is wrapped to; it cannot write. The role
+  is "not the signer", checked per log; see
+  [SEGMENT-LOG.md](SEGMENT-LOG.md#reader-and-writer-roles-signed-logs). There is exactly one
+  signer at a time, not a set.
+* **A Tome already separates files by passphrase.** Each member of a Tome is its own sealed
+  star (`folder.rs`, `seal_kn_to`). A member can be sealed under its own `--ward` passphrase;
+  its contents then open only with that passphrase (or with the Tome's recipient keys, if the
+  member was also sealed to them). Recipients are one list for the whole Tome today.
+* **Linux mount is read-only.** `mount_fuse` passes `MountOption::RO`, `DefaultPermissions` and
+  `SessionACL::Owner` (only the mounting user); opening a file for writing returns `EACCES`.
+  The tree is `VaultFs`, which has a platform-neutral read interface (`list_dir`, `file_size`,
+  `read_range`). On a non-Unix build `mount_fuse` returns "FUSE mount is Unix-only. Use
+  --export-dir on this platform." `--export-dir` writes a cleartext copy to disk.
+
+## 2. Threat model for access rights
+
+Who the rights protect against, in scope:
+
+1. **A key holder who should only read** trying to commit, change the key set, or pass a forged
+   version off as genuine.
+2. **A key holder who should read only part of a vault** trying to read the rest.
+3. **A thief of a read key** (a leaked `.sgk` or passphrase) gaining the ability to write.
+4. **Damage and tampering of the key-set records** (the `CHART`, the wrap blocks), which must
+   fail closed.
+
+Out of scope, stated so nobody assumes otherwise:
+
+* A key holder who already decrypted something. **Software flags cannot stop a reader who holds
+  the content key from reading**: the key is the capability. Only separate encryption per scope
+  gives real read separation (Tier B).
+* Anyone with write access to the storage can delete, truncate or roll back files. Signatures can
+  make a replaced or forged version detectable; they cannot make deletion or rollback
+  impossible, and rollback to an older valid state is detected only against an anchor kept
+  elsewhere (the same limit the segment log documents).
+* A compromised machine that holds an unlocked key, or a user who copies decrypted files out.
+* Hiding names, sizes or counts from a reader of the folder list (section 5).
+
+## 3. What a right can mean
+
+Windows access lists have read, write and execute, deny entries and inheritance. Mapped onto what
+Sigil can actually enforce:
+
+| Right | Enforced by | Meaning here |
+|---|---|---|
+| **Read** | encryption: the key opens the wrap of the scope | open, restore, mount, scry content |
+| **List** (the honest form of "execute" on a folder) | encryption: the key opens the folder list but not the members | see names and sizes in a scope, not contents (Tier B only) |
+| **Write** | a signature: the key is in the pinned writer set | commit a new version |
+| **Admin** | a signature: the key is in the pinned admin set | change who holds which right |
+
+* **"Execute" is dropped as a program-run right, and kept only as List.** A vault never runs
+  anything, and a key that can read bytes can copy them and run them elsewhere; no mount option
+  stops that. Unix permission bits (including execute) are already kept as file metadata in
+  Tomes (roadmap step 5) and stay metadata. The part of "execute" that has a real meaning for a
+  folder, being allowed to traverse and see names without reading contents, is the List right.
+  Mounting with the operating system's `noexec` option is a local policy and is a separate,
+  small change (the `fuser` crate offers `MountOption::NoExec`).
+* **No deny entries.** A key either can decrypt a scope or it cannot; "allow everyone except X"
+  cannot be expressed cryptographically for data already readable by X. Rights are allow-only.
+* **Inheritance is by path prefix only**: a scope is a folder; a file takes its folder's scope
+  unless it has its own.
+* A Windows-style "properties" view of who holds what is a *display* of the key records, not a
+  second source of truth.
+* A person with several roles uses several identities, or one identity listed in several sets.
+  One `.sgk` cannot be "read-only" by itself: it holds a signing key whether or not that key is
+  in the writer set. The role is the *set membership*, not the file.
+
+## 4. Tier A: write rights by signature (no `.sg1` format change)
+
+**Goal:** a key without write rights cannot create a version that other Sigil tools accept, and
+the attempt fails closed. Reading is unchanged: every reader still sees every byte.
+
+**Mechanism, folder and single-file vaults:**
+
+* Additive `CHART` lines (older builds ignore unknown lines: `load_chart` has no error branch
+  for them; the same property `to=` relies on):
+  * `vault-id=<32 random bytes, hex>` written at track time, so a signature cannot be moved to
+    another vault.
+  * `writer=<Ed25519 public key hex>`, one per writer, and `admin=<...>` per admin. The keys are
+    the Ed25519 halves already stored in `to=` lines, so no new key type exists.
+  * On each version line, `by=<Ed25519 key hex>` and `sig=<64-byte signature, hex>`.
+* **What is signed** (Ed25519 with `ed25519-dalek`, as in `seglog.rs`; domain-separated like
+  the log's `sigil-log-signer-v1` message): `sigil-vault-commit-v1`, the vault id, the version
+  number, the digest, size and time already on the line, and the SHA-256 of the previous signed
+  line. The chain makes reordering and splicing a version out detectable.
+* **Key-set changes** (`op=` entries, mirroring the log's signer handover) are signed by an
+  admin key and are part of the same chain, so a reader replays the chain from the first entry
+  to learn who was a writer at each step.
+* **Commit.** `vault commit` in a signed vault needs `--identity`. If the key is not a current
+  writer the command stops **before writing anything** and says why (the same early gate the log
+  uses). A key without the Ed25519 half (a bare X25519 recipient) can never be a writer.
+* **Read, restore, verify, mount.** In a signed vault each version must carry a valid signature
+  by a key that was a writer when it was made; otherwise the command refuses (fail closed) and
+  names the version. `--allow-unsigned` is not offered.
+* **Where the signature is checked.** By every reader, not only by committers. A reader key that
+  writes a forged version to disk produces a version that every honest reader rejects.
+
+**Format impact:** none to `.sg1`, SGDR, SGTO or the log format. `CHART` gains lines. Bytes:
+about 205 per version line (a 64-byte signature and a 32-byte key, hex, plus labels), about 75
+per writer or admin line, 32 bytes of vault id. Signing is one Ed25519 operation per commit and
+one verification per version per read.
+
+**Costs and caveats:**
+
+* **Detection, not prevention.** Someone who can rewrite the `CHART` can also rewrite the
+  `writer=` lines. They cannot forge a signature for a key they do not hold, but they can
+  replace the whole writer set and chain with their own key and re-sign every version. To resist that, a reader pins the **anchor** (the hash of the first
+  signed entry, or of the chain head) somewhere the attacker cannot write, as the log's
+  `--signer` and anchor checks do. Without a pinned anchor Tier A catches a key that is only a
+  reader, not an attacker who owns the storage.
+* **Rollback and truncation** to an older valid prefix are caught only by a pinned head
+  (`SEQ:ROOT` style anchor), not by the chain alone.
+* **Older builds.** An older `sigil` that rewrites the `CHART` (commit, prune, retention) drops
+  the new lines, as `VAULT-RECIPIENTS.md` notes for `to=`. A current build then sees an unsigned
+  version in a signed vault and refuses it. A signed `CHART` stripped that way fails closed
+  rather than silently turning unsigned.
+* **The shared-file layout** refuses locked vaults today and would need the same lines on its
+  `SHARED` chart; signing needs no key wrap, so a signed but unlocked shared vault is
+  possible later. Not part of the first slice.
+* **Segment logs** keep their single-signer rule. A set of writers for a log would extend
+  `op=signer` and is a separate decision.
+* **Not protected:** reading (any recipient still sees everything), names and sizes, and the
+  existence of the vault. Tier A is "who may add versions", nothing more.
+
+## 5. Tier B: read separation by scope (per-folder or per-file keys)
+
+**Goal:** a key that should read only `photos/` cannot read `taxes/`, even holding every byte of
+the vault.
+
+**Mechanism.** Reuse what exists: every Tome member is already its own sealed star, and a
+star's key wrap (SGTO) can list any set of recipients. Today the Tome gives all members the
+same recipient list. Tier B seals each scope's members to **that scope's** recipient list, and
+lists the union of readers on the folder list (the sealed-directory body) so that a reader can
+open the tree. The scope policy (path prefix to recipient keys) is stored as additive `CHART`
+lines (`scope=<prefix> to=<...>`) and is applied by the tool at commit; it is signed under Tier
+A so only writers can change it.
+
+This keeps the strict rule of one content key per scope: separation is real because different
+members use different CEKs wrapped to different keys. No new primitive and no new wrap record.
+Whether a Tome's member stars can be sealed to per-member recipient lists without any byte
+change is the main thing to confirm with a prototype: `seal_kn_to` takes the list per call, so
+this looks like a change in the sealer's inputs, not the layout (unverified until built).
+
+**Format impact:** none expected for `.sg1` or SGDR (unverified, see above); additive `CHART`
+lines. A plain Tome and every existing seal read as before. If a prototype shows it needs a new
+SGTO record kind, that kind must be written last in the block: `unwrap_cek` stops at a kind it
+does not know (`_ => break`), so an older build fails closed with "wrong key" instead of
+misreading, but only for records that come after it.
+
+**Cost in bytes.** One recipient record is 101 bytes, stored twice in v3 seals: about 202 bytes
+per recipient per member plus about 24 per block. A member readable by 2 keys costs about 430
+bytes of key wrap; today a Tome sealed `--to` for the same 2 keys already pays that per member.
+So Tier B changes who is listed, not how much; it can *lower* the total when most members have
+fewer readers than the whole set. A cheaper layout (one key per folder, members sealed under it,
+one wrap per reader per folder) would need members that take a key from outside instead of
+carrying a wrap; that is a format change and is only worth it if a measurement shows the wraps
+matter (10,000 files with 3 readers is about 6 MB of wraps, a small share of a typical Tome).
+
+**What a reader of the folder list learns.** Everyone who can open the folder list sees all names,
+sizes, the member count and the tree, plus the 8-byte key hint on each wrap (which says which
+public keys are recipients of which member: a hint is the first 8 bytes of the SHA-256 of the
+public key, so anyone who knows a public key can test whether it is a recipient). Hiding
+names per scope would need a separate folder list per scope: not proposed.
+
+**What a partial reader sees.** A key that opens the list but not a member must get a clear,
+non-zero "locked: no key for this path" result on `unseal`, `restore` and `mount` for that
+path, and must never get wrong bytes. Whether `unseal` today skips or aborts on a member it cannot
+open is **unverified**; either way Tier B needs an explicit, reported "skipped locked members"
+behaviour (like `--salvage`'s report).
+
+**Revocation limits (applies to both tiers):**
+
+* Removing a key from the list stops it reading **new** versions. A version already sealed to it
+  stays readable by it for as long as it keeps the file; a copy of a file cannot be un-read.
+* Adding a reader to old versions means rewriting the key-wrap block inside each old seal
+  (`sgto_rewrap` exists in `keys.rs`). That changes the seal's bytes, so it must be an explicit
+  opt-in command, never automatic; the default is that a new reader sees only versions made
+  after it was added.
+* A removed writer's old signatures stay valid for the versions it made; a stolen writer key is
+  stopped from future commits by the admin chain, but not from what it already wrote.
+* The honest way to cut off an old reader is to re-seal the data under new keys and treat the
+  old data as already read, as the segment log documents.
+
+**Not protected under Tier B:** names, sizes, structure and recipient hints (above); metadata a
+key holder can see in the unlocked folder list (permissions, times); traffic and timing; and
+anything a reader copied out.
+
+## 6. What is not proposed
+
+* Rights that depend on a server or on the operating system's file permissions (a networked
+  permission service is a different product).
+* Live, in-place write access to a vault through a mount. Seals stay immutable `.sg1` files and
+  the OS mount stays a thin read view (the project's standing decision: no live
+  filesystem replacement). Editing remains `mount --export-dir --writable` then `vault commit
+  --from-export`, which Tier A gates by signature.
+* New cryptography. Only AES-256-GCM, X25519, HKDF-SHA256, SHA-256 and Ed25519 as already used.
+  The *composition* of the signed chain is new and needs outside review before release.
+* Any change to the `.sg1` byte layout.
+
+## 7. Options compared
+
+| | Tier A (writers by signature) | Tier B (per-scope read keys) |
+|---|---|---|
+| Stops a read-only key committing | Yes, detected by every reader; commit refuses first | Same (needs A) |
+| Stops a reader reading other scopes | No | Yes, by separate keys |
+| `.sg1` format change | None | None expected (unverified) |
+| `CHART` change | Additive lines | Additive lines |
+| Resists storage owner | Only with a pinned anchor | Reading: yes; writing: only with A and an anchor |
+| Rough size | Smaller | Larger; needs partial-open behaviour |
+| Needs the other | No | Yes (policy changes must be signed) |
+
+**Recommended default (proposal, pending maintainer decision): Tier A first, then Tier B behind
+its own prototype.** Tier A is fully testable on a Linux box and needs no format change. Tier B
+adds the read separation, which is what the Windows-style "different rights for different keys"
+mostly means, but it depends on A and on the partial-open behaviour.
+
+## 8. Windows mount: the problem
+
+A read-only drive on Windows needs a file-system driver, because Windows has no user-space way
+to present files as a drive without one. Linux uses FUSE (`fuser`, Unix-only in `Cargo.toml`).
+Sigil's tree model (`VaultFs`) is already platform-neutral; only the adapter is missing. Cleartext
+must stay in RAM (as in the FUSE mount) or the mount is little better than `--export-dir`, which
+writes plaintext files to disk.
+
+## 9. Options
+
+### A. WinFsp (recommended direction)
+
+* A kernel driver plus user-mode DLL, with a Rust wrapper crate `winfsp` (0.13.2, crates.io,
+  GPL-3.0, published October 2026).
+* **Licence.** WinFsp is GPLv3 with a FLOSS exception: permission to link the WinFsp DLL and to
+  distribute the unmodified installer, provided the software is under an OSI-approved or
+  FSF-free licence, shows the notice "WinFsp - Windows File System Proxy, Copyright (C) Bill
+  Zissimopoulos" with a link to the WinFsp repository in its UI and user-facing documentation,
+  and is not linked or distributed with proprietary software (text read from the project's
+  `License.txt`). The sigil CLI is AGPL-3.0, which is OSI-approved and copyleft; GPLv3 and
+  AGPLv3 each permit combining with the other (section 13 of each). Under that reading the
+  combination is allowed. This is a technical reading, not legal advice, and counsel has not
+  reviewed it.
+* **Obligations that follow:** the notice and link in `--help`/docs for the mount command; the
+  Windows binary and any package that includes it stays copyleft, with a source offer (as
+  already required for AGPL, see RELEASE-SIGNING-DESIGN.md); Sigil must not be bundled with a
+  proprietary product.
+* **Distribution.** Sigil would not ship the driver. Users install WinFsp from its project; the
+  `sigil` binary should load the DLL only when `mount` is used so every other command runs
+  without it (delay-load; unverified whether the Rust crate supports that on the pinned
+  version). Installing a driver normally needs administrator rights once (unverified here).
+* **Signing burden.** The driver is the WinFsp project's, not ours. Our own `sigil.exe` is
+  unsigned until roadmap step 9 (Windows code signing) is done, and an unsigned binary will meet
+  SmartScreen warnings regardless of the mount.
+* **Behaviour.** A true drive letter or folder mount, streaming reads, normal Explorer feel.
+
+### B. Dokany
+
+* An older, similar driver. Licences, read from its README: the library, driver and installer are
+  LGPL, the control program and samples are MIT; signed releases are provided. Rust crate `dokan`
+  0.3.1 is MIT, **last published December 2022**, for Dokan 2.0.6.
+* LGPL linking into an AGPL program is permitted. The worry is upkeep: a four-year-old wrapper
+  would have to be vendored or replaced. Dokany's wider driver-signing and Windows-version
+  history is unverified here.
+* Reasonable fallback if WinFsp's exception terms ever stop fitting.
+
+### C. No driver: read-only WebDAV on loopback
+
+* A small HTTP server in the `sigil` binary on `127.0.0.1` only, answering `OPTIONS`, `PROPFIND`
+  (depth 0/1 only) and `GET` with `Range`; every other method returns 405. Windows maps it with
+  "Map network drive" or `net use` using the built-in WebClient service. No driver, no
+  administrator install of third-party software, no new licence.
+* Costs: Windows' WebDAV client has known quirks (a service that may be off, file-size and
+  authentication limits, slow directory listings; the exact defaults are unverified here); the
+  server is new network-facing code that needs a hard resource budget and a per-session
+  unguessable path token; a local program that can reach the port can read the share while it
+  is up, as with any local mount.
+* It is a mount in the sense of "open it in Explorer", with weaker fidelity than A.
+
+### D. No driver: export a cleartext copy (exists)
+
+`sigil mount ... --export-dir DIR` already works on every platform. Plaintext lands on disk and
+must be removed by the user. Fine as a fallback, not a mount.
+
+### E. Windows Projected File System, SMB loopback (not recommended)
+
+* ProjFS hydrates placeholder files into real files on disk: plaintext persists on disk, and it
+  is not read-only by nature (from general knowledge; unverified here).
+* A user-space SMB server competes with Windows' own server for port 445 and implements a large
+  protocol; the attack surface is far above the benefit (unverified on alternate-port mapping).
+
+### Comparison
+
+| | WinFsp | Dokany | WebDAV loopback | `--export-dir` |
+|---|---|---|---|---|
+| Drive feel | Full | Full | Network-drive style | Folder copy |
+| Cleartext stays in RAM | Yes | Yes | Yes (served from RAM) | No, on disk |
+| User installs something | Yes (driver) | Yes (driver) | No | No |
+| Licence fit with AGPL-3.0 | Yes, FLOSS exception, with notice | Yes (LGPL) | n/a | n/a |
+| Rust wrapper upkeep | Active (2026) | Stale (2022) | Own code | n/a |
+| Testable on the Linux box | Core only | Core only | Server logic yes, Windows client no | Yes |
+| Estimate (labelled) | 6 to 10 days | 8 to 12 days | 5 to 8 days | done |
+
+Estimates are guesses for focused work including tests, not commitments; treat them as plus or
+minus 50 percent.
+
+## 10. Design points common to every Windows option
+
+Written as requirements for whichever option is chosen.
+
+* **One shared core, one thin adapter.** All decisions about names, limits and reads live in
+  platform-neutral code on top of `VaultFs`; the Windows adapter only translates calls. The core
+  is tested on Linux.
+* **Read-only everywhere.** Mount flag read-only; every create, write, rename, delete,
+  set-attributes, set-security and set-size call returns access-denied or not-supported. No
+  write path exists to forget to guard.
+* **Name mapping fails closed.** Windows is case-insensitive and rejects `< > : " | ? *`,
+  reserved device names (`CON`, `NUL`, ...), and trailing dots or spaces; a Tome made on Linux can
+  hold names that differ only by case, or that Windows cannot represent. Policy: never rewrite a
+  name silently. A name the adapter cannot represent, or that collides after case folding, is
+  listed under a deterministic escaped form and reported; if the escape would itself collide,
+  the mount refuses to start and says which paths. (Choice of escape is an open question.)
+* **Bounded resources.** Reuse the Linux limits: whole-held members decode into at most 256 MiB
+  of cache, at most three decoded stars for large members (`WHOLE_CACHE_BYTES`, `STAR_CACHE`).
+  Add: a read-size clamp per call, a cap on open handles, a cap on driver worker threads, a
+  maximum path length, and a maximum directory entry count per listing. Hostile Codex input is
+  bounded by the readers already (see SHARED-VAULT.md).
+* **Checks on every read.** Content passes through the same checked readers as `unseal`; damage
+  returns an I/O error, never wrong bytes.
+* **Unmount and exit.** The mount ends on unmount, Ctrl-C, or process exit; no decrypted file is
+  written; temporary data (if any) lives in a created-new private directory and is removed.
+* **Key handling.** Keys and passphrases come from `--identity` and `--pass-file` as today;
+  nothing is placed on a command line or in a log.
+* **Rights.** The mount shows only what the key can read (section 5) and a fixed read-only
+  security descriptor owned by the mounting user. Windows ACL editing is not offered.
+* **Execute.** Files show no special execute meaning on Windows; the mount does not run
+  anything.
+
+## 11. What can and cannot be tested on the Linux box
+
+* **Can:** the shared core (name mapping, collisions, reserved names, path-length and listing
+  caps, read-range clamping, read-only refusals, truncation and tamper results, wrong-key
+  results); a WebDAV server's protocol logic against a Linux HTTP client; the Tier A and Tier B
+  logic completely.
+* **Cannot:** loading a Windows driver, drive letters, Explorer behaviour, the Windows WebDAV
+  client, SmartScreen, installer behaviour. The box has no Windows system and no Wine at the time
+  of writing. The README already states the Windows build is checked only under Wine on Linux,
+  which cannot load a kernel driver.
+* **So** any Windows mount ships labelled "not run-tested on Windows" until someone runs the
+  Windows test list in section 12 on a real Windows machine. Whether a hosted Windows runner may
+  be used for that smoke test (the project's rule is that checks run locally, not in hosted
+  CI) is an open question.
+
+## 12. Test plan
+
+Each item is a named test written before the feature is called done. All must fail closed:
+exit non-zero, name the path or version, and write nothing to the destination.
+
+**Tier A**
+
+* Round trip: track with two writers and one reader; each writer commits; reader restores both;
+  versions verify.
+* Read-only key commits: refused before any file is written; the `CHART` and Codex are
+  byte-identical afterwards.
+* Wrong key, a bare X25519 recipient (no Ed25519 half), and a key listed as reader only: refused.
+* Forged version: a version file sealed to the public recipients by a non-writer; every reader
+  rejects it by name.
+* Tamper: flip a bit in `sig=`, `by=`, the digest, the version number, the previous-line hash,
+  `vault-id=`; each is refused.
+* Splice: remove a middle version, swap two versions, copy a signed version from another vault.
+* Truncation: drop the last versions; detected against a pinned head, and reported as "not
+  checkable" (not "ok") without one.
+* Privilege escalation: a reader adds itself to `writer=` or `admin=` by editing the `CHART`
+  (refused unless the chain's admin signature verifies); a writer signs a key-set change
+  (refused: not an admin); an old writer after removal commits (refused).
+* Older-build interop: a vault made without the feature is unchanged byte for byte; an older
+  build that rewrites a signed `CHART` makes the next current build refuse, not accept.
+
+**Tier B (after a prototype)**
+
+* Round trip: three scopes, three readers with overlapping rights; each reads exactly its scopes.
+* A key outside a scope cannot open a member of that scope (wrong-key error, no bytes).
+* Truncated or damaged member, damaged wrap block, damaged spare: refused or repaired as today.
+* Partial reader: `unseal` reports skipped locked members with a non-zero exit and writes none of
+  them; `mount` shows them locked.
+* Revocation: a removed key cannot read a version sealed after removal and still reads one sealed
+  before (documented, tested).
+* Escalation: editing `scope=` lines without a valid admin or writer signature changes nothing.
+
+**Windows mount (core on Linux; adapter on Windows)**
+
+* Core: names that differ only by case, reserved names, trailing dot, over-length paths, a
+  listing past the cap, a read past end of file, a zero-length read, a huge requested read.
+* Read-only: each mutating call returns denied; the Tome is byte-identical afterwards.
+* Windows machine, by hand: map, list, open a text file and a large file, copy a large file out
+  and compare its hash, damage a Tome and see an I/O error rather than wrong bytes, unmount,
+  kill the process, confirm the drive disappears and no plaintext remains on disk.
+
+## 13. Recommended order (proposal, pending maintainer decision)
+
+1. Answer the open questions below. No code before that.
+2. Tier A (about 5 to 8 days, estimate), with the full test list. Fully testable on the box.
+3. The Windows shared core and read-only rules (about 2 to 3 days, estimate), tested on Linux.
+4. The WinFsp adapter (about 4 to 7 days, estimate) when a Windows machine is available for the
+   by-hand list.
+5. A Tier B prototype (about 4 to 6 days, estimate) that answers the partial-open and per-member
+   recipient questions before any commitment; then the feature if it holds.
+6. Outside review of the signed-chain composition before any release that includes Tier A.
+
+## 14. Open questions
+
+1. Which rights are wanted: Read, Write, Admin, plus List (names without contents) from Tier B?
+   Is it acceptable that "execute" is not a program-run right (section 3)?
+2. Tier A alone first, or Tier A then B? Is it acceptable that revocation cannot un-read what a key
+   already read?
+3. For Windows: WinFsp (install a driver once, copyleft notice shown) or the no-driver WebDAV
+   option first?
+4. Is a Windows test machine available, or may a hosted Windows runner run a smoke test?
+5. Where is the anchor (pinned head or first-entry hash) kept so Tier A resists someone who owns
+   the storage: a paper copy, a second location, or accepted as detection only?
+6. Should signing without encryption (an unlocked vault with only writers pinned) be allowed?
+7. What name escape should the Windows mount use for names it cannot represent (section 10)?
+8. Should the mount refuse to start on a collision or list both with escapes?
+9. Who reviews the signed-chain composition?
+
+## 15. Limitations of this note
+
+* Design only. Nothing here is implemented, benchmarked or released; byte and day figures are
+  computed or estimated, not measured.
+* Tier B's "no format change" claim is unverified until a prototype opens per-member recipient
+  lists end to end and shows what `unseal` does with a member it cannot open.
+* WinFsp, Dokany and Windows behaviour is taken from their published licence and README texts
+  and from general knowledge; nothing was run on Windows. Items marked unverified were not
+  checked.
+* The licence reading is technical, not legal advice.
+* No design here protects against a reader who keeps what it has decrypted, against a storage
+  owner without a pinned anchor, or against a compromised machine.
+
+## Prior work in this repo
+
+* [VAULT-RECIPIENTS.md](VAULT-RECIPIENTS.md): `to=` lines and older-build behaviour.
+* [SHARED-VAULT.md](SHARED-VAULT.md): the shared-file layout and its limits.
+* [VAULT-MOUNT-NEST.md](VAULT-MOUNT-NEST.md): mount, export-dir and the writable-export flow.
+* [SEGMENT-LOG.md](SEGMENT-LOG.md): signed logs, reader and writer roles, anchors.
+* [SFX-DESIGN.md](SFX-DESIGN.md), [RELEASE-SIGNING-DESIGN.md](RELEASE-SIGNING-DESIGN.md): signing
+  and distribution of Windows builds.
+* [sigil-v1.txt](sigil-v1.txt): the format specification (SGTO, AES-256-GCM).
