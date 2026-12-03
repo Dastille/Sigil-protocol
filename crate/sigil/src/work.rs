@@ -2291,18 +2291,18 @@ pub fn scry_path(input: &Path) -> Result<String> {
     let mut s = if h.private_label() {
         // v3: name, size, SHA-256 and entropy are inside the lock; shown only after unlock.
         format!(
-            "ok  v{}  live={live}/{} need={k} merkle={} keystone={} label=private (name, size and fingerprint inside the lock)",
+            "ok  v{}  live={live}/{} need={k} piece_list={} headers={} label=private (name, size and fingerprint inside the lock)",
             h.version,
             h.n,
-            if merkle_ok { "closed" } else { "open" },
+            if merkle_ok { "complete" } else { "incomplete" },
             if recovered { "recovered" } else { "intact" },
         )
     } else {
         format!(
-            "ok  v{}  live={live}/{} need={k} merkle={} keystone={} orig={} entropy={} name={}",
+            "ok  v{}  live={live}/{} need={k} piece_list={} headers={} orig={} entropy={} name={}",
             h.version,
             h.n,
-            if merkle_ok { "closed" } else { "open" },
+            if merkle_ok { "complete" } else { "incomplete" },
             if recovered { "recovered" } else { "intact" },
             h.orig_len,
             h.entropy_milli,

@@ -104,7 +104,7 @@ pub fn render_sky(sky: &Path, entries: &[SkyEntry], prefix: &str) -> String {
         let state = if e.star.is_some() {
             String::new()
         } else {
-            "  MISSING star".to_string()
+            "  missing".to_string()
         };
         s.push_str(&format!(
             "  {:<w$}  {:>12} bytes  {}{}\n",

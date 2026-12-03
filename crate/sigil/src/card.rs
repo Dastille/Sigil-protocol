@@ -2087,8 +2087,12 @@ fn classic_report_human(line: &str, counted: bool) -> Option<String> {
             live = Some(v);
         } else if let Some(v) = part.strip_prefix("need=") {
             need = Some(v);
+        } else if let Some(v) = part.strip_prefix("piece_list=") {
+            merkle = Some(v);
         } else if let Some(v) = part.strip_prefix("merkle=") {
             merkle = Some(v);
+        } else if let Some(v) = part.strip_prefix("headers=") {
+            keystone = Some(v);
         } else if let Some(v) = part.strip_prefix("keystone=") {
             keystone = Some(v);
         }
@@ -2109,8 +2113,8 @@ fn classic_report_human(line: &str, counted: bool) -> Option<String> {
         // closed / ok: every piece is present and the piece list matches the label.
         // open: some pieces are missing, or the list does not match.
         bits.push(match m {
-            "closed" | "ok" => "piece list complete".into(),
-            "open" => "piece list incomplete".into(),
+            "closed" | "ok" | "complete" => "piece list complete".into(),
+            "open" | "incomplete" => "piece list incomplete".into(),
             other => format!("piece list {other}"),
         });
     }

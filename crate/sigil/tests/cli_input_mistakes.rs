@@ -245,7 +245,7 @@ fn a_damaged_but_repairable_archive_is_not_reworded() {
             &d,
             &["scry", name],
             0,
-            &["needs repair", "keystone=recovered"],
+            &["needs repair", "headers=recovered"],
         );
         assert!(!t.contains("not a Sigil file"), "{t}");
         let out = format!("{name}.fixed");
