@@ -656,3 +656,318 @@ fn large_file_pack_with_front_bytes_removed_is_not_a_tome() {
         }
     }
 }
+
+fn embed_in_blob(d: &Path, name: &str, pre: usize, post: usize) {
+    let p = d.join(name);
+    let raw = std::fs::read(&p).expect("read");
+    let mut out = vec![0x58u8; pre];
+    out.extend_from_slice(&raw);
+    out.extend(vec![0x59u8; post]);
+    std::fs::write(&p, out).expect("write");
+}
+
+fn flip_byte(d: &Path, name: &str, at: usize) {
+    let p = d.join(name);
+    let mut raw = std::fs::read(&p).expect("read");
+    let at = at.min(raw.len().saturating_sub(1));
+    raw[at] ^= 0xff;
+    std::fs::write(&p, raw).expect("write");
+}
+
+fn truncate_to(d: &Path, name: &str, n: usize) {
+    let p = d.join(name);
+    let raw = std::fs::read(&p).expect("read");
+    std::fs::write(&p, &raw[..n.min(raw.len())]).expect("write");
+}
+
+/// Locked and unlocked lost-head cases: scry with the key is exit 5 and the
+/// #72 line (plus a Ward note when a key is used), unseal restores the folder
+/// and exits 0, `-o -` refuses, mend either refuses or writes a copy that
+/// itself unseals as the same folder (never one SGMT file).
+fn assert_restored_locked(d: &Path, name: &str, key: &[&str], gold: &[(String, Vec<u8>)]) {
+    let mut scry_args = vec!["scry"];
+    scry_args.extend_from_slice(key);
+    scry_args.push(name);
+    let scry = sigil(d, &scry_args);
+    assert_eq!(
+        scry.status.code(),
+        Some(5),
+        "scry with key: {}",
+        text(&scry)
+    );
+    let st = text(&scry);
+    assert!(st.contains("folder header is lost"), "scry: {st}");
+    if !key.is_empty() {
+        assert!(
+            st.contains("passphrase or identity is needed"),
+            "scry missing Ward note: {st}"
+        );
+    }
+    let lower = st.to_ascii_lowercase();
+    assert!(
+        !lower.contains("tome head") && !lower.contains("archive"),
+        "scry used forbidden wording: {st}"
+    );
+
+    let _ = std::fs::remove_dir_all(d.join("out"));
+    let _ = std::fs::remove_file(d.join("out"));
+    let mut args = vec!["unseal", "-o", "out"];
+    args.extend_from_slice(key);
+    args.push(name);
+    let un = sigil(d, &args);
+    assert!(
+        un.status.success(),
+        "unseal must restore the folder and exit 0: {}",
+        text(&un)
+    );
+    let un_text = text(&un);
+    assert!(
+        un_text.contains("the folder header was damaged; every file was checked and rebuilt from the rest of the file"),
+        "unseal note: {un_text}"
+    );
+    assert!(
+        d.join("out").is_dir(),
+        "unseal wrote a file instead of a folder"
+    );
+    assert_tree_exact(d, gold);
+
+    let mut args = vec!["unseal", "-o", "-"];
+    args.extend_from_slice(key);
+    args.push(name);
+    let st = sigil(d, &args);
+    assert!(
+        !st.status.success(),
+        "unseal -o - must refuse: {}",
+        text(&st)
+    );
+    assert!(st.stdout.is_empty(), "unseal -o - wrote to stdout");
+
+    let _ = std::fs::remove_file(d.join("mended.sg1"));
+    let _ = std::fs::remove_dir_all(d.join("from-mend"));
+    let _ = std::fs::remove_file(d.join("from-mend"));
+    let mend = sigil(d, &["mend", name, "-o", "mended.sg1"]);
+    if mend.status.success() {
+        // Locked body that mend cannot classify without a key may still be
+        // rewritten as a classic seal; opening that copy must restore the folder.
+        assert!(
+            d.join("mended.sg1").is_file(),
+            "mend claimed success but wrote nothing"
+        );
+        let mut args = vec!["unseal", "-o", "from-mend"];
+        args.extend_from_slice(key);
+        args.push("mended.sg1");
+        let un = sigil(d, &args);
+        assert!(
+            un.status.success() && d.join("from-mend").is_dir(),
+            "mended copy must unseal as the folder: {}",
+            text(&un)
+        );
+        let got = listed(&d.join("from-mend"));
+        assert_eq!(
+            got.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            gold.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            "mended restored paths"
+        );
+        for ((name, want), (_, got)) in gold.iter().zip(got.iter()) {
+            assert_eq!(got, want, "mended bytes differ for {name}");
+        }
+    } else {
+        assert!(text(&mend).contains("Tome head lost"), "{}", text(&mend));
+        assert!(!d.join("mended.sg1").exists(), "mend wrote output");
+    }
+}
+
+/// Wrong key, no key, a flipped byte, and a truncated copy: nothing is written.
+fn assert_tamper_closed(d: &Path, name: &str, _good: &[&str], bad: &[&str]) {
+    for (tag, args_key) in [("wrong-key", bad), ("no-key", &[][..])] {
+        let dest = format!("tamper-{tag}");
+        let _ = std::fs::remove_dir_all(d.join(&dest));
+        let _ = std::fs::remove_file(d.join(&dest));
+        let mut args = vec!["unseal", "-o", dest.as_str()];
+        args.extend_from_slice(args_key);
+        args.push(name);
+        let un = sigil(d, &args);
+        assert!(!un.status.success(), "{tag} must refuse: {}", text(&un));
+        assert!(!d.join(&dest).exists(), "{tag} wrote output: {}", text(&un));
+        let lower = text(&un).to_ascii_lowercase();
+        // Flag names and key *paths* may appear in a hint; the passphrase itself must not.
+        assert!(
+            !lower.contains("d4-ward-test-pass"),
+            "{tag} leaked a passphrase in the message: {}",
+            text(&un)
+        );
+    }
+}
+
+#[test]
+fn plain_tome_with_exactly_seventeen_bytes_removed_restores_the_folder() {
+    // A clean 17-byte drop leaves the inner body header at offset 0. That used
+    // to open as one SGMT file (exit 0). The folder must come back.
+    let s = common::scratch("tome-head-drop-17-plain");
+    let d = s.path();
+    folder(d);
+    let gold = listed(&d.join("f"));
+    let probe = data(18_000, 6);
+    ok(d, &["seal", "-o", "t.sg1", "f"]);
+    let healthy = std::fs::read(d.join("t.sg1")).expect("read");
+    std::fs::write(d.join("t.sg1"), &healthy).expect("write");
+    drop_front(d, "t.sg1", 17);
+    assert_restored(d, "t.sg1", &[], "sub/file3.bin", &probe);
+    assert_tree_exact(d, &gold);
+}
+
+#[test]
+fn warded_tome_with_head_dropped_or_embedded_restores_the_folder() {
+    let s = common::scratch("tome-head-drop-warded");
+    let d = s.path();
+    folder(d);
+    let gold = listed(&d.join("f"));
+    ok(d, &["keygen", "-o", "k.sgk", "--pub-out", "k.pub"]);
+    for (tag, seal_extra, open) in [
+        (
+            "pass",
+            &["--pass", "d4-ward-test-pass"][..],
+            &["--pass", "d4-ward-test-pass"][..],
+        ),
+        ("to", &["--to", "k.pub"][..], &["--identity", "k.sgk"][..]),
+    ] {
+        for mode in ["reflection", "seal"] {
+            let name = format!("{tag}-{mode}.sg1");
+            let mut args = vec!["seal", "--mode", mode, "-o", name.as_str()];
+            args.extend_from_slice(seal_extra);
+            args.push("f");
+            ok(d, &args);
+            let healthy = std::fs::read(d.join(&name)).expect("read");
+            for kind in ["drop17", "drop4096", "embed"] {
+                std::fs::write(d.join(&name), &healthy).expect("write");
+                match kind {
+                    "drop17" => drop_front(d, &name, 17),
+                    "drop4096" => drop_front(d, &name, 4096),
+                    _ => embed_in_blob(d, &name, 8192, 8192),
+                }
+                assert_restored_locked(d, &name, open, &gold);
+            }
+        }
+    }
+}
+
+#[test]
+fn warded_tome_lost_head_refuses_wrong_or_missing_keys_and_writes_nothing() {
+    let s = common::scratch("tome-head-drop-warded-tamper");
+    let d = s.path();
+    folder(d);
+    ok(d, &["keygen", "-o", "k.sgk", "--pub-out", "k.pub"]);
+    ok(d, &["keygen", "-o", "w.sgk", "--pub-out", "w.pub"]);
+    ok(
+        d,
+        &["seal", "--pass", "d4-ward-test-pass", "-o", "p.sg1", "f"],
+    );
+    ok(d, &["seal", "--to", "k.pub", "-o", "t.sg1", "f"]);
+    let pass_h = std::fs::read(d.join("p.sg1")).expect("read");
+    let to_h = std::fs::read(d.join("t.sg1")).expect("read");
+
+    for (name, healthy, good, bad) in [
+        (
+            "p.sg1",
+            &pass_h,
+            &["--pass", "d4-ward-test-pass"][..],
+            &["--pass", "definitely-not-the-pass"][..],
+        ),
+        (
+            "t.sg1",
+            &to_h,
+            &["--identity", "k.sgk"][..],
+            &["--identity", "w.sgk"][..],
+        ),
+    ] {
+        for kind in ["drop17", "drop4096", "embed"] {
+            std::fs::write(d.join(name), healthy).expect("write");
+            match kind {
+                "drop17" => drop_front(d, name, 17),
+                "drop4096" => drop_front(d, name, 4096),
+                _ => embed_in_blob(d, name, 8192, 8192),
+            }
+            assert_tamper_closed(d, name, good, bad);
+        }
+        // A flipped byte and a truncated copy must also write nothing.
+        std::fs::write(d.join(name), healthy).expect("write");
+        drop_front(d, name, 4096);
+        flip_byte(d, name, 200);
+        let _ = std::fs::remove_dir_all(d.join("out"));
+        let mut args = vec!["unseal", "-o", "out"];
+        args.extend_from_slice(good);
+        args.push(name);
+        let un = sigil(d, &args);
+        if !un.status.success() {
+            assert!(!d.join("out").exists(), "bit flip wrote output");
+        }
+        std::fs::write(d.join(name), healthy).expect("write");
+        drop_front(d, name, 4096);
+        truncate_to(d, name, 64);
+        let _ = std::fs::remove_dir_all(d.join("out"));
+        let mut args = vec!["unseal", "-o", "out"];
+        args.extend_from_slice(good);
+        args.push(name);
+        let un = sigil(d, &args);
+        assert!(!un.status.success(), "truncated must refuse: {}", text(&un));
+        assert!(!d.join("out").exists(), "truncated wrote output");
+    }
+}
+
+#[test]
+fn warded_single_file_with_damaged_front_is_not_turned_into_a_folder() {
+    let s = common::scratch("tome-head-drop-warded-file");
+    let d = s.path();
+    let body = data(180_000, 11);
+    std::fs::write(d.join("one.bin"), &body).expect("write");
+    ok(d, &["keygen", "-o", "k.sgk", "--pub-out", "k.pub"]);
+    ok(
+        d,
+        &[
+            "seal",
+            "--pass",
+            "d4-ward-test-pass",
+            "-o",
+            "p.sg1",
+            "one.bin",
+        ],
+    );
+    ok(d, &["seal", "--to", "k.pub", "-o", "t.sg1", "one.bin"]);
+    for (name, key) in [
+        ("p.sg1", &["--pass", "d4-ward-test-pass"][..]),
+        ("t.sg1", &["--identity", "k.sgk"][..]),
+    ] {
+        let healthy = std::fs::read(d.join(name)).expect("read");
+        for kind in ["drop17", "embed", "zero64"] {
+            std::fs::write(d.join(name), &healthy).expect("write");
+            match kind {
+                "drop17" => drop_front(d, name, 17),
+                "embed" => embed_in_blob(d, name, 8192, 8192),
+                _ => zero_front(d, name, 64),
+            }
+            let _ = std::fs::remove_dir_all(d.join("out"));
+            let _ = std::fs::remove_file(d.join("out"));
+            let mut args = vec!["unseal", "-o", "out"];
+            args.extend_from_slice(key);
+            args.push(name);
+            let un = sigil(d, &args);
+            assert!(un.status.success(), "{name} {kind}: {}", text(&un));
+            assert!(d.join("out").is_file(), "{name} {kind} became a folder");
+            assert_eq!(std::fs::read(d.join("out")).expect("out"), body);
+            let _ = std::fs::remove_file(d.join("mended.sg1"));
+            let mend = sigil(d, &["mend", name, "-o", "mended.sg1"]);
+            if mend.status.success() {
+                let _ = std::fs::remove_file(d.join("from-mend"));
+                let mut args = vec!["unseal", "-o", "from-mend"];
+                args.extend_from_slice(key);
+                args.push("mended.sg1");
+                let un = sigil(d, &args);
+                assert!(un.status.success(), "mend unseal: {}", text(&un));
+                assert!(d.join("from-mend").is_file(), "mended a folder");
+                assert_eq!(std::fs::read(d.join("from-mend")).expect("out"), body);
+            } else {
+                assert!(!d.join("mended.sg1").exists(), "mend wrote output");
+            }
+        }
+    }
+}

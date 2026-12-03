@@ -1298,6 +1298,26 @@ fn check_inner(count: u32, inner: &[u8]) -> Result<()> {
     }
 }
 
+/// True when `input` is a Tome whose folder header is lost or displaced, but
+/// whose body can still be proven as a folder list. A locked body needs `pass`
+/// or `identities`. Writes nothing. Used by `scry` / `mend` / the `-o -` guard
+/// so they agree with [`unseal_lost_head_dir`].
+pub fn lost_head_folder_restorable(
+    input: &Path,
+    pass: Option<&str>,
+    companions: &[Vec<u8>],
+    identities: &[Identity],
+) -> bool {
+    if crate::refuse_empty_open_pass(pass).is_err() || crate::is_dir_pack(input) {
+        return false;
+    }
+    let why = crate::tome_guard::damaged_tome_head(input);
+    if why.is_some() && why.as_deref() != Some(crate::tome_guard::LOST_HEAD) {
+        return false;
+    }
+    lost_head_inner(input, pass, companions, identities).is_ok()
+}
+
 /// If `input` is a Tome whose 17-byte head is lost but whose body can still be
 /// proven, restore every member the body can prove into `dest`. Returns `Ok(None)`
 /// when this is not such a Tome (the caller should use the ordinary readers).
@@ -1317,24 +1337,14 @@ pub fn unseal_lost_head_dir(
     crate::refuse_empty_open_pass(pass)?;
     let why = crate::tome_guard::damaged_tome_head(input);
     let proven = why.as_deref() == Some(crate::tome_guard::LOST_HEAD);
-    // A Warded body (hidden name) may only prove itself once a key is given, so
-    // `damaged_tome_head` can be `None` even when `lost_body_offset` is `Some(0)`.
-    if !proven {
-        // A constellation is a folder, not a file: fail open so the caller can
-        // take its own path. Any other open error is also "not this case".
-        let mut src = match packhead::FileSrc::open(input) {
-            Ok(s) => s,
-            Err(_) => return Ok(None),
-        };
-        let size = src.size();
-        if crate::tome_guard::lost_body_offset(input, &mut src, size) != Some(0) {
-            return Ok(None);
-        }
-        if why.is_some() {
-            // A v1 list head, or a near-miss `SGDR` ("Tome head damaged"), is left
-            // to the existing refuse path.
-            return Ok(None);
-        }
+    // A Warded body may only prove itself once a key is given, so
+    // `damaged_tome_head` can be `None` even when the body is restorable:
+    // the 17-byte head was dropped (a header may sit at offset 0), junk sits
+    // in front of an intact Tome, or `lost_body_offset` is `Some(0)` via a
+    // first look that does not decrypt. A v1 list head or a near-miss `SGDR`
+    // ("Tome head damaged") is left to the existing refuse path.
+    if !proven && why.is_some() {
+        return Ok(None);
     }
     let (count, inner, found) = match lost_head_inner(input, pass, companions, identities) {
         Ok(v) => v,
@@ -1389,15 +1399,26 @@ fn lost_head_inner(
     companions: &[Vec<u8>],
     identities: &[Identity],
 ) -> Result<(u32, Vec<u8>, crate::details::Found)> {
+    // A healthy Tome still has its folder header. A seal whose contents happen
+    // to be a Tome file is not a lost-head body either (its label is the file
+    // name, not the body name).
+    if crate::is_dir_pack(input) {
+        return Err(crate::Error::Msg("Tome body is missing".into()));
+    }
     let mut src = packhead::FileSrc::open(input)?;
     let size = src.size();
     if size <= SEALED_HEAD_LEN as u64 {
         return Err(crate::Error::Msg("Tome body is missing".into()));
     }
     // Offset 17 when the 17-byte prefix is still present (zeroed head); offset 0
-    // when those bytes were removed and the file itself is the inner body.
-    let body_off = crate::tome_guard::lost_body_offset(input, &mut src, size)
-        .ok_or_else(|| crate::Error::Msg("Tome body is missing".into()))?;
+    // when those bytes were removed and the file itself is the inner body — including
+    // a clean 17-byte drop that leaves an intact body header at the start of the file
+    // (`lost_body_offset` is then `None` because a header at 0 is a normal seal).
+    let body_off = match crate::tome_guard::lost_body_offset(input, &mut src, size) {
+        Some(off) => off,
+        None if crate::tome_guard::looks_like_body_seal_at_zero(&mut src, size) => 0,
+        None => return Err(crate::Error::Msg("Tome body is missing".into())),
+    };
     let body_len = size - body_off;
     if body_len == 0 {
         return Err(crate::Error::Msg("Tome body is missing".into()));
