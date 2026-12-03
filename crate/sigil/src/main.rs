@@ -4149,10 +4149,7 @@ fn cli_command() -> clap::Command {
             "unseal",
             "De-scribe a .sg1 back to the original file or folder",
         ),
-        (
-            "scry",
-            "Check a .sg1 or a vault Codex folder, without unpacking or needing a key",
-        ),
+        ("scry", "Check a .sg1 or a vault Codex folder"),
         ("mend", "Repair a damaged Sigil into a new healthy copy"),
         (
             "open",
