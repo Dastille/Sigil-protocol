@@ -8,7 +8,7 @@
 //! ```
 //!
 //! * `size=0 sha=<star> star=<star>` is exactly the shape of a key-less ("label only") entry, so
-//!   every keyless operation (`verify`, `mend`, `gc`, `doctor`, `shred`, `tombstone`) works as
+//!   every keyless operation (`verify`, `mend`, `gc`, `detect`, `shred`, `tombstone`) works as
 //!   before: it binds the segment file to the line through the star's **keyed fingerprint** (the v3
 //!   private label), which reveals nothing about the plain bytes.
 //! * `box` = `01 ‖ commit(32) ‖ nonce(12) ‖ AES-256-GCM(size, sha, path)`. The line's visible part

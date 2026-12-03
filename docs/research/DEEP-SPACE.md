@@ -387,7 +387,7 @@ in rare cases, RFC 6330 §5.8).
    for the CFDP-acknowledged style follow-up. Test: the report size for a
    100-block object is ≤ 1 KiB. Feeding it to `deluge --extra` on the sender
    produces exactly the missing count per block.
-6. **Scrub command: `sigil doctor --scrub DIR`.** BUILT (`crate/sigil/src/scrub.rs`,
+6. **Scrub command: `sigil detect --scrub DIR`.** BUILT (`crate/sigil/src/scrub.rs`,
    `tests/cli_doctor_scrub.rs`: 10 flipped Sigils, ≥9/10 open after scrub, 0/10 before). Periodically run column repair
    on every Sigil and rewrite only when the Merkle/true-name check passes, then
    log what changed. Test: the §5.3 experiment run through the command, with
@@ -449,7 +449,7 @@ in rare cases, RFC 6330 §5.8).
   and stuck bits (Ladbury 2013; Swift and Guertin 2000). Performance on those
   patterns was not measured except as contiguous zeroed runs.
 - Column repair runs in `mend --soft`, in plain `mend` after the quick repair fails (since
-  17 November 2026), in `unseal --repair` and in `doctor --scrub`. A plain `unseal` of a
+  17 November 2026), in `unseal --repair` and in `detect --scrub`. A plain `unseal` of a
   bit-flipped file still refuses (by design; proposal 2). The tables above were measured
   before the easy-first rewrite (16 November 2026); newer timings are in docs/SOFT-RS.md.
 - Damage outside shard bodies is handled separately: the front header (four

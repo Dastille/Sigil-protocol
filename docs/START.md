@@ -82,7 +82,7 @@ check whether it heals: if so, they report `damaged — run sigil mend` (exit 5)
 `NOT recoverable`; if the check cannot finish in time they say so (exit 6). Each failure
 prints a short `What you can try:` list of commands that work for that archive.
 
-Exit codes: 0 done, 1 error or key problem (also: the output already exists, nothing written; or doctor warnings), 2 not recoverable / too damaged (nothing written), and also a mistyped command or option,
+Exit codes: 0 done, 1 error or key problem (also: the output already exists, nothing written; or detect warnings), 2 not recoverable / too damaged (nothing written), and also a mistyped command or option,
 3 nothing checked, 4 repair skipped, 5 damaged but `sigil mend` repairs it, 6 damaged, repair
 not checked (time limit `SIGIL_SCRY_PROBE_SECS`, default 3 s; `SIGIL_SCRY_PROBE_SECS=0`; or the seal is over 32 MiB — run `sigil mend`), 7 `unseal --salvage` saved only part (see its report file), 130 stopped with Ctrl-C (SIGINT); 143 SIGTERM; 129 SIGHUP (`sigil show` also deletes its temp plaintext on those three; SIGKILL cannot be caught). Changes: [CHANGELOG.md](../CHANGELOG.md). Guides: [MEND-SCAN.md](MEND-SCAN.md),
 [SOFT-RS.md](SOFT-RS.md); walk-through: [wiki/Repairing-a-damaged-file.md](wiki/Repairing-a-damaged-file.md).
@@ -141,7 +141,7 @@ A **Codex** is a `name.sigil/` folder that keeps one thing together — a Vault,
 ```
 sigil tidy ./notes.txt --dry-run    # preview: old .sgv/ → notes.txt.sigil/
 sigil tidy ./notes.txt
-sigil doctor ./notes.txt.sigil
+sigil detect ./notes.txt.sigil
 sigil gc ./notes.txt.sigil
 ```
 
@@ -281,7 +281,7 @@ Short note: [LRC-COLD-USB.md](LRC-COLD-USB.md)
 | [VAULT-MOUNT-NEST.md](VAULT-MOUNT-NEST.md) | Version tip + mount/export views + nested path walk |
 | [VAULT-RETENTION.md](VAULT-RETENTION.md) | Full vs light history, prune, Frost Rune cold folder |
 | [VAULT-RECIPIENTS.md](VAULT-RECIPIENTS.md) | Remember who a vault seals to on later commits |
-| [CODEX.md](CODEX.md) | Codex: one `name.sigil/` folder per thing; tidy / doctor / gc |
+| [CODEX.md](CODEX.md) | Codex: one `name.sigil/` folder per thing; tidy / detect / gc |
 | [SEGMENT-LOG.md](SEGMENT-LOG.md) | Append-only sealed batches, verify, prove, shred, rotate signer |
 | [SFX-DESIGN.md](SFX-DESIGN.md) | Self-extracting archives with repair: recovery folder (Option 0) shipped as the script `scripts/make-recovery-kit.sh`; stubs pending |
 | [INDEX-PRUNE-DESIGN.md](INDEX-PRUNE-DESIGN.md) | Design note: options for bounding INDEX growth (Option A epoch rollover chosen 2026-11-02, shipped 2026-11-08 as `sigil log epoch`) |

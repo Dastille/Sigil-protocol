@@ -76,7 +76,7 @@ $ sigil scry photo.jpg
 photo.jpg is not a Sigil Archive (.sg1). To wrap it: sigil inscribe photo.jpg
 
 $ sigil scry notes.txt.sigil
-notes.txt.sigil is a folder, not a file. This folder is a Codex. Check it with: sigil doctor notes.txt.sigil
+notes.txt.sigil is a folder, not a file. This folder is a Codex. Check it with: sigil detect notes.txt.sigil
 ```
 
 A missing input is reported before any passphrase is asked for.
@@ -109,7 +109,7 @@ A constellation (`sigil constellation scry Sky` or `sigil scry Sky.sigil`) gets
 the same verdict: if any listed file's star is missing or damaged beyond repair,
 the report ends with a `NOT recoverable: ...` line naming those files and the
 command exits with code 2. A star that is damaged but still repairable does not
-count; `sigil doctor` lists it so you can mend it.
+count; `sigil detect` lists it so you can mend it.
 
 ```
 $ sigil constellation scry Sky
@@ -338,7 +338,7 @@ Two opt-in shortcuts use the same repair (plain `unseal` stays strict by default
   something was saved but something was lost or renamed, 2 when nothing could be saved.
   `--max-secs N` stops after N seconds and reports what was not tried (no limit by
   default); Ctrl-C stops the same way (exit 130).
-- `sigil doctor --scrub DIR` checks every `.sg1` in a folder, repairs flipped bits, and
+- `sigil detect --scrub DIR` checks every `.sg1` in a folder, repairs flipped bits, and
   rewrites a Sigil only when the hash tree and file hash match. It also checks Frost Rune /
   scatter piece files (`.sgp`) with the same verification as `sigil scry` on a piece (header
   and shard checksum). A Sigil or piece it cannot fix is listed as UNCORRECTABLE and left
@@ -350,7 +350,7 @@ Two opt-in shortcuts use the same repair (plain `unseal` stays strict by default
   `--scrub` cannot be combined with `--json` (refused with an error).
 
 ```
-$ sigil doctor --scrub frost
+$ sigil detect --scrub frost
 frost/usb-0/piece-000.sgp: ok
 frost/usb-0/piece-004.sgp: ok
 frost/usb-0/piece-008.sgp: ok
@@ -392,14 +392,14 @@ What you can try:
 
 Every command ends with one of these codes, so scripts and scheduled jobs can tell what
 happened (source: `HintedError` / `classify_exit` in `crate/sigil/src/main.rs`; scrub and
-doctor reports in `scrub.rs` / `doctor.rs`):
+detect reports in `scrub.rs` / `doctor.rs`):
 
 | Code | Meaning | Examples |
 |---:|---|---|
 | 0 | Done; or checked and fine | `seal`, `unseal`, `mend` succeeded; `scry` / `verify` ok (also when `needs repair` is printed and `live >= need`); `mend --scan` ran |
-| 1 | Error, or a key problem | wrong or missing passphrase or identity (`Wrong passphrase or key — this Sigil Archive is Warded`); `--ward-file` wrong/missing; unreadable input; `doctor` warnings |
-| 2 | Not recoverable / too damaged (nothing written), or a usage error | `scry` / `verify` `NOT recoverable`; `mend` could not repair; `unseal` / `open` on an unrecoverable archive; `gather` / `frost mend` short on pieces or mana; a plain Tome whose folder list is damaged (`folder list damaged: …`) or whose first bytes are damaged (`Tome head damaged`); `doctor --scrub` found an uncorrectable Sigil; a refused option such as `--pass VALUE` |
-| 3 | Nothing could be checked | `doctor --scrub` on Frost Rune pieces or a folder with no `.sg1`; `boot` found no Sigil |
+| 1 | Error, or a key problem | wrong or missing passphrase or identity (`Wrong passphrase or key — this Sigil Archive is Warded`); `--ward-file` wrong/missing; unreadable input; `detect` warnings |
+| 2 | Not recoverable / too damaged (nothing written), or a usage error | `scry` / `verify` `NOT recoverable`; `mend` could not repair; `unseal` / `open` on an unrecoverable archive; `gather` / `frost mend` short on pieces or mana; a plain Tome whose folder list is damaged (`folder list damaged: …`) or whose first bytes are damaged (`Tome head damaged`); `detect --scrub` found an uncorrectable Sigil; a refused option such as `--pass VALUE` |
+| 3 | Nothing could be checked | `detect --scrub` on Frost Rune pieces or a folder with no `.sg1`; `boot` found no Sigil |
 | 4 | Repair skipped, nothing written | `mend --max-secs` estimate too long; "no" at the `Keep going?` question; unattended repair estimated over 15 minutes |
 | 5 | Damaged, will not open as-is, and `sigil mend` repairs it (checked: the repair ran in memory and passed the full check) | `scry` / `verify` / `unseal` / `open` when `live < need` (e.g. scattered bit rot) |
 | 6 | Damaged, will not open as-is; whether `sigil mend` can repair it was not found out (the repair check ran out of time, was turned off, or the seal is over 32 MiB) | same commands; run `sigil mend` to find out |
@@ -641,7 +641,7 @@ $ sigil seal --pass-file ~/.sigil-pass --ward-file sub/b.txt=$HOME/.room-pass -o
 folder 2 files, 4 bytes → secret-album.sg1
 ```
 
-`mend`, `scry`, `verify` and `doctor` still work without the key. Encrypted
+`mend`, `scry`, `verify` and `detect` still work without the key. Encrypted
 Tomes written before this change still open (and still show their names);
 seal the folder again to hide them. Details: "Tomes" in
 [docs/PRIVATE-LABEL.md](docs/PRIVATE-LABEL.md).
@@ -888,7 +888,7 @@ if a later part fails, the exit code is not 0 — treat that output as incomplet
 
 **`--json`** on `seal`, `unseal`, `verify`, `scry`, `mend`, `scatter`, `gather`, `frost place`,
 `frost mend`, `path`, `vault` (all subcommands), `constellation`, `gc`, `tidy`, `sign`, `deluge`,
-`keygen`, `seal-folder-names` (and `doctor`, which already had it) prints
+`keygen`, `seal-folder-names` (and `detect`, which already had it) prints
 exactly one JSON line on stdout; the friendly lines move to stderr.
 
 ```json
@@ -920,7 +920,7 @@ when it is `false`, a `"warning"` string (the same text as the stderr warning); 
 More `--json` (same one-line shape): `path --json` adds `"view"` (`trail`, `kind`, `name`,
 `nest_payload`, `entries` with `path` / `size` / `nest` / `sha256`; an encrypted pack lists names
 only with its key, otherwise `ok:false`; `-o` adds `"output"`; not with `--pretty`; a log,
-constellation or vault folder is refused with a pointer to `log ls --json` / `doctor --json` /
+constellation or vault folder is refused with a pointer to `log ls --json` / `detect --json` /
 `vault versions --json`). `vault status --json` adds `"status"` (`drift`, `tip`, live and tip
 SHA-256, `tip_size`); `vault versions --json` adds `"chart"` (`versions` with `n`, `seal`,
 `sha256`, `size`, `time`; `recipients` is a count). `gc --json` and `tidy --json` add
@@ -966,7 +966,7 @@ by tests (they need a boot medium and rsync/rclone/wormhole).
 | 7 | `unseal --salvage`: partly saved (something lost, renamed or not tried); see the report file |
 | 130 | `mend`: stopped with Ctrl-C; nothing written. `unseal --salvage`: stopped; files already saved stay |
 
-`doctor` keeps its own documented codes.
+`detect` keeps its own documented codes.
 
 **Deep read: `verify --read-data` / `--read-data-subset 10%`.** Plain `verify` is
 cheap: it checks structure and repair checksums and needs no key. Add `--read-data` to
@@ -1105,7 +1105,8 @@ See [docs/RELEASE-SIGNING-DESIGN.md](docs/RELEASE-SIGNING-DESIGN.md).
   `passphrase_seal_piece_on_one_frost_drive_shows_no_plaintext`); the warning in
   `crate/sigil/tests/cli_frost_unlocked_warning.rs` and
   `crate/sigil/tests/cli_deluge_unlocked_warning.rs`.
-- `sigil doctor --scrub DIR` now checks Frost Rune / scatter pieces (`.sgp`) as well as
+- The health-check command is now `sigil detect`. The old name `doctor` still works as a hidden alias (same behaviour and exit codes), so existing scripts and scheduled jobs keep running. It is not listed in `sigil --help`.
+- `sigil detect --scrub DIR` now checks Frost Rune / scatter pieces (`.sgp`) as well as
   `.sg1` files, using the same piece verification as `sigil scry`. A damaged piece is
   listed as UNCORRECTABLE and left as it was (exit 2). A piece that cannot be checked
   (for example a body larger than the peek cap) or a walk that hits the piece-count,
@@ -1194,7 +1195,7 @@ See [docs/RELEASE-SIGNING-DESIGN.md](docs/RELEASE-SIGNING-DESIGN.md).
   not work; split them or keep huge files as separate `sigil seal` packs. Options:
   [docs/STREAMING-DESIGN.md](docs/STREAMING-DESIGN.md) (deferred, locked 2026-11-02).
 - In `scry --json` / `verify --json`, `health` combines Scry's recoverability check with
-  `doctor`'s repair check; `needs-repair` errs on the cautious side. When it is `needs-repair`,
+  `detect`'s repair check; `needs-repair` errs on the cautious side. When it is `needs-repair`,
   the `scry` / `verify` text (and the JSON `report`) ends with a `needs repair: …` line pointing to `sigil mend`.
 
 ## History

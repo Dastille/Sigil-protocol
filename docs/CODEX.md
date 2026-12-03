@@ -165,14 +165,14 @@ gc — it will not guess what is referenced. Old flat constellation folders are 
 never reclaimed (run `sigil tidy` first); old `.sgv/` vaults only lose unlisted `vN.sg1` and
 old temp files.
 
-## `sigil doctor PATH`
+## `sigil detect PATH`
 
 ```sh
-sigil doctor notes.txt              # vault (live path, .sigil or .sgv) or constellation
-sigil doctor Sky --pass-file F | --identity key.sgk   # needed to open a warded / encrypt-to card
-sigil doctor Sky --json             # machine-readable report on stdout
-sigil doctor Sky --quick            # skip bit-level verification (existence / structure only)
-sigil doctor notes.txt --fix        # safe fixes only (below)
+sigil detect notes.txt              # vault (live path, .sigil or .sgv) or constellation
+sigil detect Sky --pass-file F | --identity key.sgk   # needed to open a warded / encrypt-to card
+sigil detect Sky --json             # machine-readable report on stdout
+sigil detect Sky --quick            # skip bit-level verification (existence / structure only)
+sigil detect notes.txt --fix        # safe fixes only (below)
 ```
 
 **Read-only** unless `--fix`. Prints one line per finding (`info` / `WARN` / `ERROR`, a stable
@@ -236,7 +236,7 @@ sigil mount Sky mnt --export-dir out  [--pass-file F | --identity key.sgk]
 
 A third Codex kind: `events.sigil/` with `CONTAINER` (`kind=log`, `log=1` or `2`, `log-id=…`),
 `INDEX`, `HEAD` and `segments/NNNN/<seq>.sg1`. Same format 1 (extra manifest keys only).
-`sigil gc` and `sigil doctor` understand it: gc removes only unindexed leftovers of a crashed
+`sigil gc` and `sigil detect` understand it: gc removes only unindexed leftovers of a crashed
 append, files the INDEX itself declares dead (tombstoned or merged away, `log=2`), and temp files,
 never a segment that is still needed. `log=2` appears only once a log gains a tombstone or
 compaction (and `log=3` only for a log created with `init --segment-keys`, which adds a `keys/`
@@ -245,10 +245,10 @@ key ring; gc also destroys key records nothing needs); older sigils refuse newer
 
 ## Status
 
-Codex track complete: format 1, tidy, real remove, gc, doctor, names.
+Codex track complete: format 1, tidy, real remove, gc, detect, names.
 Segment-log mode: slices 1–3 shipped (append / verify / mend; tombstones + compaction; opt-in per-segment keys + crypto-shredding; see SEGMENT-LOG.md), plus log mount, `sigil log adopt` (tidy a loose folder of `.sg1` batches into a `kind=log` Codex, byte-for-byte) and `sigil log add` (back up a folder: one segment per new or changed file). A later format bump (if ever needed) is
 handled by `sigil tidy` migrating forward; format 1 readers refuse newer manifests clearly.
 
 ## Private label (v3)
 
-Encrypted constellation stars are filed under a ciphertext id (v3 Merkle root; for a pack, SHA-256 of its facet list), stored in the member record. tidy, gc, doctor and names look them up by that id; no plaintext hash appears in a path.
+Encrypted constellation stars are filed under a ciphertext id (v3 Merkle root; for a pack, SHA-256 of its facet list), stored in the member record. tidy, gc, detect and names look them up by that id; no plaintext hash appears in a path.

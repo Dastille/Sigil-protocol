@@ -2627,7 +2627,7 @@ fn minimal_at(
         }
     }
 
-    // Vault / segment log: a `run: sigil doctor …` status becomes a dim check
+    // Vault / segment log: a `run: sigil detect …` status becomes a dim check
     // row inside the view, never an extra line after the card.
     let check = a
         .status
@@ -3809,7 +3809,7 @@ mod tests {
             ..Default::default()
         });
         vault.tone = Tone::Neutral;
-        vault.status = Some("run: sigil doctor /tmp/live.jpg.sigil".into());
+        vault.status = Some("run: sigil detect /tmp/live.jpg.sigil".into());
         for (a, file) in [
             (ward, Some("ward.sg1")),
             (open, Some("photo.sg1")),
@@ -3934,10 +3934,10 @@ mod tests {
             ..Default::default()
         });
         v.tone = Tone::Neutral;
-        v.status = Some("run: sigil doctor /abs/live.jpg.sigil".into());
+        v.status = Some("run: sigil detect /abs/live.jpg.sigil".into());
         let s = minimal(&v, &plain(80, true), Some("live.jpg.sigil"));
         assert!(
-            line_of(&s, "check").contains("sigil doctor live.jpg.sigil"),
+            line_of(&s, "check").contains("sigil detect live.jpg.sigil"),
             "{s}"
         );
         assert!(!s.contains("run:"), "{s}");

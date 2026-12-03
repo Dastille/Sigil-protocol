@@ -1,5 +1,5 @@
 //! Structured `scry` / `verify` facts for `--json`, read from library data (headers, shard
-//! counts, the same recoverability checks Scry and `doctor` use) — never from report text.
+//! counts, the same recoverability checks Scry and `detect` use) — never from report text.
 
 use crate::doctor::{health_file, Health};
 use crate::Result;
@@ -95,7 +95,7 @@ fn verdict_of(bad: Option<String>, h: Health) -> (Verdict, Option<String>, Optio
     match (bad, h) {
         (Some(why), _) => (Verdict::NotRecoverable, Some(why), None),
         (None, Health::Ok) => (Verdict::Healthy, None, None),
-        // Recoverable per Scry; doctor's finding is what needs mending.
+        // Recoverable per Scry; detect's finding is what needs mending.
         (None, Health::Mendable(m)) | (None, Health::Damaged(m)) => {
             (Verdict::NeedsRepair, None, Some(m))
         }

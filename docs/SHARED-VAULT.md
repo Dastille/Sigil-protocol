@@ -123,7 +123,7 @@ These are refused with "not available for a shared-file vault yet" rather than g
   separate change.
 * Modes other than Reflection, and single-file vaults.
 * `vault prune`, `remove`, `retention`, setting `recipients`, `commit --keep`,
-  `--cold` and `--force-drop`, `gc`, `doctor` and `tidy`.
+  `--cold` and `--force-drop`, `gc`, `detect` and `tidy`.
 * `mount`, so there is no export folder to bring back with `commit --from-export`.
 
 Other limits:

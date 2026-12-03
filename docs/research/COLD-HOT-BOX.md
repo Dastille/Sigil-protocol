@@ -15,7 +15,7 @@ things "one-way" can mean, tests what today's commands already give, sketches a
 report format, threat-models it, and lists what would have to be built. Its main
 findings, all from runs on 2026-11-11: today a box could sign a scrub report but
 nothing on the receiving side can verify that signature from the command line;
-`doctor --scrub` cannot write JSON; `doctor --scrub` on a Frost Rune drive checks
+`detect --scrub` cannot write JSON; `detect --scrub` on a Frost Rune drive checks
 nothing and still exits 0; and `sigil keygen --legacy` wrote its signing seed
 world-readable (fixed here).
 
@@ -37,7 +37,7 @@ world-readable (fixed here).
    whole drives while k shards survive (`docs/sigil-v1.txt:136–154`). Bit rot that
    is not noticed piles up until it passes n − k and the file is gone
    (`docs/sigil-v1.txt:183–197`). The README already says to run
-   `sigil doctor --scrub` "on a schedule so small damage is fixed before it piles
+   `sigil detect --scrub` "on a schedule so small damage is fixed before it piles
    up" (`README.md:147–150`), but a drawer has no schedule.
 2. **A checking computer is an attack surface.** If a computer stays plugged into
    the cold drives so it can check them, anything that can talk *to* it can try to
@@ -71,8 +71,8 @@ main as of 10 November 2026, umask 0022).
 
 | Need | Today | Evidence |
 |---|---|---|
-| Check and mend without the key | Yes for `.sg1` files: `mend`, `scry`, `verify`, `doctor` work without the key on encrypted Sigils | `README.md:324`; scrub repaired a flipped bit: "REPAIRED (Merkle + true name checked)" |
-| Check Frost Rune pieces on a drive | **Yes, per piece (2026-12-03).** `doctor --scrub frost` checks each `.sgp` with the same verification as `sigil scry` on a piece (exit 0 when all are intact; exit 2 if a piece is damaged and left as it was; exit 3 if a piece cannot be checked or a walk limit is hit). That is not a rebuild: `frost mend` + `verify` still confirms the kit comes back as a whole Sigil. | receipt lines 17–24. Update 2026-11-13: scrub failed closed (NOT CHECKED, exit 3) but could not check pieces. Update 2026-12-03: pieces are checked. |
+| Check and mend without the key | Yes for `.sg1` files: `mend`, `scry`, `verify`, `detect` work without the key on encrypted Sigils | `README.md:324`; scrub repaired a flipped bit: "REPAIRED (Merkle + true name checked)" |
+| Check Frost Rune pieces on a drive | **Yes, per piece (2026-12-03).** `detect --scrub frost` checks each `.sgp` with the same verification as `sigil scry` on a piece (exit 0 when all are intact; exit 2 if a piece is damaged and left as it was; exit 3 if a piece cannot be checked or a walk limit is hit). That is not a rebuild: `frost mend` + `verify` still confirms the kit comes back as a whole Sigil. | receipt lines 17–24. Update 2026-11-13: scrub failed closed (NOT CHECKED, exit 3) but could not check pieces. Update 2026-12-03: pieces are checked. |
 | Machine-readable scrub report | **No.** "the argument '--scrub' cannot be used with '--json'" (exit 2) | receipt lines 4–11 |
 | Sign a report | Yes: `sigil sign report --key box.sgk` writes `report.sig` (Ed25519 over SHA-256 of the file) | `crate/sigil/src/attest.rs`; receipt line 26 |
 | Verify a signed report (CLI) | **No.** `sigil verify report.json` tries to parse it as a Sigil: "failed to fill whole buffer", exit 1. The library function works on any file (new test `attest::tests::signed_report_roundtrip_and_tamper_fails`) | receipt lines 29–32 |
@@ -85,7 +85,7 @@ which is the dangerous case: **a health check that checked nothing must not look
 healthy.** That is a fail-open default and is the first code fix this note
 recommends (section 10).
 
-Update 2026-12-03: `doctor --scrub` now verifies `.sgp` pieces (exit 0 when they
+Update 2026-12-03: `detect --scrub` now verifies `.sgp` pieces (exit 0 when they
 are intact, 2 when a piece is damaged, 3 when a piece cannot be checked or a
 limit is hit). The fail-open case above is closed. A rebuild check (`frost mend`
 + `verify`) is still the way to confirm the kit as a whole.
@@ -156,7 +156,7 @@ built or measured here.
 ## 8. Perspectives (project direction, 2026-11-09 list and 2026-10-26 targets)
 
 - **Cold storage (Frost Rune).** The main case. Box holds D drives, scrubs, mends
-  inside the budget, reports outward. Needs `doctor --scrub` to read `.sgp` pieces
+  inside the budget, reports outward. Needs `detect --scrub` to read `.sgp` pieces
   per drive (today it does not; section 4).
 - **Hot storage (Fire Rune, reserved name, no behaviour claimed,
   `docs/sigil-v1.txt:156–157`).** The same report format works for a hot server,
@@ -205,12 +205,12 @@ buffer is zeroized on drop. Tests:
 
 ## 10. Recommended next steps (each needs a maintainer decision before code)
 
-1. **Fail-closed scrub** (small, safe-by-default fix): `doctor --scrub` on a folder
+1. **Fail-closed scrub** (small, safe-by-default fix): `detect --scrub` on a folder
    with no `.sg1` files, or with Frost Rune pieces it does not read, must not exit
-   0. Exit 3 ("could not check"), matching `doctor`. DONE: pieces since 2026-11-13;
+   0. Exit 3 ("could not check"), matching `detect`. DONE: pieces since 2026-11-13;
    empty folder, no `.sg1` files, missing path and file-instead-of-folder since
    2026-11-20 (`tests/cli_doctor_scrub_empty.rs`).
-2. **`doctor --scrub --json`** with the per-archive and not-checked fields above.
+2. **`detect --scrub --json`** with the per-archive and not-checked fields above.
 3. **Scrub Frost Rune drives**: read `.sgp` pieces per `usb-*` folder, check each
    piece's CRC, and report per drive; mend only when enough pieces are present.
 4. **`sigil verify-sig FILE --key BOX.pub`**: verify a detached signature on any

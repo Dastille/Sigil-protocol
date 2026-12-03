@@ -177,7 +177,7 @@ The paper detects dead tracks; Sigil's analogue is a **holder** that keeps
 returning bad stripes: a Frost Rune drive (`usb-i` in the KIT manifest maps
 shard → drive), a network share, a cloud bucket, a server.
 
-- **Faults (F).** With stripe checks, a repair or `doctor --scrub` run can report
+- **Faults (F).** With stripe checks, a repair or `detect --scrub` run can report
   per holder: stripes checked, stripes bad, shards missing. A drive whose bad
   fraction rises between scrubs is failing. This needs only plain checks.
 - **Lying holder (A).** A holder that serves consistent but wrong bytes passes
@@ -259,7 +259,7 @@ Each item: as-is / modified / different angle, and the threat-model line.
   this feature ignores it and opens the `.sg1` as today. A decades-later
   re-implementer needs no sidecar to decode; the table only helps repair. Keeping
   it out of `.sg1` keeps the long-term decoder small. Line: F.
-- **Linux servers.** As-is via `doctor --scrub` from cron. Modified: per-holder
+- **Linux servers.** As-is via `detect --scrub` from cron. Modified: per-holder
   health in `--json` for monitoring. Line: F.
 - **Windows servers.** Same as Linux; the sidecar must use the same name rules
   as other Sigil sidecars (no new path handling). Line: F.
@@ -335,7 +335,7 @@ PROPOSALS (pending maintainer decision):
    signature (§3 table); one table per Sigil or per Frost Rune drive.
 3. Iterative passes with anchors (§4) only after (1) shows a measured gain on
    M2/M3 and no loss on M1.
-4. Per-holder health in `doctor --scrub` / `frost` reports (§5), plain checks
+4. Per-holder health in `detect --scrub` / `frost` reports (§5), plain checks
    first; signed tables if lying-holder detection is wanted.
 5. Separately from this note: should `sigil frost place` warn (or refuse without
    `--allow-plain`) when the input Sigil is unencrypted? That changes CLI output,

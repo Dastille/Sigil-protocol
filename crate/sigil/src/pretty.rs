@@ -157,7 +157,7 @@ pub struct Extra<'a> {
 }
 
 /// Condition from the structured status (`scry --json`'s `status`), which also runs
-/// `doctor`'s repair check: a copy Scry's line reads as fine can still need mending.
+/// `detect`'s repair check: a copy Scry's line reads as fine can still need mending.
 pub fn health_from_status(st: &crate::status::ScryStatus) -> Health {
     use crate::status::Verdict;
     match st.verdict {

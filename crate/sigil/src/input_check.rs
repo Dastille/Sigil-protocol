@@ -132,7 +132,7 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 /// The message and "What you can try" lines for a folder given where a Sigil Archive
-/// file is expected. A Codex (`name.sigil/` with its manifest) points to `sigil doctor`;
+/// file is expected. A Codex (`name.sigil/` with its manifest) points to `sigil detect`;
 /// any other folder to `sigil inscribe` (make a Tome) and `sigil gather` (rebuild from
 /// pieces or mana). `None` when `path` is not a folder.
 pub fn folder(path: &Path) -> Option<(String, Vec<String>)> {
@@ -152,7 +152,7 @@ pub fn folder(path: &Path) -> Option<(String, Vec<String>)> {
     if crate::container::is_container(path) {
         return Some((
             format!(
-                "{} is a folder, not a file. This folder is a Codex. Check it with: sigil doctor {}",
+                "{} is a folder, not a file. This folder is a Codex. Check it with: sigil detect {}",
                 shown(path),
                 word(path)
             ),
@@ -384,7 +384,7 @@ mod tests {
         crate::container::ensure(&c, "vault", "essay.txt").unwrap();
         let (m, _) = folder(&c).unwrap();
         assert!(
-            m.contains("This folder is a Codex. Check it with: sigil doctor "),
+            m.contains("This folder is a Codex. Check it with: sigil detect "),
             "{m}"
         );
         fs::remove_dir_all(&d).unwrap();

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Commands
+
+- The health-check command is now `sigil detect`. The old name `doctor` still works
+  as a hidden alias (same behaviour and exit codes), so existing scripts and scheduled
+  jobs keep running. It is not listed in `sigil --help`. The report's first line starts
+  with `detect` rather than `doctor`.
+
 ### Development
 
 - A manual-only `fuzz/` crate (cargo-fuzz / libFuzzer) covers the parse and
@@ -39,7 +46,7 @@
   can read parts of it and see its name. `--json` adds `"locked"` and, when it is `false`,
   the same `"warning"` text. Pieces or packets written and exit codes are unchanged; a
   locked archive gets no warning.
-- `sigil doctor --scrub` now checks Frost Rune / scatter pieces (`.sgp`) with the same
+- `sigil detect --scrub` now checks Frost Rune / scatter pieces (`.sgp`) with the same
   verification as `sigil scry` on a piece. A damaged piece is listed as UNCORRECTABLE and
   left as it was (exit 2). A piece that cannot be checked, or a walk that hits the
   piece-count, total-bytes or time cap, is reported and exits 3 (fails closed). `.sg1`

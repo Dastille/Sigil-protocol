@@ -1,4 +1,4 @@
-//! `sigil doctor`: read-only health check of a vault or constellation.
+//! `sigil detect`: read-only health check of a vault or constellation.
 //!
 //! Looks for: CONTAINER manifest problems, old layouts, missing members, bit rot (ECC
 //! verify; repairable damage points at `sigil mend`), orphans and temp files (shared with
@@ -97,7 +97,7 @@ impl DoctorReport {
     }
 
     pub fn render(&self) -> String {
-        self.render_as("doctor")
+        self.render_as("detect")
     }
 
     /// Same report under another command name (`sigil log verify`).
@@ -441,7 +441,7 @@ fn push_health(rep: &mut DoctorReport, subject: &str, path: &Path, mend_target: 
             subject,
             format!("{m} — repairable"),
             Some(format!(
-                "{} (writes a repaired copy next to it; doctor does not rewrite your data)",
+                "{} (writes a repaired copy next to it; detect does not rewrite your data)",
                 crate::mend_out::mend_command(Path::new(mend_target))
             )),
         )),
@@ -518,7 +518,7 @@ fn add_gc_findings(rep: &mut DoctorReport, g: &gc::GcReport, root: &Path) {
 
 /// Check the vault or constellation at `path`.
 pub fn doctor(path: &Path, opts: &DoctorOpts<'_>) -> Result<DoctorReport> {
-    crate::shared::refuse_if_shared(path, "sigil doctor")?;
+    crate::shared::refuse_if_shared(path, "sigil detect")?;
     let mut fixed = Vec::new();
     let mut path = path.to_path_buf();
     if opts.fix {
@@ -610,7 +610,7 @@ fn old_layout_finding(rep: &mut DoctorReport) {
         "old-layout",
         rep.root.display().to_string(),
         "old layout still opens, but is not a Codex",
-        Some("sigil tidy PATH (or doctor --fix)".into()),
+        Some("sigil tidy PATH (or detect --fix)".into()),
     ));
 }
 
@@ -808,7 +808,7 @@ fn analyze_vault(vdir: &Path, opts: &DoctorOpts<'_>) -> Result<DoctorReport> {
             if uses_cold { Severity::Warn } else { Severity::Info },
             "cold-missing",
             "cold/",
-            format!("light retention: {list} left the chart and no Frost Rune (cold folder) for it is inside this Codex{}", if uses_cold { "" } else { " (fine if you used an external --cold DIR, which doctor cannot see)" }),
+            format!("light retention: {list} left the chart and no Frost Rune (cold folder) for it is inside this Codex{}", if uses_cold { "" } else { " (fine if you used an external --cold DIR, which detect cannot see)" }),
             Some("keep Frost Rune cold folders with `--cold-here` so they travel with the Codex".into()),
         ));
     }
