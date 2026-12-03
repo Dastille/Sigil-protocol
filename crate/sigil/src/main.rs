@@ -688,7 +688,7 @@ enum Cmd {
         #[arg(long = "ward-file", value_name = "PATH=PWFILE")]
         ward_file: Vec<String>,
     },
-    /// Check a .sg1 Sigil file without unpacking it or needing a key: how many pieces are intact
+    /// Check a .sg1 Sigil file, or a vault or segment-log Codex folder, without unpacking it or needing a key: how many pieces are intact
     /// and how many are needed, the hash tree, the header copies.
     /// Exit 0 ok (a `needs repair` line means `unseal` still works and `sigil mend` restores full redundancy);
     /// 5 damaged but repairable with `sigil mend` (cannot open as-is, e.g. scattered bit rot;
@@ -3257,7 +3257,11 @@ fn verify_cmd(
     wards: &[(String, String)],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use sigil::recovery::ProbeBudget;
-    about_non_archive(&input);
+    if about_non_archive(&input) {
+        // A vault or segment-log Codex folder: the card is the check. Do not
+        // then try to open the folder as a .sg1 (that is a directory, not a failure).
+        return Ok(());
+    }
     // With --read-data the deep read runs before the verdict is printed (only when the
     // structure check says the copy opens as it is), so the "What it is" status and
     // `--json` `about.status` describe the deep read too, never "healthy" ahead of it.
@@ -4145,7 +4149,10 @@ fn cli_command() -> clap::Command {
             "unseal",
             "De-scribe a .sg1 back to the original file or folder",
         ),
-        ("scry", "Check a .sg1 without unpacking it or needing a key"),
+        (
+            "scry",
+            "Check a .sg1 or a vault Codex folder, without unpacking or needing a key",
+        ),
         ("mend", "Repair a damaged Sigil into a new healthy copy"),
         (
             "open",
@@ -4618,17 +4625,17 @@ fn summary_on() -> bool {
 }
 
 /// `scry` / `verify` of something that is not one archive but can still be named: a scatter
-/// piece, a Channel mana packet, or a vault / log Codex folder. Each gets its summary first;
-/// the check then runs exactly as before (same report, same exit code), so this never
-/// returns an outcome of its own.
-fn about_non_archive(input: &Path) {
+/// piece, a Channel mana packet, or a vault / log Codex folder. A Codex folder is the
+/// check (facts only, exit 0). A piece or packet still gets its summary first, then the
+/// usual open-as-a-Sigil check (same report, same exit code).
+fn about_non_archive(input: &Path) -> bool {
     use sigil::identify::{Tone, What};
     let resolved = sigil::container::sky_for_read(input);
     let probe = resolved.as_path();
     let kind = if probe.is_dir() {
         match sigil::identify::codex_kind(probe).as_deref() {
             Some("vault") | Some("log") => true,
-            _ => return,
+            _ => return false,
         }
     } else {
         let mut m = [0u8; 4];
@@ -4638,19 +4645,18 @@ fn about_non_archive(input: &Path) {
         ok && (&m == b"SGPC" || &m == b"SGFT")
     };
     if !kind {
-        return;
+        return false;
     }
     let Ok(mut about) = sigil::identify::about(input) else {
-        return;
+        return false;
     };
     match about.what {
-        What::CodexVault => {
-            let st = format!("run: sigil doctor {}", input.display());
-            show_about(about, input, Some((Tone::Neutral, st)));
-        }
-        What::CodexLog => {
-            let st = format!("run: sigil log verify {}", input.display());
-            show_about(about, input, Some((Tone::Neutral, st)));
+        What::CodexVault | What::CodexLog => {
+            // Facts only: name, versions or entries, lock if any. A "run: …"
+            // status would be a command, not a fact, and the follow-on open
+            // used to print "is a folder" after the card.
+            show_about(about, input, None);
+            return true;
         }
         What::Piece => {
             let st = match about.piece.as_ref().and_then(|p| p.intact) {
@@ -4688,6 +4694,7 @@ fn about_non_archive(input: &Path) {
         }
         _ => {}
     }
+    false
 }
 
 fn scry_verdict(

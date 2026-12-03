@@ -2487,33 +2487,36 @@ fn minimal_at(
             } else {
                 ("entries", "#")
             };
-            let n = x.count.unwrap_or(0);
-            let mut ln = Ln::new();
-            ln.add(st, DIM, &format!("{:<kw$} ", key, kw = TYPE_W));
-            if n == 0 {
-                ln.add(st, DIM, "none yet");
-                out.push(ln);
-            } else {
-                let link = format!(" {} ", y.h.repeat(2));
-                let nodes: Vec<String> = if n <= 8 {
-                    (1..=n).map(|i| format!("{pre}{i}")).collect()
+            // Only a counted value is a fact. `None` means the chart or HEAD
+            // was not read; do not print "none yet" as if the count were 0.
+            if let Some(n) = x.count {
+                let mut ln = Ln::new();
+                ln.add(st, DIM, &format!("{:<kw$} ", key, kw = TYPE_W));
+                if n == 0 {
+                    ln.add(st, DIM, "none yet");
+                    out.push(ln);
                 } else {
-                    vec![
-                        format!("{pre}1"),
-                        format!("{pre}2"),
-                        y.ell.to_string(),
-                        format!("{pre}{}", n - 1),
-                        format!("{pre}{n}"),
-                    ]
-                };
-                let last = nodes.len() - 1;
-                for (i, node) in nodes.iter().enumerate() {
-                    if i > 0 {
-                        ln.add(st, FRAME, &link);
+                    let link = format!(" {} ", y.h.repeat(2));
+                    let nodes: Vec<String> = if n <= 8 {
+                        (1..=n).map(|i| format!("{pre}{i}")).collect()
+                    } else {
+                        vec![
+                            format!("{pre}1"),
+                            format!("{pre}2"),
+                            y.ell.to_string(),
+                            format!("{pre}{}", n - 1),
+                            format!("{pre}{n}"),
+                        ]
+                    };
+                    let last = nodes.len() - 1;
+                    for (i, node) in nodes.iter().enumerate() {
+                        if i > 0 {
+                            ln.add(st, FRAME, &link);
+                        }
+                        ln.add(st, if i == last { "1" } else { "" }, node);
                     }
-                    ln.add(st, if i == last { "1" } else { "" }, node);
+                    out.push(ln);
                 }
-                out.push(ln);
             }
         }
         What::Constellation | What::Atlas => {
@@ -3345,6 +3348,29 @@ mod tests {
         assert!(line_of(&s, "covenant").ends_with("attached"), "{s}");
         let plain_a = about(What::Archive, Some(label(12, 16, Lock::None)));
         assert!(!minimal(&plain_a, &plain(80, true), None).contains("covenant"));
+    }
+
+    #[test]
+    fn minimal_codex_omits_a_count_when_unknown() {
+        let mut v = about(What::CodexVault, None);
+        v.codex = Some(crate::identify::CodexFacts {
+            name: Some("notes".into()),
+            count: None,
+            vault_of: Some("file"),
+            recipients: Some(0),
+            ..Default::default()
+        });
+        let s = minimal(&v, &plain(80, true), Some("notes.sigil"));
+        assert!(s.contains("SIGIL · Codex"), "{s}");
+        assert!(!s.contains("none yet"), "{s}");
+        assert!(
+            !s.lines()
+                .any(|l| l.starts_with("versions") || l.starts_with("check")),
+            "{s}"
+        );
+        v.codex.as_mut().unwrap().count = Some(0);
+        let s = minimal(&v, &plain(80, true), Some("notes.sigil"));
+        assert!(line_of(&s, "versions").ends_with("none yet"), "{s}");
     }
 
     #[test]
