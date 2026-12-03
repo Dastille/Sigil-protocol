@@ -458,9 +458,10 @@ fn recovered_body_bytes(src: &mut packhead::FileSrc, size: u64) -> Option<Vec<u8
 }
 
 /// True when the file itself is a recovered Tome body pack (the 17-byte head was
-/// removed). The pack is recognised the same way as [`lost_head_pack`], but the
-/// window is the whole file. An ordinary large-file pack is named after the file
-/// it holds and is not accepted.
+/// removed). A pack named after the writer's scratch file is enough. A nameless
+/// pack is accepted only when it opens, without a key, as a folder list — an
+/// ordinary nameless large-file pack recovered from offset 0 would otherwise
+/// look like a Warded Tome body (its guards land, and it fills the file).
 fn lost_head_recovered_pack(src: &mut packhead::FileSrc) -> bool {
     if starts_intact(src) {
         return false;
@@ -469,9 +470,19 @@ fn lost_head_recovered_pack(src: &mut packhead::FileSrc) -> bool {
     if size <= SEALED_HEAD_LEN {
         return false;
     }
-    match packhead::recover_src(src) {
-        Ok(Some(l)) => is_tome_body_pack(src, &l, size),
-        _ => false,
+    let Ok(Some(l)) = packhead::recover_src(src) else {
+        return false;
+    };
+    if is_body_scratch_name(&l.head.name) {
+        return true;
+    }
+    if !l.head.name.is_empty() {
+        return false;
+    }
+    let mut plain = Vec::new();
+    match crate::work::unseal_pack_stream(src, &l, &mut plain, None, &[], &[]) {
+        Ok(_) => is_folder_list(&plain),
+        Err(_) => false,
     }
 }
 
