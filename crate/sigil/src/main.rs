@@ -761,6 +761,8 @@ enum Cmd {
     },
     /// Split a .sg1 into its piece files in a folder (one per shard) to spread over drives or
     /// links; any k pieces are enough for `sigil gather`
+    ///
+    /// Warns when the archive is not locked: anyone holding one piece can read parts of it.
     Scatter {
         input: PathBuf,
         /// Folder to write the pieces and manifest.txt into
@@ -1645,6 +1647,8 @@ enum VaultCmd {
 #[derive(Subcommand)]
 enum KitCmd {
     /// Round-robin pieces into usb-0..usb-(N-1) plus an on-disk KIT manifest (Frost Rune) (Option A).
+    ///
+    /// Warns when the archive is not locked: anyone holding one drive can read parts of it.
     Place {
         input: PathBuf,
         /// Folder to write the usb-0..usb-N pieces and the kit manifest into
@@ -5847,6 +5851,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let n = sigil::scatter_pieces_force(&data, &output, force)?;
             json_extra(&format!(",\"pieces\":{n}"));
             say!("scattered {n} pieces into {}", output.display());
+            warn_if_unlocked_pieces(&data, "one of these pieces");
         }
         Cmd::Deluge {
             input,
@@ -7993,6 +7998,7 @@ fn run_kit(cmd: KitCmd) -> Result<(), Box<dyn std::error::Error>> {
                 &report.star_id[..8.min(report.star_id.len())],
             );
             say!("copy each usb-* folder to its own stick. Lose one stick → sigil frost mend");
+            warn_if_unlocked_pieces(&data, "one of these drives");
         }
         KitCmd::Mend { input, output, .. } => {
             let healed = mend_kit(&input).map_err(|e| {
@@ -8018,6 +8024,26 @@ fn run_kit(cmd: KitCmd) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+/// Warning for `frost place` / `scatter` when the archive has no Ward (no passphrase and
+/// no encrypt-to key): each piece carries the plain header (name) and a slice of the data.
+const UNLOCKED_PIECES_WARNING: &str = "this archive is not locked. Anyone holding just {who} \
+can read parts of it and see its name. To keep it private, seal it again with a passphrase \
+(--pass -) or with --to KEY, and spread that copy instead.";
+
+/// After pieces were written: say on stderr (and in the `--json` line) whether the archive
+/// is locked. A label that cannot be read counts as not locked, so the warning is never
+/// skipped by mistake. Only adds output; the result and exit code stay the same.
+fn warn_if_unlocked_pieces(data: &[u8], who: &str) {
+    let locked = sigil::locate_header(data).is_ok_and(|(h, _, _)| h.encrypted());
+    if locked {
+        json_extra(",\"locked\":true");
+        return;
+    }
+    let msg = UNLOCKED_PIECES_WARNING.replace("{who}", who);
+    json_extra(&format!(",\"locked\":false,\"warning\":{}", jq(&msg)));
+    eprintln!("warning: {msg}");
 }
 
 /// `--signer`: 64-hex Ed25519 public key, or a .pub / .sgk file.

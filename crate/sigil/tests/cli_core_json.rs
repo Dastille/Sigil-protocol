@@ -73,9 +73,12 @@ fn scatter_and_kit_as_json() {
     let d = common::scratch("core-json-kit");
     let full = sample(&d);
     let j = json(&d, &["scatter", "f.sg1", "-o", "pieces", "--json"], 0);
-    assert_eq!(
-        j,
-        "{\"ok\":true,\"cmd\":\"scatter\",\"exit\":0,\"output\":\"pieces\",\"pieces\":16}\n"
+    // An unlocked archive adds "locked":false and the warning text (cli_frost_unlocked_warning.rs).
+    assert!(
+        j.starts_with(
+            "{\"ok\":true,\"cmd\":\"scatter\",\"exit\":0,\"output\":\"pieces\",\"pieces\":16,\"locked\":false,\"warning\":\""
+        ),
+        "{j}"
     );
     let j = json(&d, &["kit", "place", "f.sg1", "-o", "kit", "--json"], 0);
     assert!(

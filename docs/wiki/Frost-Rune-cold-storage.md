@@ -39,6 +39,16 @@ piece-008.sgp
 piece-012.sgp
 ```
 
+If the Sigil is not locked, `frost place` still spreads it, and then warns:
+
+```
+warning: this archive is not locked. Anyone holding just one of these drives can read parts of it and see its name. To keep it private, seal it again with a passphrase (--pass -) or with --to KEY, and spread that copy instead.
+```
+
+`sigil scatter` gives the same warning for its piece files. With `--json`, the result line
+adds `"locked":false` and the same text as `"warning"`; a locked Sigil gets `"locked":true`
+and no warning.
+
 Copy each `usb-` folder to its own drive. The small on-disk `KIT` file lists which piece is on
 which drive; a copy on each drive is handy, but `frost mend` needs only the `usb-` folders. Each `.sgp` file is one **shard**: one piece of
 the Sigil. The first line above was captured with the build that includes this page (the main

@@ -24,6 +24,11 @@
 
 ### Safety
 
+- `sigil frost place` and `sigil scatter` now warn on stderr when the archive is not
+  locked (no passphrase and no encrypt-to key): anyone holding one drive or piece can read
+  parts of it and see its name. `--json` adds `"locked"` and, when it is `false`, the
+  same `"warning"` text. Pieces written and exit codes are unchanged; a locked archive gets
+  no warning.
 - Commands that read a Sigil Archive (`scry`, `verify`, `unseal`, `mend`,
   and also `show`, `open`, `scatter`, `dispatch`, `overture`, `sign`,
   `seal-folder-names`) on an empty file, a file too short to hold a Sigil
