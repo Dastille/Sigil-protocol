@@ -237,7 +237,7 @@ Encrypt-to vaults remember their recipients (public keys in `CHART`): `vault com
 
 **Vault (version tip + retention)**
 
-Track a live file or folder; each commit adds an immutable `vN.sg1` under `<live>.sgv/` (folder vaults: SGDR packs, CHART `kind=folder`). Retention is full (keep all) or light (newest N hot; older seals go to a Frost Rune cold folder before leaving the chart).
+Track a live file or folder; each commit adds an immutable `vN.sg1` under `<live>.sigil/versions/` (folder vaults: SGDR packs, CHART `kind=folder`). An older `<live>.sgv/` sidecar still works until `sigil tidy`. Retention is full (keep all) or light (newest N hot; older seals go to a Frost Rune cold folder before leaving the chart).
 
 ```
 ./sigil vault track ./notes.txt

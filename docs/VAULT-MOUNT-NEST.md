@@ -10,7 +10,7 @@ Seals stay **immutable**. Edits never rewrite an existing `vN.sg1` or a bare Sig
 
 | Piece | What it is | Durable store |
 |-------|------------|---------------|
-| **Vault** | Live file + sidecar chart `<live>.sgv/` (`CHART` + `v1.sg1`, `v2.sg1`, …) | Version stack; tip moves on commit |
+| **Vault** | Live file + Codex `<live>.sigil/` (`CHART` + `versions/v1.sg1`, …) | Version stack; tip moves on commit |
 | **Mount** | Apps see normal paths over a tip / bare `.sg1` / SGDR pack / segment log | Seal/log untouched; cleartext in RAM (FUSE) or an export tree |
 | **Path / nest** | Breadcrumb walk into nested `.sg1` layers inside a pack or Sigil | Outer Sigil unchanged; optional extract to a temp path |
 
@@ -35,7 +35,7 @@ Quick rule: **vault** owns versions; **mount** owns the OS view; **path** owns n
 
 ```
 ./sigil vault track ./notes.txt
-# → notes.txt.sgv/CHART  +  v1.sg1  (tip=1)
+# → notes.txt.sigil/CHART  +  versions/v1.sg1  (tip=1)
 
 # edit notes.txt …
 ./sigil vault commit ./notes.txt
@@ -82,7 +82,7 @@ mkdir -p /tmp/sigil-dirty
 ### Folder vaults + SGDR dirty re-seal
 
 ```
-./sigil vault track ./photos            # photos.sgv/CHART (kind=folder) + v1.sg1 (SGDR)
+./sigil vault track ./photos            # photos.sigil/CHART (kind=folder) + versions/v1.sg1 (SGDR)
 ./sigil mount ./photos ./view --vault --export-dir /tmp/photos-dirty --writable
 # edit / add / delete files under /tmp/photos-dirty …
 ./sigil vault commit --from-export /tmp/photos-dirty

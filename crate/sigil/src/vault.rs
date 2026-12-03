@@ -1,8 +1,10 @@
 //! Vault: version tip + drift detect for a live path.
 //!
-//! Each tracked file gets a sidecar chart dir `<live>.sgv/` holding a `CHART`
-//! index and immutable version seals `v1.sg1`, `v2.sg1`, …. New Inscribe =
-//! new version entry; tip moves. History is never rewritten inside one seal.
+//! Each tracked file gets a Codex `<live>.sigil/` holding a `CHART`
+//! index and immutable version seals `versions/vN.sg1`. An older
+//! `<live>.sgv/` sidecar still opens and keeps being used until `sigil tidy`.
+//! New Inscribe = new version entry; tip moves. History is never rewritten
+//! inside one seal.
 //!
 //! Retention: **full** (default, keep all seals) or **light** (newest N hot;
 //! older seals archive to a cold kit before leaving the chart). See
@@ -70,7 +72,7 @@ pub enum Drift {
     MissingSeal,
     /// Live path gone (chart still there).
     MissingLive,
-    /// No `.sgv` chart for this path.
+    /// No Codex (or older `.sgv`) chart for this path.
     MissingVault,
 }
 
@@ -148,7 +150,7 @@ pub struct VersionEntry {
     pub modes: Option<[u8; 32]>,
 }
 
-/// How many version seals stay hot in the `.sgv` chart.
+/// How many version seals stay hot in the chart.
 ///
 /// **Full** (default): keep every version — like a Bitcoin full node.
 /// **Light**: keep only the newest `keep` versions hot; older seals should
@@ -858,7 +860,8 @@ fn payload_name(live: &Path) -> String {
         .collect()
 }
 
-/// Start tracking a live file: create `.sgv/`, seal v1, set tip.
+/// Start tracking a live file: create a Codex (`<live>.sigil/`), seal v1, set tip.
+/// An existing `.sgv/` sidecar is reused until `sigil tidy`.
 /// Optional `recipients` (`--to`) wrap the version seal with SGTO; passphrase Ward still works alone.
 pub fn track(
     live: &Path,
@@ -2082,7 +2085,7 @@ fn cold_archive_version(vault_dir: &Path, entry: &VersionEntry, cold_root: &Path
     }
 }
 
-/// Read retention policy from a live path / `.sgv`.
+/// Read retention policy from a live path / Codex / older `.sgv`.
 pub fn get_retention(path: &Path) -> Result<RetentionPolicy> {
     crate::shared::refuse_if_shared(path, "vault retention")?;
     let (_live, vault_dir) = resolve_paths(path)?;
