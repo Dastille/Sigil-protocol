@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Development
+
+- A manual-only `fuzz/` crate (cargo-fuzz / libFuzzer) covers the parse and
+  recover paths. It is not a workspace member, is not run by CI or
+  `cargo test`, and adds no default dependencies. The no-dep `fuzzing`
+  feature is only for that crate. See [fuzz/README.md](fuzz/README.md).
+
 ### Vaults
 
 - New opt-in shared-file layout for folder vaults: `sigil vault track --shared FOLDER`

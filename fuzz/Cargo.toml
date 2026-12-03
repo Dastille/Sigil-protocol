@@ -1,0 +1,51 @@
+[package]
+name = "sigil-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+sigil = { path = "../crate/sigil", features = ["fuzzing"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "sg1_parse"
+path = "fuzz_targets/sg1_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "work_pack"
+path = "fuzz_targets/work_pack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tome"
+path = "fuzz_targets/tome.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vault_log_sgto"
+path = "fuzz_targets/vault_log_sgto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pieces_mana"
+path = "fuzz_targets/pieces_mana.rs"
+test = false
+doc = false
+bench = false

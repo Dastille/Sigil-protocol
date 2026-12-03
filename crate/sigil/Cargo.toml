@@ -14,6 +14,9 @@ mds-cauchy = []
 # Real FIDO2 security keys (CTAP2 HID) for passkey-protected identities.
 # Off by default; Linux needs libudev headers + pkg-config to build. See docs/PASSKEY.md.
 passkey = ["dep:ctap-hid-fido2"]
+# Manual-only fuzz hooks (no extra deps). Off by default; not used by CI or
+# `cargo test`. See fuzz/README.md.
+fuzzing = []
 
 [[bin]]
 name = "sigil-lab"
