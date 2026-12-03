@@ -36,7 +36,8 @@ Firmware cannot boot a `.sg1`. The stick stays a normal live USB (GRUB + kernel 
 # default is Seal. Copies this `sigil` onto live/sigil and tries to inject the initrd hook.
 
 ./sigil boot mend /media/usb
-# exit 0 = intact or repaired, 2 = too damaged, 3 = no Sigil
+# boot mend: exit 0 = intact or repaired, 2 = too damaged, 3 = no Sigil
+# (the full command table is in the top-level README and `sigil --help`)
 
 # Debian/dracut hooks onto this machine (then rebuild the live initrd):
 sudo ./sigil boot install

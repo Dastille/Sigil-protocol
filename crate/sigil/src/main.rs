@@ -428,7 +428,7 @@ use std::process::{Command, Stdio};
     display_name = "SIGIL",
     version = concat!(env!("CARGO_PKG_VERSION"), " (commit ", env!("SIGIL_GIT_COMMIT"), ")"),
     about = "Wrap a file so a damaged copy can still be restored, and so you can tell if it was swapped.",
-    long_about = "Inscribe makes a .sg1 Sigil file. Scry checks it without unpacking. De-scribe gets the original back.\nDefault redundancy style is Reflection (~1.3× size, ~25% repair). Seal is opt-in for worse damage.\nFriendly start page (recipes + guide links): docs/START.md in the repo.\nNo command replaces an existing output unless you add --force; the input itself is never replaced.\nExit codes: 0 ok; 1 error, wrong or missing key, or the output already exists (nothing written); 2 not recoverable / too damaged (nothing written; includes a damaged Tome folder list) or usage error; 3 nothing could be checked; 4 repair skipped (too long, or you said no); 5 damaged, `sigil mend` repairs it (checked in memory; cannot open as-is); 6 damaged, repair not checked (time limit SIGIL_SCRY_PROBE_SECS, default 3 s): run `sigil mend`; 7 `unseal --salvage` saved only part (see its report file); 130 stopped with Ctrl-C.",
+    long_about = "Inscribe makes a .sg1 Sigil file. Scry checks it without unpacking. De-scribe gets the original back.\nDefault redundancy style is Reflection (~1.3× size, ~25% repair). Seal is opt-in for worse damage.\nFriendly start page (recipes + guide links): docs/START.md in the repo.\nNo command replaces an existing output unless you add --force; the input itself is never replaced.",
     after_long_help = "See docs/START.md in the repo for a plain-English map of everyday commands."
 )]
 struct Cli {
@@ -4172,7 +4172,10 @@ fn cli_command() -> clap::Command {
         ("vault", "Keep versions of a file or folder in a Codex"),
         ("frost", "Spread a Seal across cold drives"),
     ];
-    let mut cmd = Cli::command();
+    let mut cmd = Cli::command().long_about(format!(
+        "Inscribe makes a .sg1 Sigil file. Scry checks it without unpacking. De-scribe gets the original back.\nDefault redundancy style is Reflection (~1.3× size, ~25% repair). Seal is opt-in for worse damage.\nFriendly start page (recipes + guide links): docs/START.md in the repo.\nNo command replaces an existing output unless you add --force; the input itself is never replaced.\nExit codes: {}",
+        sigil::recovery::EXIT_CODES_HELP
+    ));
     for (i, (name, short)) in ORDER.iter().enumerate() {
         cmd = cmd.mut_subcommand(*name, |c| {
             let full = c.get_about().cloned();
