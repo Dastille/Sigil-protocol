@@ -675,15 +675,8 @@ mod tests {
     use super::*;
     use crate::Mode;
 
-    fn boot_tmp(tag: &str) -> PathBuf {
-        let mut r = [0u8; 8];
-        getrandom::getrandom(&mut r).unwrap();
-        let dir = std::env::temp_dir().join(format!(
-            "sigil-boot-{tag}-{}-{:016x}",
-            std::process::id(),
-            u64::from_le_bytes(r)
-        ));
-        fs::create_dir(&dir).unwrap();
+    fn boot_tmp(tag: &str) -> crate::test_tmp::Scratch {
+        let dir = crate::test_tmp::scratch(tag);
         fs::create_dir(dir.join("live")).unwrap();
         dir
     }
@@ -817,9 +810,11 @@ mod tests {
     fn inject_initrd_uses_private_scratch_and_never_touches_old_predictable_name() {
         // Old code used <tmp>/sigil-initrd-<pid> and ran remove_dir_all on it first, so
         // anything planted there was deleted, then rebuilt in a folder anyone could guess.
-        let planted = std::env::temp_dir().join(format!("sigil-initrd-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&planted);
-        fs::create_dir(&planted).unwrap();
+        let planted_path =
+            std::env::temp_dir().join(format!("sigil-initrd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&planted_path);
+        fs::create_dir(&planted_path).unwrap();
+        let planted = crate::test_tmp::Scratch::adopt(planted_path);
         fs::write(planted.join("marker"), b"not yours").unwrap();
 
         let prefix = format!("sigil-initrd-{}-", std::process::id());

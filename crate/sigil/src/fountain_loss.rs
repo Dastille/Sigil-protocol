@@ -487,11 +487,8 @@ mod tests {
         assert!(loss_plan(0, 0.1, LOSS_TARGET_FAILURE).is_err());
     }
 
-    fn scratch(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("sigil-loss-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
+    fn scratch(tag: &str) -> crate::test_tmp::Scratch {
+        crate::test_tmp::scratch(tag)
     }
 
     /// xorshift64: seeded, so every trial is the same on every run.

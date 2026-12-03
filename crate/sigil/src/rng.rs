@@ -121,19 +121,9 @@ pub fn weak_random_warning(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use crate::{mds, privacy::SealOpts, Mode};
-    use std::path::PathBuf;
 
-    fn dir(tag: &str) -> PathBuf {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let d = std::env::temp_dir().join(format!(
-            "sigil-rng-{tag}-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn dir(tag: &str) -> crate::test_tmp::Scratch {
+        crate::test_tmp::scratch(tag)
     }
 
     fn names(d: &Path) -> Vec<String> {

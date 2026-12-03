@@ -1035,8 +1035,8 @@ pub fn gather_dirs(dirs: &[&Path]) -> Result<Vec<u8>> {
 mod scan_tests {
     use super::*;
 
-    fn tmp(tag: &str) -> crate::staging::TempDir {
-        crate::staging::TempDir::create(tag).unwrap()
+    fn tmp(tag: &str) -> crate::test_tmp::Scratch {
+        crate::test_tmp::scratch(tag)
     }
 
     fn mark(seed: u8) -> Vec<u8> {

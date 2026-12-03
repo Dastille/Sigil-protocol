@@ -1939,19 +1939,8 @@ mod tests {
     use super::*;
     use crate::{inscribe_dir, seal, Mode};
 
-    fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "sigil-mount-{}-{}-{}",
-            name,
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .subsec_nanos()
-        ));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
+    fn tmp(name: &str) -> crate::test_tmp::Scratch {
+        crate::test_tmp::scratch(name)
     }
 
     fn noise(n: usize, seed: u64) -> Vec<u8> {

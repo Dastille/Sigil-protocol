@@ -2022,17 +2022,8 @@ mod tests {
     use crate::header::KEYSTONE_TRAILER_SIZE;
     use crate::privacy::{Pad, SealOpts};
 
-    fn dir(tag: &str) -> PathBuf {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let d = std::env::temp_dir().join(format!(
-            "sigil-classic-{tag}-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn dir(tag: &str) -> crate::test_tmp::Scratch {
+        crate::test_tmp::scratch(tag)
     }
 
     fn noise(len: usize, seed: u64) -> Vec<u8> {

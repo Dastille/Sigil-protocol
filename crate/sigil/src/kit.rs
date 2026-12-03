@@ -154,15 +154,7 @@ mod tests {
         assert_eq!(h0.n, 16);
         assert_eq!(h0.k, 8);
 
-        let dir = std::env::temp_dir().join(format!(
-            "sigil-kit-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = crate::test_tmp::scratch("kit");
         let report = place(&sg1, &dir, 4).unwrap();
         assert_eq!(report.drives, 4);
         assert_eq!(report.pieces, 16);
@@ -201,8 +193,7 @@ mod tests {
     #[test]
     fn too_few_drives_rejected() {
         let sg1 = seal(b"budget check", Mode::Seal, None, "x.bin", false).unwrap();
-        let dir = std::env::temp_dir().join(format!("sigil-kit-bad-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = crate::test_tmp::scratch("kit-bad");
         // 2 drives → 8 shards each, but Seal only survives 8 erasures — equal is OK.
         // 1 drive → 16 shards on one stick, over budget.
         let err = place(&sg1, &dir, 1).unwrap_err();

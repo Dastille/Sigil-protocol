@@ -848,8 +848,7 @@ mod tests {
 
     #[test]
     fn wrapped_file_opens_sgto_and_exposes_public_without_touch() {
-        let dir = std::env::temp_dir().join(format!("sigil-sgkw-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::test_tmp::scratch("sgkw");
         let path = dir.join("me.sgk");
         let mut auth = SoftAuthenticator::new();
         let id = Identity::generate().unwrap();
@@ -879,8 +878,7 @@ mod tests {
 
     #[test]
     fn soft_state_persists_across_instances() {
-        let dir = std::env::temp_dir().join(format!("sigil-soft-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = crate::test_tmp::scratch("soft");
         let st = dir.join("auth.bin");
         let id = Identity::generate().unwrap();
         let w = {

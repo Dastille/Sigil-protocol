@@ -153,18 +153,8 @@ mod tests {
 
     /// A fresh unique directory under the OS temp dir (created with mode 0700 on Unix,
     /// refusing to reuse an existing path).
-    fn fresh_dir(tag: &str) -> std::path::PathBuf {
-        let mut r = [0u8; 8];
-        getrandom::getrandom(&mut r).unwrap();
-        let dir = std::env::temp_dir().join(format!("sigil-attest-{tag}-{}", hex::encode(r)));
-        let mut b = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            b.mode(0o700);
-        }
-        b.create(&dir).unwrap();
-        dir
+    fn fresh_dir(tag: &str) -> crate::test_tmp::Scratch {
+        crate::test_tmp::scratch(tag)
     }
 
     /// The raw attest seed is a secret signing key: it must never be group/world readable,

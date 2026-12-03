@@ -479,8 +479,7 @@ mod tests {
 
     #[test]
     fn ignore_file_must_be_regular_and_readable() {
-        let d = std::env::temp_dir().join(format!("sigil-excl-unit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = crate::test_tmp::scratch("excl-unit");
         std::fs::create_dir_all(d.join(IGNORE_FILE)).unwrap();
         assert!(Excluder::new(&[], &d, true).is_err());
         assert!(Excluder::new(&[], &d, false).unwrap().is_empty());

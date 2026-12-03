@@ -960,9 +960,7 @@ mod tests {
 
     #[test]
     fn a_nameless_standalone_pack_with_a_damaged_front_is_not_a_lost_tome_head() {
-        let dir = std::env::temp_dir().join(format!("sigil-not-tome-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_tmp::scratch("not-tome");
         let src = dir.join("plain.bin");
         let mut x = 0x2545f4914f6cdd1du64;
         let body: Vec<u8> = (0..200_000)

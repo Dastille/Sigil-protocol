@@ -559,22 +559,8 @@ pub fn refuse_if_cycle(seen: &[[u8; 32]], next: &[u8; 32]) -> Result<()> {
 mod tests {
     use super::*;
     use crate::{seal, Mode};
-    fn tmp(name: &str) -> PathBuf {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let d = std::env::temp_dir().join(format!(
-            "sigil-nest-{}-{}-{}-{}",
-            name,
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .subsec_nanos()
-        ));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
+    fn tmp(name: &str) -> crate::test_tmp::Scratch {
+        crate::test_tmp::scratch(name)
     }
 
     #[test]

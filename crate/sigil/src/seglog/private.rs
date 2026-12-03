@@ -589,9 +589,7 @@ mod tests {
 
     #[test]
     fn key_file_unlocks_only_for_its_keys() {
-        let dir = std::env::temp_dir().join(format!("sigil-ixkey-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_tmp::scratch("ixkey");
         let me = Identity::generate().unwrap();
         let other = Identity::generate().unwrap();
         assert!(create_key(&dir, None, &[]).is_err());
