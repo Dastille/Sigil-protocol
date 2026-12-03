@@ -2348,6 +2348,15 @@ pub(crate) fn resync_shifted<S: Src>(src: &mut S) -> Result<PackLayout> {
             }
         }
     };
+    // A pack that lost its front may be the body of a Tome that lost its 17-byte head
+    // (a folder, not a file): a body is named after the writer's scratch file or hides
+    // its name. Mending such a pack as a plain pack would turn the folder into one file,
+    // so a lost front is accepted only for a pack named after the file it holds.
+    if head_lost && (head.name.is_empty() || crate::tome_guard::is_body_scratch_name(&head.name)) {
+        return Err(msg(
+            "the front of the file is lost and it may be the body of a folder; refusing",
+        ));
+    }
     Ok(PackLayout {
         head,
         head_bytes,

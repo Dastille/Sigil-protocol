@@ -133,7 +133,10 @@ ordinary layout has failed to produce a pack that mends:
 - Each part is then mended on its own (the part's own repair re-aligns its shards on
   their own headers) and must pass its own checks and match the list, or nothing is
   written. Swapped parts, a missing part, a damaged list and an unconfirmable frame
-  are all refused. Scans are bounded: 64 MiB in total, 64 magic hits per search.
+  are all refused. A lost front is only accepted for a pack that still carries the name
+  of the file it holds: a pack with a hidden name (Warded) or a scratch name could be the
+  body of a folder that lost its head, and is refused rather than turned into one file.
+  Scans are bounded: 64 MiB in total, 64 magic hits per search.
 
 The `.sg1` format is unchanged and `mend` writes the same pack a clean write would.
 How many shifted spots one part survives is set by that part's own repair data: each
