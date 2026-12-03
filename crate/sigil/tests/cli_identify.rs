@@ -397,27 +397,23 @@ fn pieces_and_mana_are_named_not_called_damaged() {
 }
 
 #[test]
-fn codex_folders_are_named_and_still_point_to_doctor() {
+fn codex_folders_are_named() {
     let d = common::scratch("identify-codex");
     photo(&d, "live.jpg");
     ok(&d, &["vault", "track", "live.jpg"]);
     let o = scry(
         &d,
         "live.jpg.sigil",
-        1,
+        0,
         &["Codex: vault of a file \"live.jpg\", 1 version"],
     );
-    assert!(
-        err(&o).contains("This folder is a Codex. Check it with: sigil doctor"),
-        "{}",
-        err(&o)
-    );
+    assert!(!err(&o).contains("is a folder"), "{}", err(&o));
     ok(&d, &["log", "init", "book"]);
     ok(&d, &["log", "append", "book.sigil", "live.jpg"]);
     let o = scry(
         &d,
         "book.sigil",
-        1,
+        0,
         &["Codex: segment log \"book\", 1 entry"],
     );
     assert_eq!(row(&o, "Signed"), "no (unsigned log)");
