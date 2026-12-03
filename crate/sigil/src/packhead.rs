@@ -1915,7 +1915,7 @@ pub(crate) fn layout<S: Src>(src: &mut S) -> Result<PackLayout> {
 pub(crate) fn layout_or_resync<S: Src>(src: &mut S) -> Result<PackLayout> {
     match layout(src) {
         Ok(l) => Ok(l),
-        Err(e) => resync(src).map_err(|_| e),
+        Err(e) => resync(src).or_else(|_| resync_shifted(src)).map_err(|_| e),
     }
 }
 
@@ -1957,7 +1957,7 @@ pub(crate) fn resync<S: Src>(src: &mut S) -> Result<PackLayout> {
 /// small read per part instead of one header peek per part). For the part-list
 /// checks, which only need to know which part is short; nothing is opened from it.
 pub(crate) fn resync_frames<S: Src>(src: &mut S) -> Result<PackLayout> {
-    resync_with(src, false)
+    resync_with(src, false).or_else(|e| resync_shifted(src).map_err(|_| e))
 }
 
 fn resync_with<S: Src>(src: &mut S, rebuild_list: bool) -> Result<PackLayout> {
