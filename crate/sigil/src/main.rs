@@ -8,11 +8,11 @@ use sigil::{
     run_showing, seal_kn_mds_to_opts, sha256_path, talisman_pass, tally_pieces, umount_path,
     unseal_ex, unseal_ex_mds_keys, unseal_path_keys, unseal_range_keys, vault_commit_ex,
     vault_commit_from_export_ex, vault_format_recipients, vault_format_retention,
-    vault_format_status, vault_format_versions, vault_get_recipients, vault_get_retention,
-    vault_list_versions, vault_maybe_prune_after_commit, vault_prune_with, vault_restore_ex,
-    vault_set_recipients, vault_set_retention, vault_status, vault_track_ex, vessel_present,
-    write_vessel, AddOpts, BootOutcome, CdcProfile, Identity, Mode, Pad, SealOpts, VaultRetention,
-    CDC_DEDUP, CDC_MEDIA, DEFAULT_CHUNK, MAX_NEST_DEPTH, OVERTURE, VESSEL,
+    vault_format_status, vault_format_status_brief, vault_format_versions, vault_get_recipients,
+    vault_get_retention, vault_list_versions, vault_maybe_prune_after_commit, vault_prune_with,
+    vault_restore_ex, vault_set_recipients, vault_set_retention, vault_status, vault_track_ex,
+    vessel_present, write_vessel, AddOpts, BootOutcome, CdcProfile, Identity, Mode, Pad, SealOpts,
+    VaultRetention, CDC_DEDUP, CDC_MEDIA, DEFAULT_CHUNK, MAX_NEST_DEPTH, OVERTURE, VESSEL,
 };
 use std::fs;
 use std::io::Read;
@@ -1450,12 +1450,16 @@ enum VaultCmd {
         shared: bool,
     },
     /// Report drift of live bytes vs tip true-name (match | changed | missing-seal | missing-live).
+    /// Default names the live file, tip and drift only; paths and digests are behind --details.
     Status {
         /// Live file or its Codex (`.sigil`, or an older `.sgv` folder)
         path: PathBuf,
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
+        /// Also print the live path and short digests
+        #[arg(long)]
+        details: bool,
     },
     /// Re-seal live (or a dirty --from-export tree) into the next version; tip moves.
     /// Skips when already matching unless --force.
@@ -7394,7 +7398,11 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             }
             say!("{}", vault_format_status(&vault_status(&path)?));
         }
-        VaultCmd::Status { path, json } => {
+        VaultCmd::Status {
+            path,
+            json,
+            details,
+        } => {
             let st = vault_status(&path)?;
             if json {
                 json_extra(&format!(",\"status\":{}", st.to_json()));
@@ -7408,7 +7416,11 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                 ));
             }
             if !json {
-                say!("{}", vault_format_status(&st));
+                if details {
+                    say!("{}", vault_format_status(&st));
+                } else {
+                    say!("{}", vault_format_status_brief(&st));
+                }
             }
         }
         VaultCmd::Commit {

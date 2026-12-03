@@ -213,8 +213,9 @@ pub use vault::{
 pub use vault::{
     commit as vault_commit, commit_from_export as vault_commit_from_export,
     dirty_meta_for as vault_dirty_meta_for, format_retention as vault_format_retention,
-    format_status as vault_format_status, format_versions as vault_format_versions,
-    get_retention as vault_get_retention, list_versions as vault_list_versions,
+    format_status as vault_format_status, format_status_brief as vault_format_status_brief,
+    format_versions as vault_format_versions, get_retention as vault_get_retention,
+    list_versions as vault_list_versions,
     maybe_prune_after_commit as vault_maybe_prune_after_commit, prune as vault_prune,
     prune_with as vault_prune_with, restore as vault_restore, set_retention as vault_set_retention,
     status as vault_status, track as vault_track, vault_dir_for, CommitReport as VaultCommitReport,
