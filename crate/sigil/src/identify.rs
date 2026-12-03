@@ -503,6 +503,12 @@ impl About {
 
 /// Which Codex kind a folder is (`vault`, `log`, `constellation`, ...), from its CONTAINER.
 pub fn codex_kind(dir: &Path) -> Option<String> {
+    // A shared-file vault uses `sigil-container=2` / `layout=shared`. The
+    // default manifest parser refuses that version so older paths do not
+    // misread it; it is still a vault Codex.
+    if crate::shared::is_shared_codex(dir) {
+        return Some("vault".into());
+    }
     let text = read_text(&dir.join("CONTAINER"))?;
     crate::container::Manifest::parse(&text)
         .ok()
@@ -520,7 +526,27 @@ fn codex_facts(dir: &Path, kind: &str) -> CodexFacts {
     }
     match kind {
         "vault" => {
-            if let Some(chart) = read_text(&dir.join("CHART")) {
+            if crate::shared::is_shared_codex(dir) {
+                if let Some(text) = read_text(&dir.join("CONTAINER")) {
+                    for line in text.lines() {
+                        if let Some(v) = line.trim().strip_prefix("name=") {
+                            if !v.is_empty() {
+                                c.name = Some(v.to_string());
+                            }
+                        }
+                    }
+                }
+                if let Some(chart) = read_text(&dir.join(crate::shared::CHART_FILE)) {
+                    let mut versions = 0u64;
+                    for line in chart.lines() {
+                        if line.starts_with("v ") {
+                            versions += 1;
+                        }
+                    }
+                    c.count = Some(versions);
+                }
+                c.vault_of = Some("folder");
+            } else if let Some(chart) = read_text(&dir.join("CHART")) {
                 let mut versions = 0u64;
                 let mut to = 0u64;
                 let mut folder = false;
@@ -561,9 +587,8 @@ fn codex_facts(dir: &Path, kind: &str) -> CodexFacts {
             }
             if let Some(head) = read_text(&dir.join("HEAD")) {
                 c.count = crate::seglog::Head::parse(&head).ok().map(|h| h.seq);
-            } else {
-                c.count = Some(0);
             }
+            // Missing or unreadable HEAD is unknown, not "0 entries".
         }
         _ => {}
     }

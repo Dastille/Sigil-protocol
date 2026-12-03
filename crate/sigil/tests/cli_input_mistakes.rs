@@ -167,10 +167,22 @@ fn folder_input_says_so_and_a_codex_points_to_doctor() {
     );
     fs::write(d.join("essay.txt"), b"essay\n").expect("write");
     expect(&d, &["vault", "track", "essay.txt"], 0, &[]);
+    // scry / verify name the Codex and succeed; commands that need a .sg1 still
+    // point at doctor.
+    expect(
+        &d,
+        &["scry", "--json", "essay.txt.sigil"],
+        0,
+        &["\"ok\":true", "codex-vault"],
+    );
+    expect(
+        &d,
+        &["verify", "--json", "essay.txt.sigil"],
+        0,
+        &["\"ok\":true", "codex-vault"],
+    );
     let codex = "This folder is a Codex. Check it with: sigil doctor essay.txt.sigil";
-    for cmd in ["scry", "verify", "mend"] {
-        expect(&d, &[cmd, "essay.txt.sigil"], 1, &[codex]);
-    }
+    expect(&d, &["mend", "essay.txt.sigil"], 1, &[codex]);
     expect(
         &d,
         &["unseal", "-o", "out2.txt", "essay.txt.sigil"],
