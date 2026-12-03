@@ -9,6 +9,18 @@
   jobs keep running. It is not listed in `sigil --help`. The report's first line starts
   with `detect` rather than `doctor`.
 
+### Large-file packs
+
+- `sigil detect` now gives a large-file pack the same retry `sigil mend` uses: when
+  the usual layout fails, it looks for the parts again after inserted or deleted
+  bytes. A pack with several inserts, or with its part list or part lengths damaged,
+  is reported as repairable when `mend` would repair it. A pack whose front was
+  dropped and cannot be rebuilt is no longer reported as repairable when `mend`
+  refuses it.
+- A part that gained bytes is now described as longer than it was written ("extra
+  bytes were added inside the file (part 2 of 4 is longer than it was written)")
+  instead of "short". A part that lost bytes is still "short".
+
 ### Development
 
 - A manual-only `fuzz/` crate (cargo-fuzz / libFuzzer) covers the parse and

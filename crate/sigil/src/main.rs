@@ -4950,7 +4950,7 @@ fn scry_verdict(
         let target = star.or(mend_target).unwrap_or(input);
         if let Some(why) = st
             .and_then(|s| s.repair.as_deref())
-            .filter(|r| r.ends_with(" is short)"))
+            .filter(|r| r.ends_with(" is short)") || r.ends_with(" is longer than it was written)"))
         {
             about.note = Some(why.to_string());
         }

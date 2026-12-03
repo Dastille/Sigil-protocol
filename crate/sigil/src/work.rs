@@ -797,17 +797,8 @@ fn cut_part(input: &Path) -> Option<u32> {
 /// small read per part), so call it only after a repair already found work to do.
 pub(crate) fn cut_reason<S: Src>(src: &mut S) -> Option<String> {
     let l = packhead::resync_frames(src).ok()?;
-    let &(i, _) = l.cut.first()?;
-    let what = if i + 1 == l.stars.len() {
-        "the end of the file is cut off"
-    } else {
-        "bytes are missing inside the file"
-    };
-    Some(format!(
-        "{what} (part {} of {} is short)",
-        i + 1,
-        l.stars.len()
-    ))
+    let (what, part) = l.cut_words()?;
+    Some(format!("{what} ({part})"))
 }
 
 fn check_pack_headers_walk(input: &Path) -> Result<PackHeaderCheck> {
@@ -1435,19 +1426,29 @@ pub fn mend_pack_path(input: &Path, output: &Path, soft: bool) -> Result<PackMen
     }
 }
 
-/// The repair of [`mend_pack_path`] for the pack in `src`, writing the healed pack to
-/// `w` (`std::io::sink()` to only check what a mend would do). Reads one star at a
-/// time; the trailer is copied through a bounded window. `bytes` in the report is 0.
-pub(crate) fn mend_pack_src_to<S: Src, W: Write>(
-    src: &mut S,
-    w: &mut W,
-    soft: bool,
-) -> Result<PackMendReport> {
-    let l = mend_layout(src)?;
-    mend_pack_layout_to(src, &l, w, soft)
+/// The check `sigil detect` runs on a large-file pack: the same repair and the same
+/// retry as [`mend_pack_path`] (the usual layout first; when that fails, the parts found
+/// again after inserted or deleted bytes), written nowhere. Reads one star at a time.
+pub(crate) fn check_pack_src<S: Src>(src: &mut S) -> Result<PackMendReport> {
+    let first = match mend_layout(src) {
+        Ok(l) => mend_pack_layout_to(src, &l, &mut std::io::sink(), false)
+            .map_err(|e| (e, Some(l.stars))),
+        Err(e) => Err((e, None)),
+    };
+    match first {
+        Ok(rep) => Ok(rep),
+        Err((e, stars)) => match packhead::resync_shifted(src) {
+            Ok(l2) if stars.as_ref() != Some(&l2.stars) => {
+                mend_pack_layout_to(src, &l2, &mut std::io::sink(), false).map_err(|_| e)
+            }
+            _ => Err(e),
+        },
+    }
 }
 
-/// [`mend_pack_src_to`] for a pack already laid out as `l` (by [`mend_layout`]).
+/// The repair of [`mend_pack_path`] for a pack already laid out as `l` (by [`mend_layout`]),
+/// writing the healed pack to `w` (`std::io::sink()` to only check what a mend would do).
+/// Reads one star at a time; the trailer is copied through a bounded window. `bytes` is 0.
 fn mend_pack_layout_to<S: Src, W: Write>(
     src: &mut S,
     l: &PackLayout,
