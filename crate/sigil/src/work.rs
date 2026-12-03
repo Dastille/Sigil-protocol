@@ -1818,6 +1818,72 @@ pub fn is_damaged_work_pack_or_limit(path: &Path) -> bool {
     !matches!(packhead::recover_path_result(path), Ok(None))
 }
 
+/// Largest file [`lost_pack_front`] reads in one go. Matches the Tome lost-head cap.
+const LOST_PACK_READ_MAX: u64 = 256 << 20;
+
+/// Why a large-file pack whose official head is gone cannot be opened as one file.
+/// `locate_header` still finds a later part, and [`header::ensure_single_seal`]
+/// refuses it. `None` when this is not that case, including when the head can
+/// still be rebuilt.
+pub fn lost_pack_front(path: &Path) -> Option<String> {
+    if is_work_pack(path) {
+        return None;
+    }
+    // A Tome (intact or with a lost/damaged head) is not a large-file pack.
+    if crate::is_dir_pack(path) || crate::damaged_tome_head(path).is_some() {
+        return None;
+    }
+    if packhead::recover_path(path).is_some() {
+        return None;
+    }
+    let size = std::fs::metadata(path).ok()?.len();
+    if size == 0 {
+        return None;
+    }
+    let data = if size <= LOST_PACK_READ_MAX {
+        std::fs::read(path).ok()?
+    } else {
+        lost_pack_front_window(path, size)?
+    };
+    let (h, prefix, _) = crate::locate_header(&data).ok()?;
+    match crate::header::ensure_single_seal(&data, &h, prefix) {
+        Err(_) => Some(LOST_PACK_FRONT.into()),
+        Ok(()) => None,
+    }
+}
+
+/// Plain reason shown by `scry` when [`lost_pack_front`] matches. Shorter than the
+/// unseal refusal, and it does not suggest `mend` when this copy cannot be rebuilt.
+pub const LOST_PACK_FRONT: &str =
+    "the front of this large-file pack is damaged; this copy cannot be opened as one file";
+
+/// First megabyte plus a window after the first located seal, for files larger
+/// than [`LOST_PACK_READ_MAX`]. Enough to run [`header::ensure_single_seal`] when
+/// the next part starts right after the first.
+fn lost_pack_front_window(path: &Path, size: u64) -> Option<Vec<u8>> {
+    const PEEK: u64 = 1 << 20;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut head = vec![0u8; PEEK.min(size) as usize];
+    std::io::Read::read_exact(&mut f, &mut head).ok()?;
+    let (h, prefix, _) = crate::locate_header(&head).ok()?;
+    let shards = (h.n as usize).checked_mul(crate::header::shard_stride(&h))?;
+    let end = prefix.checked_add(shards)?;
+    // Room for a key-wrap spare, a Keystone trailer, and the next part's header.
+    let take = (end as u64)
+        .saturating_add(4096)
+        .saturating_add(crate::header::KEYSTONE_TRAILER_SIZE as u64)
+        .min(size);
+    if take <= PEEK {
+        return Some(head);
+    }
+    let mut data = vec![0u8; take as usize];
+    data[..head.len()].copy_from_slice(&head);
+    use std::io::{Read, Seek, SeekFrom};
+    f.seek(SeekFrom::Start(PEEK)).ok()?;
+    f.read_exact(&mut data[head.len()..]).ok()?;
+    Some(data)
+}
+
 /// Stream every chunk star of an SGWK pack into `writer`, verifying each star
 /// (length + SHA-256 in its own header), the SGFC facet true-names when the
 /// trailer is present, and the pack's total length.

@@ -67,6 +67,53 @@ fn zero_front(d: &Path, name: &str, n: usize) {
     std::fs::write(&p, raw).expect("write");
 }
 
+/// Remove the first `n` bytes (not zero them). This is the damage the lost-head
+/// restore used to miss: the 17-byte prefix is gone, so a later body header is
+/// taken as the whole file.
+fn drop_front(d: &Path, name: &str, n: usize) {
+    let p = d.join(name);
+    let raw = std::fs::read(&p).expect("read");
+    assert!(raw.len() > n, "{} is only {} bytes", name, raw.len());
+    std::fs::write(&p, &raw[n..]).expect("write");
+}
+
+fn listed(root: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(dir: &Path, rel: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        let mut ents: Vec<_> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+            .map(|e| e.expect("entry"))
+            .collect();
+        ents.sort_by_key(|e| e.file_name());
+        for e in ents {
+            let p = e.path();
+            let r = rel.join(e.file_name());
+            if p.is_dir() {
+                walk(&p, &r, out);
+            } else {
+                out.push((
+                    r.to_string_lossy().into_owned(),
+                    std::fs::read(p).expect("read"),
+                ));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, Path::new(""), &mut out);
+    out
+}
+
+fn assert_tree_exact(d: &Path, gold: &[(String, Vec<u8>)]) {
+    let got = listed(&d.join("out"));
+    assert_eq!(
+        got.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        gold.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        "restored paths"
+    );
+    for ((name, want), (_, got)) in gold.iter().zip(got.iter()) {
+        assert_eq!(got, want, "bytes differ for {name}");
+    }
+}
+
 /// The folder is rebuilt: unseal writes the members, scry says the header is
 /// lost (exit 5), stdout and mend still write nothing.
 fn assert_restored(d: &Path, name: &str, key: &[&str], probe: &str, probe_bytes: &[u8]) {
@@ -421,5 +468,156 @@ fn large_file_pack_with_a_damaged_front_still_opens() {
             std::fs::read(d.join(&back)).expect("restored") == data(9_000_000, 41),
             "n={n}"
         );
+    }
+}
+
+#[test]
+fn plain_tome_with_front_bytes_removed_restores_the_folder() {
+    // D1 finding: removing (not zeroing) the first 4 KiB or 64 KiB left a later
+    // header of the inner body. unseal exited 0 and wrote that body as one SGMT
+    // file. The folder must come back, every member byte- and path-exact, or
+    // nothing may be written.
+    let s = common::scratch("tome-head-drop-plain");
+    let d = s.path();
+    folder(d);
+    let gold = listed(&d.join("f"));
+    let probe = data(18_000, 6);
+    for (tag, extra) in [("reflection", &[][..]), ("seal", &["--mode", "seal"][..])] {
+        let name = format!("{tag}.sg1");
+        let mut args = vec!["seal", "-o", name.as_str()];
+        args.extend_from_slice(extra);
+        args.push("f");
+        ok(d, &args);
+        let healthy = std::fs::read(d.join(&name)).expect("read");
+        assert_eq!(&healthy[..4], b"SGDR");
+        for n in [4096usize, 65536] {
+            std::fs::write(d.join(&name), &healthy).expect("write");
+            drop_front(d, &name, n);
+            assert_restored(d, &name, &[], "sub/file3.bin", &probe);
+            assert_tree_exact(d, &gold);
+        }
+        std::fs::write(d.join(&name), &healthy).expect("write");
+        ok(d, &["unseal", "-o", &format!("back-{tag}"), &name]);
+        assert_eq!(
+            listed(&d.join(format!("back-{tag}"))),
+            gold,
+            "healthy {tag}"
+        );
+    }
+}
+
+#[test]
+fn chunked_tome_with_front_bytes_removed_restores_or_refuses() {
+    let s = common::scratch("tome-head-drop-chunked");
+    let d = s.path();
+    folder(d);
+    let gold = listed(&d.join("f"));
+    let probe = data(15_000 + 1_000 * 11, 11 + 3);
+    ok(d, &["seal", "--chunk", "65536", "-o", "t.sg1", "f"]);
+    let healthy = std::fs::read(d.join("t.sg1")).expect("read");
+    for n in [4096usize, 65536] {
+        std::fs::write(d.join("t.sg1"), &healthy).expect("write");
+        drop_front(d, "t.sg1", n);
+        let _ = std::fs::remove_dir_all(d.join("out"));
+        let _ = std::fs::remove_file(d.join("out"));
+        let un = sigil(d, &["unseal", "-o", "out", "t.sg1"]);
+        if un.status.success() {
+            assert_restored(d, "t.sg1", &[], "sub/file11.bin", &probe);
+            assert_tree_exact(d, &gold);
+        } else {
+            assert!(
+                !d.join("out").exists()
+                    || (d.join("out").is_dir()
+                        && d.join("out").read_dir().unwrap().next().is_none()),
+                "unseal wrote a wrong shape: {}",
+                text(&un)
+            );
+            assert!(
+                !d.join("out").is_file(),
+                "unseal wrote one file instead of the folder: {}",
+                text(&un)
+            );
+        }
+        let mend = sigil(d, &["mend", "t.sg1", "-o", "mended.sg1"]);
+        assert!(!mend.status.success(), "mend: {}", text(&mend));
+        assert!(!d.join("mended.sg1").exists(), "mend wrote output");
+    }
+}
+
+#[test]
+fn single_file_named_like_a_tome_body_is_not_turned_into_a_folder() {
+    // A file that happens to be named folder.sgdr, with its front removed, must
+    // not be treated as a lost Tome. unseal may restore the file or refuse; it
+    // must never invent a folder or exit 0 with the wrong shape.
+    let s = common::scratch("tome-head-drop-named-body");
+    let d = s.path();
+    let body = data(300_000, 11);
+    std::fs::write(d.join("folder.sgdr"), &body).expect("write");
+    ok(d, &["seal", "-o", "s.sg1", "folder.sgdr"]);
+    let healthy = std::fs::read(d.join("s.sg1")).expect("read");
+    for n in [4096usize, 65536] {
+        std::fs::write(d.join("s.sg1"), &healthy).expect("write");
+        drop_front(d, "s.sg1", n);
+        let _ = std::fs::remove_dir_all(d.join("out"));
+        let _ = std::fs::remove_file(d.join("out"));
+        let un = sigil(d, &["unseal", "-o", "out", "s.sg1"]);
+        if un.status.success() {
+            assert!(d.join("out").is_file(), "expected one file: {}", text(&un));
+            assert_eq!(std::fs::read(d.join("out")).expect("out"), body);
+        } else {
+            assert!(
+                !d.join("out").exists(),
+                "unseal wrote output: {}",
+                text(&un)
+            );
+        }
+        assert!(
+            !text(&un).to_ascii_lowercase().contains("de-scribed") || !d.join("out").is_dir(),
+            "a single file became a folder: {}",
+            text(&un)
+        );
+    }
+}
+
+#[test]
+fn large_file_pack_with_front_bytes_removed_is_not_a_tome() {
+    let s = common::scratch("tome-head-drop-pack");
+    let d = s.path();
+    std::fs::write(d.join("big.bin"), data(9_000_000, 41)).expect("write");
+    ok(d, &["seal", "-o", "big.sg1", "big.bin"]);
+    let healthy = std::fs::read(d.join("big.sg1")).expect("read");
+    for n in [4096usize, 65536] {
+        std::fs::write(d.join("big.sg1"), &healthy).expect("write");
+        drop_front(d, "big.sg1", n);
+        let scry = sigil(d, &["scry", "big.sg1"]);
+        let st = text(&scry);
+        assert!(
+            !st.contains("folder header is lost"),
+            "pack taken for a Tome: {st}"
+        );
+        let _ = std::fs::remove_file(d.join("out.bin"));
+        let un = sigil(d, &["unseal", "-o", "out.bin", "big.sg1"]);
+        if un.status.success() {
+            assert_eq!(
+                std::fs::read(d.join("out.bin")).expect("out"),
+                data(9_000_000, 41)
+            );
+        } else {
+            assert!(
+                !d.join("out.bin").exists(),
+                "unseal wrote output: {}",
+                text(&un)
+            );
+        }
+        let mend = sigil(d, &["mend", "big.sg1", "-o", "mended.sg1"]);
+        if mend.status.success() {
+            ok(d, &["unseal", "-o", "from-mend.bin", "mended.sg1"]);
+            assert_eq!(
+                std::fs::read(d.join("from-mend.bin")).expect("out"),
+                data(9_000_000, 41)
+            );
+        } else {
+            assert!(!d.join("mended.sg1").exists(), "mend wrote output");
+        }
     }
 }

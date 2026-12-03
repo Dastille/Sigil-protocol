@@ -1315,20 +1315,33 @@ pub fn unseal_lost_head_dir(
     ropts: crate::details::RestoreOpts,
 ) -> Result<Option<(u32, Option<String>)>> {
     crate::refuse_empty_open_pass(pass)?;
-    let Some(why) = crate::tome_guard::damaged_tome_head(input) else {
-        return Ok(None);
-    };
-    // Only a fully lost 17-byte head in front of a body pack/seal is recovered here.
-    // A v1 list head, or a near-miss `SGDR` ("Tome head damaged"), is left to the
-    // existing refuse path.
-    if why != crate::tome_guard::LOST_HEAD {
-        return Ok(None);
+    let why = crate::tome_guard::damaged_tome_head(input);
+    let proven = why.as_deref() == Some(crate::tome_guard::LOST_HEAD);
+    // A Warded body (hidden name) may only prove itself once a key is given, so
+    // `damaged_tome_head` can be `None` even when `lost_body_offset` is `Some(0)`.
+    if !proven {
+        let mut src = packhead::FileSrc::open(input)?;
+        let size = src.size();
+        if crate::tome_guard::lost_body_offset(input, &mut src, size) != Some(0) {
+            return Ok(None);
+        }
+        if why.is_some() {
+            // A v1 list head, or a near-miss `SGDR` ("Tome head damaged"), is left
+            // to the existing refuse path.
+            return Ok(None);
+        }
     }
     let (count, inner, found) = match lost_head_inner(input, pass, companions, identities) {
         Ok(v) => v,
         Err(e) => {
+            // A file whose label happens to match a Tome body (`folder.sgdr`, or a
+            // hidden name) is not a folder: leave it to the ordinary readers.
+            if e.to_string().contains("not a Tome folder list") || !proven {
+                return Ok(None);
+            }
             return Err(crate::Error::Msg(format!(
-                "{why}: the body could not be proven ({e})"
+                "{}: the body could not be proven ({e})",
+                crate::tome_guard::LOST_HEAD
             )));
         }
     };
@@ -1376,15 +1389,23 @@ fn lost_head_inner(
     if size <= SEALED_HEAD_LEN as u64 {
         return Err(crate::Error::Msg("Tome body is missing".into()));
     }
-    let body_len = size - SEALED_HEAD_LEN as u64;
-    let mut body = packhead::SubSrc::new(&mut src, SEALED_HEAD_LEN as u64, body_len)?;
+    // Offset 17 when the 17-byte prefix is still present (zeroed head); offset 0
+    // when those bytes were removed and the file itself is the inner body.
+    let body_off = crate::tome_guard::lost_body_offset(input, &mut src, size)
+        .ok_or_else(|| crate::Error::Msg("Tome body is missing".into()))?;
+    let body_len = size - body_off;
+    if body_len == 0 {
+        return Err(crate::Error::Msg("Tome body is missing".into()));
+    }
+    let mut body = packhead::SubSrc::new(&mut src, body_off, body_len)?;
     let mut mag = [0u8; 4];
     if body_len >= 4 {
         body.read_at(0, &mut mag)?;
     }
-    // Open the body as its own pack, starting at offset 17 of the file (the 17-byte
-    // Tome head is gone). Recovering the *whole* file would place every star 17
-    // bytes too early and could treat one star as a lone large-file part.
+    // Open the body in its own window. For a still-present (zeroed) head that
+    // window starts at offset 17; recovering the *whole* file there would place
+    // every star 17 bytes too early. When the head was removed, the window is
+    // the whole file.
     if mag == crate::work::WORK_MAGIC {
         let l = packhead::layout_or_resync(&mut body)?;
         let mut plain = Vec::new();

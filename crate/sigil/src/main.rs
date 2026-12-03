@@ -3354,6 +3354,24 @@ fn verify_cmd(
             ),
             2,
         ));
+    } else if let Some(why) = sigil::lost_pack_front(&input) {
+        // A later part still looks healthy on its own. Do not call that "ok" or
+        // suggest a one-file repair: unseal and mend already refuse this copy.
+        if let Ok(mut about) = sigil::identify::about(&input) {
+            about.what = sigil::identify::What::LargeFile;
+            about.label = None;
+            about.large = None;
+            show_about(
+                about,
+                &input,
+                Some((sigil::identify::Tone::Bad, why.clone())),
+            );
+        }
+        return Err(hinted_err(
+            why,
+            vec!["restore it from another copy".into()],
+            2,
+        ));
     } else if is_dir_pack(&input) {
         let key = resolve_pass(pass.clone(), talisman.clone())?;
         let identities = load_identities(&identity)?;

@@ -285,3 +285,61 @@ fn crafted_guard_flood_mend_and_unseal_fail_closed_with_hints() {
     assert!(!dir.join("out.bin").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dropped_pack_front_scry_is_truthful_and_stays_fail_closed() {
+    // Removing the first 4 KiB or 64 KiB of a multi-part pack used to make scry
+    // say "ok" / "live=16/16" about a later part, while unseal already refused.
+    // scry must not call that healthy or repairable; unseal and mend must still
+    // write nothing unless they can restore the original file exactly.
+    let s = common::scratch("cli-ph-drop");
+    let d = s.path();
+    std::fs::write(d.join("plain.bin"), plain()).unwrap();
+    let o = sigil(d, &["seal", "--chunk", "65536", "-o", "p.sg1", "plain.bin"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let healthy = std::fs::read(d.join("p.sg1")).unwrap();
+    for n in [4096usize, 65536] {
+        std::fs::write(d.join("torn.sg1"), &healthy[n..]).unwrap();
+        let scry = sigil(d, &["scry", "torn.sg1"]);
+        let st = text(&scry);
+        if scry.status.success() {
+            // Only acceptable if the copy is still a readable pack (head rebuilt).
+            assert!(
+                !st.contains("live=16/16") || st.to_ascii_lowercase().contains("pack"),
+                "scry looked like a single healthy seal: {st}"
+            );
+        } else {
+            assert_ne!(scry.status.code(), Some(0));
+            assert!(
+                !st.contains("ok  v2") && !st.contains("live=16/16"),
+                "scry overclaimed: {st}"
+            );
+            assert!(
+                st.contains("front of this large-file pack is damaged")
+                    || st.contains("more than one seal")
+                    || st.contains("cannot be opened as one file"),
+                "scry was not truthful: {st}"
+            );
+        }
+        let _ = std::fs::remove_file(d.join("out.bin"));
+        let un = sigil(d, &["unseal", "torn.sg1", "-o", "out.bin"]);
+        if un.status.success() {
+            assert_eq!(std::fs::read(d.join("out.bin")).unwrap(), plain());
+        } else {
+            assert!(
+                !d.join("out.bin").exists(),
+                "unseal wrote output: {}",
+                text(&un)
+            );
+        }
+        let _ = std::fs::remove_file(d.join("m.sg1"));
+        let mend = sigil(d, &["mend", "torn.sg1", "-o", "m.sg1"]);
+        if mend.status.success() {
+            let back = sigil(d, &["unseal", "m.sg1", "-o", "from-mend.bin"]);
+            assert!(back.status.success(), "{}", text(&back));
+            assert_eq!(std::fs::read(d.join("from-mend.bin")).unwrap(), plain());
+        } else {
+            assert!(!d.join("m.sg1").exists(), "mend wrote output");
+        }
+    }
+}

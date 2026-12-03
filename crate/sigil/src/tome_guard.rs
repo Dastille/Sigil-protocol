@@ -332,7 +332,9 @@ pub(crate) fn later_member<S: Src + ?Sized>(src: &mut S, start: u64) -> Result<b
 /// version byte is unknown) and the rest of the file still has a Tome's shape (a Warded
 /// Tome's body length and body, or a plain Tome's first complete member). Also `Some` when
 /// the whole head is lost and the rest of the file is a Tome body: a one-seal body that
-/// fills it exactly ([`lost_head_body`]) or a body pack ([`lost_head_pack`]). Other readers would take such a file for a damaged single archive,
+/// fills it exactly ([`lost_head_body`]) or a body pack ([`lost_head_pack`]), including
+/// when the first bytes were removed rather than zeroed ([`lost_head_recovered_body`],
+/// [`lost_head_recovered_pack`]). Other readers would take such a file for a damaged single archive,
 /// could call it repairable, and `unseal` would write the body as one file.
 pub fn damaged_tome_head(path: &std::path::Path) -> Option<String> {
     let mut src = packhead::FileSrc::open(path).ok()?;
@@ -352,7 +354,11 @@ pub fn damaged_tome_head(path: &std::path::Path) -> Option<String> {
         if flips == 0 && known {
             return None;
         }
-        if lost_head_body(&mut src, size) || lost_head_pack(path, &mut src) {
+        if lost_head_body(&mut src, size)
+            || lost_head_pack(path, &mut src)
+            || lost_head_recovered_body(&mut src, size)
+            || lost_head_recovered_pack(&mut src)
+        {
             return Some(LOST_HEAD.into());
         }
         return lost_head_list(&mut src, size).then(|| LOST_HEAD_LIST.into());
@@ -384,6 +390,90 @@ const SEALED_HEAD_LEN: u64 = 17;
 /// Largest file [`lost_head_body`] reads into memory. A one-seal body is at most one
 /// `--chunk`; larger files are not checked here.
 const LOST_HEAD_READ_MAX: u64 = 256 << 20;
+
+/// Where the proven Tome body starts when the 17-byte folder header is lost.
+/// `Some(17)` when the prefix is still present (for example zeroed); `Some(0)` when
+/// the prefix was removed and the file itself is the inner body. `None` when this
+/// is not a lost-head Tome body (including an ordinary file or large-file pack).
+pub(crate) fn lost_body_offset(
+    path: &std::path::Path,
+    src: &mut packhead::FileSrc,
+    size: u64,
+) -> Option<u64> {
+    if lost_head_body(src, size) || lost_head_pack(path, src) {
+        Some(SEALED_HEAD_LEN)
+    } else if lost_head_recovered_body(src, size)
+        || lost_head_recovered_pack(src)
+        || looks_like_recovered_body(src, size)
+    {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// Plaintext of a recovered Tome body: a v1 folder list, optionally preceded by
+/// the file-details record.
+pub(crate) fn is_folder_list(inner: &[u8]) -> bool {
+    (inner.len() >= 13 && inner.starts_with(&crate::details::MAGIC))
+        || (inner.len() >= 9
+            && inner[0..4] == crate::folder::DIR_MAGIC
+            && inner[4] == crate::folder::DIR_VER_PLAIN)
+}
+
+/// True when the 17-byte Tome head was removed and the file itself opens as the
+/// inner Tome body (a folder list), so `unseal` can restore the folder. After a
+/// drop the file is shorter than the original seal, so an exact end-of-file fit
+/// is not required; the recovered plaintext is the proof.
+fn lost_head_recovered_body(src: &mut packhead::FileSrc, size: u64) -> bool {
+    let Some(data) = recovered_body_bytes(src, size) else {
+        return false;
+    };
+    match crate::unseal_ex_keys(&data, None, &[], &[]) {
+        Ok(plain) => is_folder_list(&plain),
+        Err(_) => false,
+    }
+}
+
+/// Same first look as [`lost_head_recovered_body`], without opening the body.
+/// Used at unseal time so a Warded body can still be proven with a key.
+fn looks_like_recovered_body(src: &mut packhead::FileSrc, size: u64) -> bool {
+    recovered_body_bytes(src, size).is_some()
+}
+
+fn recovered_body_bytes(src: &mut packhead::FileSrc, size: u64) -> Option<Vec<u8>> {
+    if size <= SEALED_HEAD_LEN || size > LOST_HEAD_READ_MAX || starts_intact(src) {
+        return None;
+    }
+    let len = usize::try_from(size).ok()?;
+    let mut data = vec![0u8; len];
+    if src.read_at(0, &mut data).is_err() {
+        return None;
+    }
+    if crate::header::read_header(&data).is_ok() {
+        return None;
+    }
+    let (h, _, _) = crate::header::locate_header(&data).ok()?;
+    (h.private_label() || h.name == BODY_SEAL_NAME).then_some(data)
+}
+
+/// True when the file itself is a recovered Tome body pack (the 17-byte head was
+/// removed). The pack is recognised the same way as [`lost_head_pack`], but the
+/// window is the whole file. An ordinary large-file pack is named after the file
+/// it holds and is not accepted.
+fn lost_head_recovered_pack(src: &mut packhead::FileSrc) -> bool {
+    if starts_intact(src) {
+        return false;
+    }
+    let size = src.size();
+    if size <= SEALED_HEAD_LEN {
+        return false;
+    }
+    match packhead::recover_src(src) {
+        Ok(Some(l)) => is_tome_body_pack(src, &l, size),
+        _ => false,
+    }
+}
 
 /// True when the file is a one-seal Tome body with its 17-byte head damaged beyond
 /// recognition (for example zeroed): there is no intact Sigil header at offset 0, the
