@@ -24,6 +24,15 @@
 
 ### Safety
 
+- `sigil scry` (and `verify`) on a valid Channel mana packet is facts only and
+  exits 0. The title is `SIGIL · Mana`. It no longer prints a green-ish ✔ / "ok"
+  and then fails the packet as a whole Sigil (`header damaged and no Keystone,
+  trailer, or Ember survived`, exit 1, `--json` `"ok":false`). `--json` keeps
+  the existing `about.mana` keys and adds `"complete":false` (one packet is not
+  a whole Sigil). A damaged packet still exits 1 and says it is damaged, without
+  that follow-on Keystone error. `gather` / `unseal` are unchanged. No format
+  change.
+
 - `sigil show` no longer leaves decrypted plaintext in the temp folder when
   you stop it with Ctrl-C, SIGTERM or SIGHUP. The copy is a mode-0600 file
   in an exclusive mode-0700 directory with an unguessable name

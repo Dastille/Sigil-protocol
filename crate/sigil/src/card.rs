@@ -452,7 +452,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
             }
         }
         What::Mana => {
-            c.title = "SIGIL · Mana Packet".into();
+            c.title = "SIGIL · Mana".into();
             match &a.mana {
                 Some(m) => {
                     c.identity.push(row("Type", "one Channel mana packet"));
@@ -2791,7 +2791,7 @@ fn kind_title(title: &str) -> String {
         .trim_start_matches("SIGIL ")
         .trim();
     match t {
-        "MANA PACKET" | "Mana Packet" => "Mana Packet".into(),
+        "MANA PACKET" | "Mana Packet" | "Mana" => "Mana".into(),
         "SEGMENT LOG" | "Segment log" => "Segment log".into(),
         "ARCHIVE" | "Archive" => "Archive".into(),
         other => {

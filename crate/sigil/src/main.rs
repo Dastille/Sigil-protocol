@@ -697,7 +697,9 @@ enum Cmd {
     /// 2 NOT recoverable from this copy alone; 1 error or wrong/missing key.
     /// In a terminal it starts with a plain summary (what it is, lock, signature, repair data,
     /// features, status), read without a key; SIGIL_SUMMARY=1 always shows it, 0 never; --json
-    /// has it as `about`. A scatter piece or mana packet is named as one (exit codes unchanged)
+    /// has it as `about`. A valid Channel mana packet is named as one and exits 0 (facts only;
+    /// it is not a whole Sigil). A damaged packet is named as damaged and exits 1. A scatter
+    /// piece is named as one (exit codes unchanged)
     #[command(visible_alias = "gaze")]
     Scry {
         /// The Sigil Archive to check (.sg1, large-file archive, Tome, or constellation)
@@ -3262,9 +3264,10 @@ fn verify_cmd(
     wards: &[(String, String)],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use sigil::recovery::ProbeBudget;
-    if about_non_archive(&input) {
-        // A vault or segment-log Codex folder: the card is the check. Do not
-        // then try to open the folder as a .sg1 (that is a directory, not a failure).
+    if about_non_archive(&input)? {
+        // A vault or segment-log Codex folder, or a Channel mana packet already
+        // named as itself: the card is the check. Do not then try to open it as
+        // a .sg1 (that would look like a damaged archive, not a fact).
         return Ok(());
     }
     // With --read-data the deep read runs before the verdict is printed (only when the
@@ -4729,16 +4732,19 @@ fn summary_on() -> bool {
 
 /// `scry` / `verify` of something that is not one archive but can still be named: a scatter
 /// piece, a Channel mana packet, or a vault / log Codex folder. A Codex folder is the
-/// check (facts only, exit 0). A piece or packet still gets its summary first, then the
-/// usual open-as-a-Sigil check (same report, same exit code).
-fn about_non_archive(input: &Path) -> bool {
+/// check (facts only, exit 0). A valid Channel mana packet is the same: facts only, exit 0
+/// (`ok` true in `--json`; `mana.complete` is false because one packet is not a whole
+/// Sigil). A damaged packet is named as damaged and exits 1, without a follow-on
+/// open-as-a-Sigil error. A piece still gets its summary first, then the usual
+/// open-as-a-Sigil check (same report, same exit code).
+fn about_non_archive(input: &Path) -> Result<bool, Box<dyn std::error::Error>> {
     use sigil::identify::{Tone, What};
     let resolved = sigil::container::sky_for_read(input);
     let probe = resolved.as_path();
     let kind = if probe.is_dir() {
         match sigil::identify::codex_kind(probe).as_deref() {
             Some("vault") | Some("log") => true,
-            _ => return false,
+            _ => return Ok(false),
         }
     } else {
         let mut m = [0u8; 4];
@@ -4748,10 +4754,10 @@ fn about_non_archive(input: &Path) -> bool {
         ok && (&m == b"SGPC" || &m == b"SGFT")
     };
     if !kind {
-        return false;
+        return Ok(false);
     }
     let Ok(mut about) = sigil::identify::about(input) else {
-        return false;
+        return Ok(false);
     };
     match about.what {
         What::CodexVault | What::CodexLog => {
@@ -4759,7 +4765,7 @@ fn about_non_archive(input: &Path) -> bool {
             // status would be a command, not a fact, and the follow-on open
             // used to print "is a folder" after the card.
             show_about(about, input, None);
-            return true;
+            return Ok(true);
         }
         What::Piece => {
             let st = match about.piece.as_ref().and_then(|p| p.intact) {
@@ -4785,19 +4791,19 @@ fn about_non_archive(input: &Path) -> bool {
                     .count();
                 Some(n as u64)
             });
-            let st = if about.mana.is_some() {
-                (Tone::Good, "this packet checks out; a packet is not a whole Sigil, so the check below fails: gather enough packets with `sigil gather`")
-            } else {
-                (
-                    Tone::Bad,
-                    "this packet is damaged or unreadable; use other packets",
-                )
-            };
-            show_about(about, input, Some((st.0, st.1.into())));
+            if about.mana.is_some() {
+                // Facts only, like a Codex folder. Do not pair a "✔ ok" / "PACKET OK"
+                // tone with a later failed open of this packet as a whole Sigil.
+                show_about(about, input, None);
+                return Ok(true);
+            }
+            let msg = "this packet is damaged or unreadable; use other packets";
+            show_about(about, input, Some((Tone::Bad, msg.into())));
+            return Err(hinted_err(msg, Vec::new(), 1));
         }
         _ => {}
     }
-    false
+    Ok(false)
 }
 
 fn scry_verdict(
@@ -4816,7 +4822,8 @@ fn scry_verdict(
     };
     let about_json = if let Some(mut about) = sigil::identify::about(input)
         .ok()
-        // A piece or packet already got its summary in `about_non_archive`.
+        // A piece already got its summary in `about_non_archive` (a valid packet
+        // returns before this follow-on open).
         .filter(|a| {
             !matches!(
                 a.what,
