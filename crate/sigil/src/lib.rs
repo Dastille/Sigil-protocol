@@ -55,6 +55,8 @@ pub(crate) fn human_line(s: &str) {
 }
 #[cfg(test)]
 mod chunk_share_measure;
+#[cfg(feature = "fuzzing")]
+pub mod fuzz_api;
 #[cfg(test)]
 mod keywrap_measure;
 #[cfg(test)]
