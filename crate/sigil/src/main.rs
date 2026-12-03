@@ -761,6 +761,8 @@ enum Cmd {
     },
     /// Split a .sg1 into its piece files in a folder (one per shard) to spread over drives or
     /// links; any k pieces are enough for `sigil gather`
+    ///
+    /// Warns when the archive is not locked: anyone holding one piece can read parts of it.
     Scatter {
         input: PathBuf,
         /// Folder to write the pieces and manifest.txt into
@@ -1645,6 +1647,8 @@ enum VaultCmd {
 #[derive(Subcommand)]
 enum KitCmd {
     /// Round-robin pieces into usb-0..usb-(N-1) plus an on-disk KIT manifest (Frost Rune) (Option A).
+    ///
+    /// Warns when the archive is not locked: anyone holding one drive can read parts of it.
     Place {
         input: PathBuf,
         /// Folder to write the usb-0..usb-N pieces and the kit manifest into

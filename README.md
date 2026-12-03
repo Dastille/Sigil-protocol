@@ -894,7 +894,8 @@ carries `status`. New fields may be added within schema 1; a rename or removal b
 `sealed-folder-pack` = a sealed Tome, `work-pack`) and, for one Sigil (`kind` `mark`), `"live"`, `"n"`, `"need"`, `"merkle"`,
 `"soft_salvage"` (counted on the mended copy); a work pack adds `"stars"`, `"facets_checked"`.
 `scatter --json` adds `"pieces"`; `frost place --json` adds `"drives"`, `"pieces"`, `"per_drive"`,
-`"star"`; `frost mend --json` has `"output"` / `"output_bytes"`. For script stability their
+`"star"`; both add `"locked"` (true when the archive has a passphrase or encrypt-to lock) and,
+when it is `false`, a `"warning"` string (the same text as the stderr warning); `frost mend --json` has `"output"` / `"output_bytes"`. For script stability their
 `"cmd"` field still reads `"kit place"` / `"kit mend"` (the deprecated alias names). A copy too damaged to mend is
 `"ok":false` with the error, exit 1, and no output file.
 
@@ -1077,9 +1078,12 @@ See [docs/RELEASE-SIGNING-DESIGN.md](docs/RELEASE-SIGNING-DESIGN.md).
   which is not a cipher; with the default 4 drives, one drive holds 2 of the 8 data pieces of a
   Seal (8,16). The plain header and the on-disk `KIT` manifest also show the file name and true name.
   Use `--to` (encrypt-to) or a passphrase when sealing anything that goes on cold drives.
-  `sigil frost place` does not warn about this yet. Tested in `crate/sigil/src/kit.rs`
+  `sigil frost place` and `sigil scatter` print a warning on stderr when the archive is not
+  locked (with `--json`, `"locked":false` and the same `"warning"` text); they still write the
+  pieces and exit 0, as before. Tested in `crate/sigil/src/kit.rs`
   (`unencrypted_seal_piece_on_one_frost_drive_is_readable_without_key`,
-  `passphrase_seal_piece_on_one_frost_drive_shows_no_plaintext`).
+  `passphrase_seal_piece_on_one_frost_drive_shows_no_plaintext`); the warning in
+  `crate/sigil/tests/cli_frost_unlocked_warning.rs`.
 - `sigil doctor --scrub DIR` checks only `.sg1` files. Frost Rune / scatter pieces (`.sgp`)
   are not checked; scrub lists them as NOT CHECKED and exits 3 (fails closed). Check cold
   drives with `sigil frost mend ./frost -o check.sg1 && sigil verify check.sg1`. `--scrub`
