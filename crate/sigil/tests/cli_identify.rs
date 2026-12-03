@@ -1058,10 +1058,19 @@ fn the_minimal_view_draws_every_codex_and_part_kind_from_real_facts() {
     let first = mana.first().expect("mana files");
     let o = minimal_run(&d, &[first.to_str().unwrap_or("")], &[]);
     let e = err(&o);
+    // A valid packet is facts only: title SIGIL · Mana, exit 0, no ✔ ok
+    // paired with a failed open-as-Sigil check.
+    assert!(e.starts_with("SIGIL · Mana"), "{e}");
     assert!(
-        e.contains("Mana") && e.lines().next().unwrap_or("").contains("ok"),
+        !e.lines()
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("ok"),
         "{e}"
     );
+    assert!(!e.contains("header damaged"), "{e}");
+    assert_eq!(o.status.code(), Some(0), "{e}");
     assert!(e.contains("need") && e.contains('◆'), "{e}");
     assert!(
         e.contains("have") && e.contains(&format!("{} .mana files", mana.len())),
