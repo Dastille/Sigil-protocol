@@ -573,9 +573,17 @@ fn chunked_tome_with_front_bytes_removed_restores_or_refuses() {
                 text(&un)
             );
         }
+        // `mend` finds the parts again by their own headers and the part list, or
+        // refuses and writes nothing; what it writes must restore the folder exactly.
+        let _ = std::fs::remove_file(d.join("mended.sg1"));
+        let _ = std::fs::remove_dir_all(d.join("mended-out"));
         let mend = sigil(d, &["mend", "t.sg1", "-o", "mended.sg1"]);
-        assert!(!mend.status.success(), "mend: {}", text(&mend));
-        assert!(!d.join("mended.sg1").exists(), "mend wrote output");
+        if mend.status.success() {
+            ok(d, &["unseal", "-o", "mended-out", "mended.sg1"]);
+            assert_eq!(listed(&d.join("mended-out")), gold, "mended copy differs");
+        } else {
+            assert!(!d.join("mended.sg1").exists(), "mend wrote output");
+        }
     }
 }
 
@@ -644,6 +652,8 @@ fn large_file_pack_with_front_bytes_removed_is_not_a_tome() {
                 text(&un)
             );
         }
+        let _ = std::fs::remove_file(d.join("mended.sg1"));
+        let _ = std::fs::remove_file(d.join("from-mend.bin"));
         let mend = sigil(d, &["mend", "big.sg1", "-o", "mended.sg1"]);
         if mend.status.success() {
             ok(d, &["unseal", "-o", "from-mend.bin", "mended.sg1"]);

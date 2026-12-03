@@ -6548,7 +6548,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 // several seals back to back; rebuild the head when that is unambiguous.
                 Err(e) => {
                     drop(data);
-                    if sigil::is_damaged_work_pack(&input) {
+                    if sigil::is_damaged_work_pack(&input) || sigil::is_shifted_work_pack(&input) {
                         return mend_pack_report(&input, &output, try_soft).map_err(|e| {
                             damage_failure(e.to_string(), mend_hints(&input, !try_soft, Vec::new()))
                         });

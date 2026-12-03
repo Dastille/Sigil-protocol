@@ -71,7 +71,7 @@ fn old_pack_with_wrong_total_in_head_mends_in_place() {
 }
 
 #[test]
-fn unrebuildable_head_still_fails_closed() {
+fn unrebuildable_head_unseal_refuses_and_mend_needs_the_part_list() {
     let (dir, pack) = setup("refuse");
     let mut bad = pack.clone();
     bad[..60].fill(0); // head and star 0's length framing gone
@@ -81,9 +81,20 @@ fn unrebuildable_head_still_fails_closed() {
     assert!(text(&o).contains("more than one seal"), "{}", text(&o));
     assert!(!dir.join("out.bin").exists());
     assert!(!dir.join("out.bin.sigil-part").exists());
+    // `mend` finds the parts again by their own headers and the part list, mends the
+    // wiped front of part 0, and only keeps what matches the list.
     let o = sigil(&dir, &["mend", "torn.sg1", "-o", "m.sg1"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = sigil(&dir, &["unseal", "m.sg1", "-o", "m-out.bin"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(std::fs::read(dir.join("m-out.bin")).unwrap(), plain());
+    // With the part list gone too there is nothing to confirm the parts against.
+    let n = bad.len();
+    bad[n - 40..].fill(0);
+    std::fs::write(dir.join("torn2.sg1"), &bad).unwrap();
+    let o = sigil(&dir, &["mend", "torn2.sg1", "-o", "m2.sg1"]);
     assert!(!o.status.success());
-    assert!(!dir.join("m.sg1").exists());
+    assert!(!dir.join("m2.sg1").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -342,4 +353,37 @@ fn dropped_pack_front_scry_is_truthful_and_stays_fail_closed() {
             assert!(!d.join("m.sg1").exists(), "mend wrote output");
         }
     }
+}
+
+#[test]
+fn pack_with_inserted_deleted_or_dropped_front_bytes_mends_back_and_refuses_when_unsure() {
+    let (dir, pack) = setup("shifted");
+    let want = plain();
+    let n = pack.len();
+    let mut ins = pack.clone();
+    ins.insert(n / 3, 0x5a);
+    let mut del = pack.clone();
+    del.drain(n / 2..n / 2 + 37);
+    let front = pack[300..].to_vec();
+    for (tag, bad) in [("ins", ins), ("del", del), ("front", front)] {
+        let src = format!("{tag}.sg1");
+        let fixed = format!("{tag}-fixed.sg1");
+        let out = format!("{tag}-out.bin");
+        std::fs::write(dir.join(&src), &bad).unwrap();
+        let o = sigil(&dir, &["mend", &src, "-o", &fixed]);
+        assert!(o.status.success(), "{tag}: {}", text(&o));
+        let o = sigil(&dir, &["unseal", &fixed, "-o", &out]);
+        assert!(o.status.success(), "{tag}: {}", text(&o));
+        assert_eq!(std::fs::read(dir.join(&out)).unwrap(), want, "{tag}");
+    }
+    // A shifted byte plus a damaged part list: refused, nothing written.
+    let mut bad = pack.clone();
+    bad.insert(n / 3, 0x5a);
+    let m = bad.len();
+    bad[m - 40..].fill(0);
+    std::fs::write(dir.join("nolist.sg1"), &bad).unwrap();
+    let o = sigil(&dir, &["mend", "nolist.sg1", "-o", "nolist-fixed.sg1"]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!dir.join("nolist-fixed.sg1").exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }

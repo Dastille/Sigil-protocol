@@ -1386,19 +1386,38 @@ pub(crate) fn mend_layout<S: Src>(src: &mut S) -> Result<PackLayout> {
 pub fn mend_pack_path(input: &Path, output: &Path, soft: bool) -> Result<PackMendReport> {
     let io = |e: std::io::Error| crate::Error::Msg(e.to_string());
     let mut src = packhead::FileSrc::open(input)?;
-    let l = mend_layout(&mut src)?;
     // Heal + write to a temp file beside the output.
     let mut tmp = output.as_os_str().to_os_string();
     tmp.push(".mend-part");
     let tmp = std::path::PathBuf::from(tmp);
-    let result = (|| -> Result<PackMendReport> {
-        let mut w = BufWriter::new(File::create(&tmp).map_err(io)?);
-        let rep = mend_pack_layout_to(&mut src, &l, &mut w, soft)?;
-        w.flush().map_err(io)?;
-        w.get_ref().sync_all().map_err(io)?;
-        crate::repair_ctl::check()?;
-        Ok(rep)
-    })();
+    let attempt = |src: &mut packhead::FileSrc, l: &PackLayout| -> Result<PackMendReport> {
+        let result = (|| -> Result<PackMendReport> {
+            let mut w = BufWriter::new(File::create(&tmp).map_err(io)?);
+            let rep = mend_pack_layout_to(src, l, &mut w, soft)?;
+            w.flush().map_err(io)?;
+            w.get_ref().sync_all().map_err(io)?;
+            crate::repair_ctl::check()?;
+            Ok(rep)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
+    };
+    let first = match mend_layout(&mut src) {
+        Ok(l) => attempt(&mut src, &l).map_err(|e| (e, Some(l.stars))),
+        Err(e) => Err((e, None)),
+    };
+    let result = match first {
+        Ok(rep) => Ok(rep),
+        // Bytes inserted into or deleted from a part shift everything after them;
+        // find the parts again by their own headers and the facet list. Fail-closed:
+        // every part must still mend clean and match its facet, or the first error stands.
+        Err((e, stars)) => match packhead::resync_shifted(&mut src) {
+            Ok(l2) if stars.as_ref() != Some(&l2.stars) => attempt(&mut src, &l2).map_err(|_| e),
+            _ => Err(e),
+        },
+    };
     drop(src);
     match result {
         Ok(mut rep) => {
@@ -1804,6 +1823,16 @@ pub(crate) fn unseal_bytes_into<W: Write>(
 /// the worst case; call it only after the ordinary readers have failed.
 pub fn is_damaged_work_pack(path: &Path) -> bool {
     packhead::recover_path(path).is_some()
+}
+
+/// True when `path` is a large-file pack whose parts can still be found after bytes
+/// were inserted, deleted or dropped from the front (see `packhead::resync_shifted`).
+/// Reads the whole file in the worst case; call it only after the ordinary readers
+/// and [`is_damaged_work_pack`] have failed.
+pub fn is_shifted_work_pack(path: &Path) -> bool {
+    packhead::FileSrc::open(path)
+        .ok()
+        .is_some_and(|mut s| packhead::resync_shifted(&mut s).is_ok())
 }
 
 /// Like [`is_damaged_work_pack`], returning `Err` when the guard scan hits its

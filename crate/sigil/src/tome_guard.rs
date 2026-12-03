@@ -815,7 +815,7 @@ fn is_tome_body_pack<S: packhead::Src>(src: &mut S, l: &packhead::PackLayout, wi
 
 /// True for the name a Tome writer gives its body pack:
 /// `.<output>.sgdr-inner-<decimal pid>-<16 hex digits>`.
-fn is_body_scratch_name(name: &str) -> bool {
+pub(crate) fn is_body_scratch_name(name: &str) -> bool {
     const TAG: &str = ".sgdr-inner-";
     let Some(at) = name.rfind(TAG) else {
         return false;
