@@ -2120,17 +2120,23 @@ pub(crate) fn layout_path(path: &Path) -> Result<PackLayout> {
     layout(&mut FileSrc::open(path)?)
 }
 
+/// Rebuild the layout of a pack whose head is damaged (guards first, then the
+/// facet list). Returns `Err` when the guard scan hits its budget (fail-closed),
+/// `Ok(None)` when no guard or facet layout is found.
+pub(crate) fn recover_src<S: Src>(src: &mut S) -> Result<Option<PackLayout>> {
+    match from_guards_scan(src)? {
+        GuardLookup::Found(l) => Ok(Some(l)),
+        GuardLookup::BudgetExceeded(limit) => Err(limit),
+        GuardLookup::NotFound => Ok(from_facets(src).ok()),
+    }
+}
+
 /// Rebuild the layout of bytes that do not start with the SGWK magic but may be
 /// a pack whose head is damaged (guards first, then the facet list).
 /// Returns `Err` when the guard scan hits its budget (fail-closed), `Ok(None)`
 /// when no guard or facet layout is found.
 pub(crate) fn recover_bytes_result(bytes: &[u8]) -> Result<Option<PackLayout>> {
-    let mut src = MemSrc(bytes);
-    match from_guards_scan(&mut src)? {
-        GuardLookup::Found(l) => Ok(Some(l)),
-        GuardLookup::BudgetExceeded(limit) => Err(limit),
-        GuardLookup::NotFound => Ok(from_facets(&mut src).ok()),
-    }
+    recover_src(&mut MemSrc(bytes))
 }
 
 /// Rebuild the layout of bytes that do not start with the SGWK magic but may be
@@ -2144,16 +2150,34 @@ pub(crate) fn recover_path_result(path: &Path) -> Result<Option<PackLayout>> {
     let Ok(mut src) = FileSrc::open(path) else {
         return Ok(None);
     };
-    match from_guards_scan(&mut src)? {
-        GuardLookup::Found(l) => Ok(Some(l)),
-        GuardLookup::BudgetExceeded(limit) => Err(limit),
-        GuardLookup::NotFound => Ok(from_facets(&mut src).ok()),
-    }
+    recover_src(&mut src)
 }
 
 /// Like [`recover_bytes`] for a file on disk.
 pub(crate) fn recover_path(path: &Path) -> Option<PackLayout> {
     recover_path_result(path).ok().flatten()
+}
+
+/// True when a landed guard agrees that this layout's star sits where the pack
+/// was written, with the pack starting at the start of `src`. A 17-byte shift
+/// can still read a trailer-aligned last star, but that star's recorded offset
+/// will not match. Returns false when no guard lands, or when any landed guard
+/// disagrees with its claimed index or offset.
+pub(crate) fn layout_guards_agree<S: Src>(src: &mut S, l: &PackLayout) -> bool {
+    let mut landed = 0u32;
+    for (i, &(off, len)) in l.stars.iter().enumerate() {
+        if i & 255 == 0 && crate::repair_ctl::check().is_err() {
+            return false;
+        }
+        let Some(g) = star_guard(src, off, len) else {
+            continue;
+        };
+        if g.index as usize != i || g.star_off.checked_add(8) != Some(off) {
+            return false;
+        }
+        landed = landed.saturating_add(1);
+    }
+    landed > 0
 }
 
 #[cfg(test)]

@@ -498,18 +498,73 @@ fn starts_intact(src: &mut packhead::FileSrc) -> bool {
 }
 
 /// True when the file is a large Tome body (a large-file pack) with the 17-byte Tome head
-/// in front of it damaged beyond recognition. The pack layout rebuilt from its guards or
-/// facet list carries the pack's name, and a Tome writer names its body pack after the
-/// scratch file it was built from (`.<output>.sgdr-inner-<pid>-<16 hex digits>`, see
-/// [`crate::folder::scratch_beside`]). An ordinary pack is named after the file it holds.
-fn lost_head_pack(path: &std::path::Path, src: &mut packhead::FileSrc) -> bool {
+/// in front of it damaged beyond recognition. The body is the window after that head:
+/// its layout is recovered there (so a Warded body's empty name does not hide it), and it
+/// is a Tome body when the writer named it after the scratch file
+/// (`.<output>.sgdr-inner-<pid>-<16 hex digits>`, see [`crate::folder::scratch_beside`])
+/// or when a nameless pack fills that window exactly. An ordinary pack is named after
+/// the file it holds and is recovered from the start of the file, not this window.
+fn lost_head_pack(_path: &std::path::Path, src: &mut packhead::FileSrc) -> bool {
     if starts_intact(src) {
         return false;
     }
-    match packhead::recover_path_result(path) {
-        Ok(Some(l)) => is_body_scratch_name(&l.head.name),
-        _ => false,
+    let size = src.size();
+    if size <= SEALED_HEAD_LEN {
+        return false;
     }
+    let Ok(mut body) = packhead::SubSrc::new(src, SEALED_HEAD_LEN, size - SEALED_HEAD_LEN) else {
+        return false;
+    };
+    let window = body.size();
+    match layout_or_recover_body(&mut body) {
+        Some(l) => is_tome_body_pack(&mut body, &l, window),
+        None => false,
+    }
+}
+
+/// Layout of the window after a lost 17-byte Tome head: ordinary layout when the
+/// window still starts with a pack magic, otherwise recover from guards or the
+/// facet list. `None` when neither finds a pack.
+fn layout_or_recover_body<S: packhead::Src>(body: &mut S) -> Option<packhead::PackLayout> {
+    let mut mag = [0u8; 4];
+    if body.size() >= 4 && body.read_at(0, &mut mag).is_ok() && mag == crate::work::WORK_MAGIC {
+        return packhead::layout_or_resync(body).ok();
+    }
+    packhead::recover_src(body).ok().flatten()
+}
+
+/// True when a recovered pack occupies the whole body window (`size` is the
+/// window length, not the outer file). The trailer, when present, is eight
+/// length bytes plus a 32-byte facet for each star.
+fn pack_fills_window(l: &packhead::PackLayout, size: u64) -> bool {
+    let n = u64::try_from(l.stars.len()).ok();
+    let Some(n) = n else {
+        return false;
+    };
+    if l.stars.is_empty() {
+        return false;
+    }
+    let end = match l.facets() {
+        Some(f) if u64::try_from(f.len()).ok() == Some(n) => {
+            let list = 8u64.saturating_add(32u64.saturating_mul(n));
+            l.trailer_off.saturating_add(list)
+        }
+        None => return false,
+        Some(_) => return false,
+    };
+    end == size
+}
+
+/// A large-file pack that is a Tome body (the 17-byte Tome head is in front of it):
+/// either the writer-named scratch file, or a nameless pack that fills the body
+/// window *and* whose claimed star offsets hold real guards (a Warded body hides
+/// its name; an ordinary nameless pack recovered from this window is shifted and
+/// its guards do not land).
+fn is_tome_body_pack<S: packhead::Src>(src: &mut S, l: &packhead::PackLayout, window: u64) -> bool {
+    if is_body_scratch_name(&l.head.name) {
+        return true;
+    }
+    l.head.name.is_empty() && pack_fills_window(l, window) && packhead::layout_guards_agree(src, l)
 }
 
 /// True for the name a Tome writer gives its body pack:
@@ -655,5 +710,51 @@ mod tests {
             header_prefix("level00-folder-with-a-long-name/x"),
             "level00-folder-w"
         );
+    }
+
+    #[test]
+    fn a_nameless_standalone_pack_with_a_damaged_front_is_not_a_lost_tome_head() {
+        let dir = std::env::temp_dir().join(format!("sigil-not-tome-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("plain.bin");
+        let mut x = 0x2545f4914f6cdd1du64;
+        let body: Vec<u8> = (0..200_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        std::fs::write(&src, &body).unwrap();
+        let out = dir.join("in.sg1");
+        crate::work::inscribe_path(
+            &src,
+            &out,
+            crate::Mode::Seal,
+            Some("fixture pass"),
+            "",
+            &[],
+            64 * 1024,
+            None,
+            0,
+            0,
+            None,
+        )
+        .unwrap();
+        let healthy = std::fs::read(&out).unwrap();
+        for n in [4usize, 17, 64] {
+            let mut bad = healthy.clone();
+            let n = n.min(bad.len());
+            bad[..n].fill(0);
+            std::fs::write(&out, &bad).unwrap();
+            assert!(
+                damaged_tome_head(&out).is_none(),
+                "n={n}: {:?}",
+                damaged_tome_head(&out)
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

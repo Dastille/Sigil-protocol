@@ -1549,7 +1549,7 @@ pub fn mend_pack_to<W: Write>(
     companions: &[Vec<u8>],
     identities: &[Identity],
 ) -> Result<WorkMend> {
-    let l = packhead::layout(&mut packhead::MemSrc(pack))?;
+    let l = packhead::layout_or_resync(&mut packhead::MemSrc(pack))?;
     let facets = l.facets();
     let mut healed_stars: Vec<(u32, Vec<u8>)> = Vec::new();
     let mut written = 0u64;
@@ -1779,7 +1779,7 @@ pub(crate) fn unseal_bytes_into<W: Write>(
     crate::refuse_empty_open_pass(pass)?;
     let mut src = packhead::MemSrc(data);
     if data.starts_with(&WORK_MAGIC) {
-        let l = packhead::layout(&mut src)?;
+        let l = packhead::layout_or_resync(&mut src)?;
         return unseal_pack_stream(&mut src, &l, writer, pass, companions, identities);
     }
     match unseal_ex_keys(data, pass, companions, identities) {
@@ -1818,7 +1818,7 @@ pub fn is_damaged_work_pack_or_limit(path: &Path) -> bool {
 /// Stream every chunk star of an SGWK pack into `writer`, verifying each star
 /// (length + SHA-256 in its own header), the SGFC facet true-names when the
 /// trailer is present, and the pack's total length.
-fn unseal_pack_stream<S: Src, W: Write>(
+pub(crate) fn unseal_pack_stream<S: Src, W: Write>(
     src: &mut S,
     l: &PackLayout,
     writer: &mut W,
@@ -1994,7 +1994,7 @@ pub(crate) fn unseal_src_into<S: Src, W: Write>(
         src.read_at(0, &mut mag)?;
     }
     if mag == WORK_MAGIC {
-        let l = packhead::layout(src)?;
+        let l = packhead::layout_or_resync(src)?;
         return unseal_pack_stream(src, &l, writer, pass, companions, identities);
     }
     let mut data = vec![0u8; src.size() as usize];

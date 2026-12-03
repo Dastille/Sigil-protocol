@@ -977,7 +977,7 @@ fn with_inner<T>(
         body.read_at(0, &mut mag)?;
     }
     if mag == crate::work::WORK_MAGIC {
-        let l = packhead::layout(&mut body)?;
+        let l = packhead::layout_or_resync(&mut body)?;
         let mut r = crate::work::PackReader::new(&mut body, &l, pass, companions, identities);
         let (found, head) = crate::details::read_start(&mut r, count)?;
         check_inner(count, &head)?;
@@ -1296,6 +1296,156 @@ fn check_inner(count: u32, inner: &[u8]) -> Result<()> {
                 .into(),
         ))
     }
+}
+
+/// If `input` is a Tome whose 17-byte head is lost but whose body can still be
+/// proven, restore every member the body can prove into `dest`. Returns `Ok(None)`
+/// when this is not such a Tome (the caller should use the ordinary readers).
+/// A v1 (`--old-tome-layout`) Tome whose list head is lost is still refused: its
+/// members are not behind a single proven body. Writes nothing it cannot verify.
+#[allow(clippy::too_many_arguments)]
+pub fn unseal_lost_head_dir(
+    input: &Path,
+    dest: &Path,
+    pass: Option<&str>,
+    companions: &[Vec<u8>],
+    only: &[String],
+    wards: &[(String, String)],
+    identities: &[Identity],
+    ropts: crate::details::RestoreOpts,
+) -> Result<Option<(u32, Option<String>)>> {
+    crate::refuse_empty_open_pass(pass)?;
+    let Some(why) = crate::tome_guard::damaged_tome_head(input) else {
+        return Ok(None);
+    };
+    // Only a fully lost 17-byte head in front of a body pack/seal is recovered here.
+    // A v1 list head, or a near-miss `SGDR` ("Tome head damaged"), is left to the
+    // existing refuse path.
+    if why != crate::tome_guard::LOST_HEAD {
+        return Ok(None);
+    }
+    let (count, inner, found) = match lost_head_inner(input, pass, companions, identities) {
+        Ok(v) => v,
+        Err(e) => {
+            return Err(crate::Error::Msg(format!(
+                "{why}: the body could not be proven ({e})"
+            )));
+        }
+    };
+    let mut staged = Staging::confined(dest)
+        .replacing(ropts.replace)
+        .keeping(input);
+    let mut note = details_note(&found);
+    let mut cur = Cursor::new(inner);
+    cur.set_position(9);
+    let mut src = V1Source::Stream {
+        r: &mut cur,
+        beside: Some(dest),
+    };
+    let got = unseal_v1_members(
+        &mut src,
+        count,
+        &mut staged,
+        dest,
+        pass,
+        companions,
+        only,
+        wards,
+        identities,
+        found.details().map(|d| (d, ropts)),
+    )?;
+    staged.commit()?;
+    if note.is_none() {
+        note = Some(
+            "the folder header at the start of this Tome was damaged; the folder was rebuilt from the proven body"
+                .into(),
+        );
+    }
+    Ok(Some((got, note)))
+}
+
+/// Plaintext v1 pack and details recovered from a Tome whose 17-byte head is lost.
+fn lost_head_inner(
+    input: &Path,
+    pass: Option<&str>,
+    companions: &[Vec<u8>],
+    identities: &[Identity],
+) -> Result<(u32, Vec<u8>, crate::details::Found)> {
+    let mut src = packhead::FileSrc::open(input)?;
+    let size = src.size();
+    if size <= SEALED_HEAD_LEN as u64 {
+        return Err(crate::Error::Msg("Tome body is missing".into()));
+    }
+    let body_len = size - SEALED_HEAD_LEN as u64;
+    let mut body = packhead::SubSrc::new(&mut src, SEALED_HEAD_LEN as u64, body_len)?;
+    let mut mag = [0u8; 4];
+    if body_len >= 4 {
+        body.read_at(0, &mut mag)?;
+    }
+    // Open the body as its own pack, starting at offset 17 of the file (the 17-byte
+    // Tome head is gone). Recovering the *whole* file would place every star 17
+    // bytes too early and could treat one star as a lone large-file part.
+    if mag == crate::work::WORK_MAGIC {
+        let l = packhead::layout_or_resync(&mut body)?;
+        let mut plain = Vec::new();
+        crate::work::unseal_pack_stream(&mut body, &l, &mut plain, pass, companions, identities)?;
+        return split_auto_inner(plain);
+    }
+    if mag == *b"SGIL" {
+        let inner = unseal_body_classic(&mut body, body_len, pass, companions, identities)?;
+        return split_auto_inner(inner);
+    }
+    // Start of the body is damaged too (for example the first 4 KiB zeroed).
+    if let Some(l) = packhead::recover_src(&mut body)? {
+        let mut plain = Vec::new();
+        crate::work::unseal_pack_stream(&mut body, &l, &mut plain, pass, companions, identities)?;
+        return split_auto_inner(plain);
+    }
+    // Last try: a classic body whose primary header is damaged but a keystone remains.
+    let inner = unseal_body_classic(&mut body, body_len, pass, companions, identities)?;
+    split_auto_inner(inner)
+}
+
+/// A classic (one-seal) Tome body, read in one bounded piece.
+fn unseal_body_classic(
+    body: &mut packhead::SubSrc<'_, packhead::FileSrc>,
+    body_len: u64,
+    pass: Option<&str>,
+    companions: &[Vec<u8>],
+    identities: &[Identity],
+) -> Result<Vec<u8>> {
+    const READ_MAX: u64 = 256 << 20;
+    let n = usize::try_from(body_len)
+        .map_err(|_| crate::Error::Msg("Tome body is too large to open as one seal".into()))?;
+    if body_len > READ_MAX {
+        return Err(crate::Error::Msg(
+            "Tome body is too large to open as one seal".into(),
+        ));
+    }
+    let mut tail = vec![0u8; n];
+    body.read_at(0, &mut tail)?;
+    unseal_ex_keys(&tail, pass, companions, identities)
+}
+
+fn split_auto_inner(mut inner: Vec<u8>) -> Result<(u32, Vec<u8>, crate::details::Found)> {
+    let count_hint = if inner.len() >= 13 && inner.starts_with(&crate::details::MAGIC) {
+        u32::from_le_bytes(inner[9..13].try_into().unwrap_or([0; 4]))
+    } else if inner.len() >= 9 && inner[0..4] == DIR_MAGIC && inner[4] == DIR_VER_PLAIN {
+        u32::from_le_bytes(inner[5..9].try_into().unwrap_or([0; 4]))
+    } else {
+        return Err(crate::Error::Msg(
+            "the recovered body is not a Tome folder list".into(),
+        ));
+    };
+    let found = crate::details::split(&mut inner, count_hint)?;
+    if inner.len() < 9 || inner[0..4] != DIR_MAGIC || inner[4] != DIR_VER_PLAIN {
+        return Err(crate::Error::Msg(
+            "the recovered body is not a Tome folder list".into(),
+        ));
+    }
+    let count = u32::from_le_bytes(inner[5..9].try_into().unwrap_or([0; 4]));
+    check_inner(count, &inner)?;
+    Ok((count, inner, found))
 }
 
 pub fn unseal_dir(
