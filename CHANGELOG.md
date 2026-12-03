@@ -24,6 +24,15 @@
 
 ### Safety
 
+- `sigil scry` on a classic mark whose official piece placements are short of
+  `need` (for example two mid-file blocks swapped) now exits 5 and leads with
+  `damaged`, not `ok`, when the copy will not open as-is and a repair probe
+  confirms `sigil mend` restores it. Unlocked and Warded marks are treated the
+  same. A torn mark that still opens (`live >= need`) is unchanged: exit 0,
+  leading `ok`, and a `needs repair` line. Exit codes and their documented
+  meanings are unchanged; this matches the existing table (exit 5: damaged,
+  `sigil mend` repairs it, cannot open as-is). No format change.
+
 - `sigil gather` on a Channel folder that holds complete mana for more than one
   file now refuses (exit 2, nothing written) and says to put each file's packets
   in its own folder. A single complete file with stray packets of an incomplete

@@ -266,6 +266,21 @@ pub fn assess_seal(seal: &[u8], mode: MendMode, budget: &mut ProbeBudget) -> Con
         Ok(v) => v,
         Err(e) => return Condition::Unrecoverable(format!("unreadable: {e}")),
     };
+    assess_seal_from_counts(seal, (&h, merkle_ok, live, k, recovered), mode, budget)
+}
+
+/// Same as [`assess_seal`], with the live/need counts supplied by the caller
+/// instead of [`crate::verify`]. Used when the official on-disk layout (`unseal`
+/// and classic `scry`) is short of `need`, even if a hunt through Ember copies
+/// would count enough shards for `crate::verify`. That hunt is how `mend`
+/// repairs a mid-file swap; it is not how the file opens as-is.
+fn assess_seal_from_counts(
+    seal: &[u8],
+    verified: (&crate::Header, bool, usize, usize, bool),
+    mode: MendMode,
+    budget: &mut ProbeBudget,
+) -> Condition {
+    let (h, merkle_ok, live, k, recovered) = verified;
     let n = h.n as usize;
     if live >= k && (merkle_ok || live < n || recovered) {
         // Opens as-is (unchanged from the checks `scry` always made).
@@ -299,7 +314,7 @@ pub fn assess_seal(seal: &[u8], mode: MendMode, budget: &mut ProbeBudget) -> Con
         // Glyph has no spare pieces: every one must be whole.
         return Condition::Unrecoverable(damaged);
     }
-    if h.encrypted() && h.private_label() && crate::pieces::sgto_from_prefix(seal, &h).is_none() {
+    if h.encrypted() && h.private_label() && crate::pieces::sgto_from_prefix(seal, h).is_none() {
         return Condition::Unrecoverable(format!("{damaged}; key wrap damaged"));
     }
     if live < k {
@@ -505,6 +520,21 @@ pub fn assess_path(input: &Path, budget: &mut ProbeBudget) -> Result<Condition> 
         return Ok(c);
     }
     let data = std::fs::read(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    // Official placements (the same layout `unseal` uses) can be short of `need`
+    // while `crate::verify` still finds enough Ember copies by hunting through a
+    // mid-file swap. That hunt is how `mend` repairs the file; it is not how the
+    // file opens as-is. Use the official live count so scry's exit matches unseal
+    // (exit 5 when the copy cannot open and the probe confirms mend will repair it).
+    if let Ok(Some((h, merkle_ok, live, k, recovered))) = crate::classic::verify_path(input) {
+        if live < k {
+            return Ok(assess_seal_from_counts(
+                &data,
+                (&h, merkle_ok, live, k, recovered),
+                MendMode::Deep,
+                budget,
+            ));
+        }
+    }
     Ok(assess_star(&data, MendMode::Deep, budget))
 }
 
