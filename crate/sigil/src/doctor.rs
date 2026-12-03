@@ -357,9 +357,24 @@ fn health_work_pack(path: &Path) -> Health {
 /// Health of a large-file pack: run the repair `sigil mend` would run, writing the
 /// healed copy nowhere (one part in memory at a time; no scratch file).
 fn health_pack_src<S: crate::packhead::Src>(src: &mut S) -> Health {
-    let r = crate::work::mend_pack_src_to(src, &mut std::io::sink(), false);
+    let r = crate::work::check_pack_src(src);
     match r {
-        Ok(rep) if rep.mended.is_empty() && rep.head == crate::HeadSource::Intact => Health::Ok,
+        Ok(rep)
+            if rep.mended.is_empty()
+                && rep.head == crate::HeadSource::Intact
+                && !rep.facets_rebuilt
+                && !rep.framing_rebuilt =>
+        {
+            Health::Ok
+        }
+        // Nothing torn, but the part list or the part lengths were damaged and a mend
+        // would rebuild them.
+        Ok(rep) if rep.mended.is_empty() && rep.head == crate::HeadSource::Intact => {
+            Health::Mendable(format!(
+                "{}; a mend rebuilds it",
+                crate::work::pack_mend_summary(&rep)
+            ))
+        }
         Ok(rep) if rep.head != crate::HeadSource::Intact => Health::Mendable(format!(
             "file head damaged but rebuildable from the part list; {} torn",
             crate::pretty::count(rep.mended.len() as u64, "part", "parts")
@@ -405,6 +420,15 @@ pub(crate) fn health_file(path: &Path) -> Health {
             }
         }
         return worst;
+    }
+    // The front of a large-file pack is gone: check it as a pack when its parts can be
+    // found again (as `mend` does), otherwise it is not healthy and not mendable.
+    if crate::work::lost_pack_front(path).is_some() {
+        return if crate::work::is_shifted_work_pack(path) {
+            health_work_pack(path)
+        } else {
+            Health::Damaged(crate::work::LOST_PACK_FRONT.into())
+        };
     }
     // A classic seal with intact framing is checked a window at a time.
     if let Ok(Some(h)) = crate::classic::health_path(path) {

@@ -250,6 +250,26 @@ impl PackLayout {
         }
     }
 
+    /// Plain words for the first part [`resync`] or [`resync_shifted`] found changed in
+    /// length: what happened, and which part and whether it is shorter or longer than
+    /// it was written. `None` when no part was found changed.
+    pub(crate) fn cut_words(&self) -> Option<(&'static str, String)> {
+        let &(i, declared) = self.cut.first()?;
+        let span = self.stars.get(i).map_or(0, |&(_, n)| n);
+        let total = self.stars.len();
+        let (what, state) = if span > declared {
+            (
+                "extra bytes were added inside the file",
+                "is longer than it was written",
+            )
+        } else if i + 1 == total {
+            ("the end of the file is cut off", "is short")
+        } else {
+            ("bytes are missing inside the file", "is short")
+        };
+        Some((what, format!("part {} of {} {state}", i + 1, total)))
+    }
+
     /// Length star `i` had when it was written: its span, or its declared length
     /// when [`resync`] found it cut short.
     pub(crate) fn declared_len(&self, i: usize) -> u64 {

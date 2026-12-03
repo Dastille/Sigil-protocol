@@ -256,3 +256,13 @@ large-file pack". Tests: `packhead::tests::old_format_refuses_when_the_evidence_
   `header::tests::locate_from_ember_32mib_dense_sgem_is_bounded`, and
   `cli_pack_head::crafted_guard_flood_mend_and_unseal_fail_closed_with_hints`.
 - `doctor::tests::damaged_pack_head_is_reported_as_mendable`.
+- `crate/sigil/tests/cli_pack_agree.rs`: `detect`, `scry`, `unseal` and `mend` give the
+  same verdict on a pack with an inserted, deleted or front-dropped run, and all four
+  refuse a shifted pack whose part list is wiped, that is truncated, or whose insert
+  is longer than the search window; a wrong passphrase still fails closed; `detect`
+  and `mend` agree on several inserts, a larger front drop and a damaged trailer; an
+  inserted run is described as extra bytes, not as a short part.
+
+Known gap: for a pack with several inserts in different parts, or a front drop that
+only a guard copy can restore, `mend` repairs it while `unseal` and `scry` stop at the
+first layout they find and point at `mend`.

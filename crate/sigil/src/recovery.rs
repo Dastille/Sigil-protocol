@@ -394,18 +394,11 @@ fn assess_pack<S: Src>(src: &mut S, mode: MendMode, budget: &mut ProbeBudget) ->
         ),
     };
     let total = u32::try_from(l.stars.len()).unwrap_or(u32::MAX);
-    if let Some(&(i, _)) = l.cut.first() {
+    if let Some((what, part)) = l.cut_words() {
         // Same layout `sigil mend` and `unseal` use: the cut part is padded and
         // checked below like any other; whether it can be rebuilt is its verdict.
-        let what = if i + 1 == l.stars.len() {
-            "the end of the file is cut off"
-        } else {
-            "bytes are missing inside the file"
-        };
         worst = worst.worse(Condition::Torn(format!(
-            "{what} (part {} of {} is short; sigil mend rebuilds it)",
-            i + 1,
-            l.stars.len()
+            "{what} ({part}; sigil mend rebuilds it)"
         )));
     }
     for i in 0..l.stars.len() {
