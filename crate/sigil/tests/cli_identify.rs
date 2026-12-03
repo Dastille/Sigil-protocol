@@ -381,19 +381,62 @@ fn pieces_and_mana_are_named_not_called_damaged() {
         .collect();
     names.sort();
     let first = format!("mana/{}", names[0]);
-    scry(
+    let o = scry(
         &d,
         &first,
-        1,
+        0,
         &[
             "one Channel mana packet of a Sigil file of",
             "(any ones; a few extra make it near-certain)",
-            "a packet is not a whole Sigil",
         ],
     );
+    let e = err(&o);
+    assert!(!e.contains("a packet is not a whole Sigil"), "{e}");
+    assert!(!e.contains("header damaged"), "{e}");
+    assert!(!e.contains("the check below fails"), "{e}");
+    let j = out(&sigil(&d, &["scry", "--json", &first]));
+    assert!(j.contains("\"ok\":true"), "{j}");
+    assert!(j.contains("\"what\":\"mana\""), "{j}");
+    assert!(j.contains("\"complete\":false"), "{j}");
+    assert!(j.contains("\"archive_len\":"), "{j}");
+    assert!(j.contains("\"source_symbols\":"), "{j}");
+    assert!(!j.contains("\"error\":"), "{j}");
+
+    // A Warded Channel packet is the same facts: the packet itself is not the lock.
+    ok(
+        &d,
+        &["inscribe", "--pass", "pw-mana", "-o", "w.sg1", "photo.jpg"],
+    );
+    ok(&d, &["deluge", "--channel", "-o", "mana-ward", "w.sg1"]);
+    let mut wnames: Vec<_> = fs::read_dir(d.join("mana-ward"))
+        .expect("ls")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".mana"))
+        .collect();
+    wnames.sort();
+    let wfirst = format!("mana-ward/{}", wnames[0]);
+    let o = scry(
+        &d,
+        &wfirst,
+        0,
+        &["one Channel mana packet of a Sigil file of"],
+    );
+    assert!(!err(&o).contains("header damaged"), "{}", err(&o));
+    let j = out(&sigil(&d, &["scry", "--json", &wfirst]));
+    assert!(
+        j.contains("\"ok\":true") && j.contains("\"complete\":false"),
+        "{j}"
+    );
+
     let m = fs::read(d.join(&first)).expect("read");
     fs::write(d.join("cut.mana"), &m[..m.len() / 2]).expect("write");
-    scry(&d, "cut.mana", 1, &["damaged or unreadable"]);
+    let o = scry(&d, "cut.mana", 1, &["damaged or unreadable"]);
+    assert!(!err(&o).contains("header damaged"), "{}", err(&o));
+    let j = out(&sigil(&d, &["scry", "--json", "cut.mana"]));
+    assert!(j.contains("\"ok\":false"), "{j}");
+    assert!(j.contains("damaged or unreadable"), "{j}");
+    assert!(!j.contains("header damaged"), "{j}");
 }
 
 #[test]

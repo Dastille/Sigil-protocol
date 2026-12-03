@@ -1137,8 +1137,10 @@ pub fn to_json(a: &About) -> String {
         ));
     }
     if let Some(m) = &a.mana {
+        // `complete` is always false here: this object is one packet, not the
+        // whole Sigil. Additive field; `archive_len` and `source_symbols` stay.
         o.push_str(&format!(
-            ",\"mana\":{{\"archive_len\":{},\"source_symbols\":{}}}",
+            ",\"mana\":{{\"archive_len\":{},\"source_symbols\":{},\"complete\":false}}",
             m.info.archive_len, m.info.source_symbols
         ));
     }
