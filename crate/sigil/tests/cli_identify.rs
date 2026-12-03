@@ -355,7 +355,9 @@ fn pieces_and_mana_are_named_not_called_damaged() {
     assert!(j.contains("\"ok\":true"), "{j}");
     assert!(j.contains("\"what\":\"piece\""), "{j}");
     assert!(
-        j.contains("\"piece\":{\"number\":3,\"total\":16,\"need\":12,\"intact\":true,\"complete\":false}"),
+        j.contains(
+            "\"piece\":{\"number\":3,\"total\":16,\"need\":12,\"intact\":true,\"complete\":false}"
+        ),
         "{j}"
     );
     assert!(j.contains("\"complete\":false"), "{j}");
