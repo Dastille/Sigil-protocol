@@ -1894,13 +1894,19 @@ fn pack_has_later_part(path: &Path, size: u64) -> bool {
         return false;
     }
     let rest = &tail[end.min(tail.len())..];
-    later_part_magic(rest)
+    later_part_magic(rest, &h)
 }
 
-fn later_part_magic(tail: &[u8]) -> bool {
+fn later_part_magic(tail: &[u8], h: &crate::header::Header) -> bool {
     let mut i = 0;
     while i + 4 <= tail.len() {
         let w = &tail[i..i + 4];
+        // This seal's own Ember maps can sit past the recorded body end after a
+        // mid-file insertion; they are not a later pack part.
+        if crate::header::own_ember_at(&tail[i..], h) {
+            i += crate::header::HEADER_SIZE;
+            continue;
+        }
         let hit = (w == b"SGIL" && crate::header::read_header(&tail[i..]).is_ok())
             || (w == b"SGEM" && tail.len() >= i + crate::header::HEADER_SIZE)
             || (w == b"SGFC" && tail.len() >= i + 8 && (tail.len() - i - 8).is_multiple_of(32));

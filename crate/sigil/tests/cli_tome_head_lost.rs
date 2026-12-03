@@ -77,6 +77,16 @@ fn drop_front(d: &Path, name: &str, n: usize) {
     std::fs::write(&p, &raw[n..]).expect("write");
 }
 
+fn zero_head_and_tail(d: &Path, name: &str, n: usize) {
+    let p = d.join(name);
+    let mut raw = std::fs::read(&p).expect("read");
+    let n = n.min(raw.len() / 2);
+    raw[..n].fill(0);
+    let len = raw.len();
+    raw[len - n..].fill(0);
+    std::fs::write(&p, raw).expect("write");
+}
+
 fn listed(root: &Path) -> Vec<(String, Vec<u8>)> {
     fn walk(dir: &Path, rel: &Path, out: &mut Vec<(String, Vec<u8>)>) {
         let mut ents: Vec<_> = std::fs::read_dir(dir)
@@ -248,6 +258,31 @@ fn plain_tome_with_lost_head_restores_the_folder() {
         std::fs::read(d.join("back/sub/file3.bin")).expect("restored"),
         data(18_000, 6)
     );
+}
+
+#[test]
+fn plain_tome_with_head_and_tail_zeroed_restores_the_folder() {
+    // D3: first and last 4 KiB both zeroed. `locate_from_ember` used to pick a
+    // prefix shifted by one shard (same CRC count as the true start), so scry
+    // said live=15/16 and unseal failed with a corrupt deflate stream. After
+    // slot-agreement on the prefix, the body proves and the folder is restored;
+    // mend still refuses to rewrite a single archive (same as a lost head alone).
+    let s = common::scratch("tome-head-tail-zeroed");
+    let d = s.path();
+    folder(d);
+    let probe = data(18_000, 6);
+    for mode in ["reflection", "seal"] {
+        ok(d, &["seal", "--mode", mode, "-f", "-o", "t.sg1", "f"]);
+        let healthy = std::fs::read(d.join("t.sg1")).expect("read");
+        assert_eq!(&healthy[..4], b"SGDR");
+        assert!(
+            healthy.len() > 8192,
+            "fixture too small to zero 4 KiB at each end"
+        );
+        std::fs::write(d.join("t.sg1"), &healthy).expect("write");
+        zero_head_and_tail(d, "t.sg1", 4096);
+        assert_restored(d, "t.sg1", &[], "sub/file3.bin", &probe);
+    }
 }
 
 #[test]

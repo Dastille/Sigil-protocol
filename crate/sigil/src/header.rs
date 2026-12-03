@@ -573,18 +573,20 @@ pub fn read_vow(buf: &[u8]) -> Option<(String, Vec<[u8; 32]>)> {
 
 /// Rank a candidate body offset for a header found only through an Ember.
 ///
-/// Primary key: shards whose CRC32 matches at that offset. Tie-break (only
-/// matters when bit rot left few or no CRC-good shards): Ember copies sitting
-/// exactly where this offset puts them (1 point for the `SGEM` magic, 1 more
-/// when that Ember parses and carries the same binding). The CRC count always
-/// dominates, so offsets that won before still win.
-fn score_prefix(file: &[u8], h: &Header, prefix: usize) -> i32 {
+/// Order: (1) how many shards have a matching CRC32 at that offset, (2) how
+/// many Ember maps at those offsets name the same slot index, (3) Ember
+/// copies sitting exactly where this offset puts them (magic, then same
+/// binding). CRC always dominates. When the first and last shards are both
+/// gone, a prefix shifted by one stride can tie on CRC count; slot agreement
+/// (and, still tied, the earlier prefix) picks the true start.
+fn score_prefix(file: &[u8], h: &Header, prefix: usize) -> (i32, i32, i32) {
     if prefix > file.len() {
-        return -1;
+        return (-1, 0, 0);
     }
     let stride = shard_stride(h);
     let body = &file[prefix..];
     let mut live = 0i32;
+    let mut agree = 0i32;
     let mut embers = 0i32;
     for i in 0..h.n as usize {
         let lead = if h.ember() { HEADER_SIZE } else { 0 } + if h.vow() { VOW_SIZE } else { 0 };
@@ -594,6 +596,10 @@ fn score_prefix(file: &[u8], h: &Header, prefix: usize) -> i32 {
             if let Ok(eh) = parse_header(&body[start..], &MAGIC_EMBER) {
                 if eh.merkle == h.merkle {
                     embers += 1;
+                    let slot = (eh.entropy_milli >> 24) as usize;
+                    if slot == i {
+                        agree += 1;
+                    }
                 }
             }
         }
@@ -609,8 +615,7 @@ fn score_prefix(file: &[u8], h: &Header, prefix: usize) -> i32 {
             live += 1;
         }
     }
-    // n <= 255, so 2 * n Ember points < 1024 never outweigh one CRC-good shard.
-    live * 1024 + embers
+    (live, agree, embers)
 }
 
 /// A real seal has at most `n <= 255` shards (one Ember per shard).
@@ -621,7 +626,7 @@ const MAX_EMBER_HITS: usize = 512;
 const MAX_EMBER_PROBES: usize = 1024;
 
 fn locate_from_ember(file: &[u8]) -> Option<(Header, usize)> {
-    let mut best: Option<(Header, usize, i32)> = None;
+    let mut best: Option<(Header, usize, i32, i32, i32)> = None;
     let mut magic_scans = 0usize;
     let mut valid_hits = 0usize;
     let mut probes = 0usize;
@@ -675,10 +680,19 @@ fn locate_from_ember(file: &[u8]) -> Option<(Header, usize)> {
                         if probes > MAX_EMBER_PROBES {
                             return best.filter(|b| b.2 >= 0).map(|b| (b.0, b.1));
                         }
-                        let score = score_prefix(file, &h, p);
-                        let better = best.as_ref().map(|b| score > b.2).unwrap_or(true);
+                        let (live, agree, embers) = score_prefix(file, &h, p);
+                        if live < 0 {
+                            continue;
+                        }
+                        let better = match &best {
+                            None => true,
+                            Some((_, bp, blive, bagree, bembers)) => {
+                                (live, agree, embers, std::cmp::Reverse(p))
+                                    > (*blive, *bagree, *bembers, std::cmp::Reverse(*bp))
+                            }
+                        };
                         if better {
-                            best = Some((h.clone(), p, score));
+                            best = Some((h.clone(), p, live, agree, embers));
                         }
                     }
                 }
@@ -787,6 +801,17 @@ fn locate_from_trailer(file: &[u8]) -> Option<(Header, usize)> {
     None
 }
 
+/// True when `buf` starts with an Ember map of this seal (same merkle and shard length).
+pub(crate) fn own_ember_at(buf: &[u8], h: &Header) -> bool {
+    if buf.len() < HEADER_SIZE || buf.get(..4) != Some(&MAGIC_EMBER[..]) {
+        return false;
+    }
+    match parse_header(buf, &MAGIC_EMBER) {
+        Ok(eh) => eh.merkle == h.merkle && eh.shard_len == h.shard_len,
+        Err(_) => false,
+    }
+}
+
 /// Fail closed when `file` holds more than the one seal its header describes.
 ///
 /// A large-file pack (SGWK) is many complete seals back to back. If the pack's
@@ -840,6 +865,14 @@ pub fn ensure_single_seal(file: &[u8], h: &Header, prefix: usize) -> Result<()> 
                     continue;
                 }
             }
+        }
+        // A mid-file insertion (or a deletion) can push later Ember maps past
+        // the header's recorded body end. Those maps belong to this seal
+        // (same merkle and shard length); `gather_live_shards` already finds
+        // them. They are not a second file.
+        if own_ember_at(&tail[i..], h) {
+            i += HEADER_SIZE;
+            continue;
         }
         let hit = (w == MAGIC && read_header(&tail[i..]).is_ok())
             || (w == MAGIC_EMBER && parse_header(&tail[i..], &MAGIC_EMBER).is_ok())
