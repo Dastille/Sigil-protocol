@@ -3,11 +3,11 @@ use sigil::{
     add_to_constellation, backend_by_name, copy_sigil_binary, deluge_pieces, format_bakeoff_report,
     gather_pieces, hex32, inject_initrd, inscribe_path_to, inscribe_stars_dir_to, install_hooks,
     is_constellation_input, is_dir_pack, is_fountain_dir, keygen_ecc, keygen_legacy, mend_boot,
-    mend_bytes_ex, mend_kit, mend_scan, overture_report, path_extract_keys, path_walk_keys,
-    place_kit, prepare_boot, resolve_recipient, run_bakeoff, run_mount_keys, run_open_keys,
-    run_showing, seal_kn_mds_to_opts, sha256_path, talisman_pass, tally_pieces, umount_path,
-    unseal_ex, unseal_ex_mds_keys, unseal_path_keys, unseal_range_keys, vault_commit_ex,
-    vault_commit_from_export_ex, vault_format_recipients, vault_format_retention,
+    mend_bytes_ex, mend_kit, mend_scan, mixed_complete_mana_error, overture_report,
+    path_extract_keys, path_walk_keys, place_kit, prepare_boot, resolve_recipient, run_bakeoff,
+    run_mount_keys, run_open_keys, run_showing, seal_kn_mds_to_opts, sha256_path, talisman_pass,
+    tally_pieces, umount_path, unseal_ex, unseal_ex_mds_keys, unseal_path_keys, unseal_range_keys,
+    vault_commit_ex, vault_commit_from_export_ex, vault_format_recipients, vault_format_retention,
     vault_format_status, vault_format_status_brief, vault_format_versions, vault_get_recipients,
     vault_get_retention, vault_list_versions, vault_maybe_prune_after_commit, vault_prune_with,
     vault_restore_ex, vault_set_recipients, vault_set_retention, vault_status, vault_track_ex,
@@ -832,7 +832,8 @@ enum Cmd {
         #[arg(long, value_name = "REPORT", requires = "fountain", conflicts_with_all = ["extra", "loss", "sequential", "watch"])]
         answer: Option<String>,
     },
-    /// Rebuild a .sg1 from a folder of pieces (scatter / deluge / channel); any k of n will do
+    /// Rebuild a .sg1 from a folder of pieces (scatter / deluge / channel); any k of n will do.
+    /// A Channel folder with complete mana for more than one file is refused (put each file's packets in its own folder).
     Gather {
         input: PathBuf,
         /// Where to write the rebuilt .sg1 (or, with --open, the original). Needed unless --report
@@ -4390,6 +4391,13 @@ fn main() {
     }
 }
 
+fn mana_mixed_hints() -> Vec<String> {
+    vec![
+        "Put each file's packets in its own folder.".into(),
+        "Then: sigil gather -o <file.sg1> <folder>".into(),
+    ]
+}
+
 /// Fountain gather that prints which packet files were skipped (stderr).
 fn gather_fountain_noted(
     dir: &Path,
@@ -4966,6 +4974,7 @@ fn classify_exit(msg: &str) -> i32 {
         || msg.contains("Attest refused")
         || msg.contains("missing a star")
         || sigil::recovery::is_pieces_short(msg)
+        || sigil::recovery::is_mana_mixed(msg)
     {
         2
     } else {
@@ -5941,6 +5950,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let output = output.ok_or("gather needs -o")?;
             sigil::out_guard::check(&output, &[&input], force)?;
             if watch {
+                if is_fountain_dir(&input) {
+                    if let Some(e) = mixed_complete_mana_error(&input) {
+                        return Err(hinted_err(e.to_string(), mana_mixed_hints(), 2));
+                    }
+                }
                 say!(
                     "watching {}. Rebuilds when enough parts arrive, then writes {VESSEL} so the sender stops.",
                     input.display()
@@ -5976,6 +5990,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             break;
                         }
                         Err(e) if fountain => {
+                            let why = e.to_string();
+                            if sigil::recovery::is_mana_mixed(&why) {
+                                return Err(hinted_err(why, mana_mixed_hints(), 2));
+                            }
                             say!("waiting… {e}");
                             std::thread::sleep(std::time::Duration::from_secs(1));
                         }
@@ -6000,6 +6018,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     Ok(b) => b,
                     Err(e) => {
                         let why = e.to_string();
+                        if sigil::recovery::is_mana_mixed(&why) {
+                            return Err(hinted_err(why, mana_mixed_hints(), 2));
+                        }
                         let short = sigil::recovery::is_pieces_short(&why);
                         let msg = if partial {
                             gather_partial(&input, &output, fountain, json, &why)?

@@ -398,3 +398,102 @@ fn piece_rain_flags_are_refused_with_channel_not_ignored() {
     assert!(std::fs::read_dir(d.join("p")).unwrap().count() > 0);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A Channel folder that holds complete mana for two different files must not
+/// silently gather one of them (exit 0). Incomplete stray packets of a second
+/// file are still skipped, as before.
+#[test]
+fn complete_mana_from_two_files_is_refused_and_writes_nothing() {
+    let d = scratch("twofiles");
+    // Incompressible and large enough that one packet is not a complete second file.
+    fn noise(n: usize, seed: u64) -> Vec<u8> {
+        let mut x = seed;
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect()
+    }
+    std::fs::write(d.join("a.bin"), noise(80_000, 0x9e37_79b9_7f4a_7c15)).unwrap();
+    std::fs::write(d.join("b.bin"), noise(90_000, 0x2545_f491_4f6c_dd1d)).unwrap();
+    ok(&d, &["inscribe", "-o", "a.sg1", "a.bin"]);
+    ok(&d, &["inscribe", "-o", "b.sg1", "b.bin"]);
+    ok(
+        &d,
+        &["deluge", "a.sg1", "--channel", "--extra", "2", "-o", "ra"],
+    );
+    ok(
+        &d,
+        &["deluge", "b.sg1", "--channel", "--extra", "2", "-o", "rb"],
+    );
+    let mix = d.join("mix");
+    std::fs::create_dir_all(&mix).unwrap();
+    for (pref, src) in [("a", "ra"), ("b", "rb")] {
+        for p in rq(&d.join(src)) {
+            let name = format!("{pref}-{}", p.file_name().unwrap().to_string_lossy());
+            std::fs::copy(&p, mix.join(name)).unwrap();
+        }
+    }
+
+    let o = sigil(&d, &["gather", "-o", "out.sg1", "mix"]);
+    let (out, err) = (
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    );
+    assert_eq!(o.status.code(), Some(2), "stdout={out} stderr={err}");
+    assert!(
+        err.contains("complete Channel mana for more than one file"),
+        "{out}{err}"
+    );
+    assert!(err.contains("nothing was written"), "{err}");
+    assert!(!d.join("out.sg1").exists(), "gather wrote a file");
+
+    let o = sigil(&d, &["gather", "--report", "mix"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "{err}");
+    assert!(
+        err.contains("complete Channel mana for more than one file"),
+        "{err}"
+    );
+
+    let o = sigil(&d, &["gather", "--partial", "-o", "part.sg1", "mix"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(!d.join("part.sg1").exists());
+
+    let o = sigil(&d, &["gather", "--watch", "-o", "w.sg1", "mix"]);
+    let (out, err) = (
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    );
+    assert_eq!(o.status.code(), Some(2), "{out}{err}");
+    assert!(
+        !out.contains("watching") && !err.contains("watching"),
+        "watch announced itself before refusing: {out}{err}"
+    );
+    assert!(!d.join("w.sg1").exists(), "watch wrote a file");
+
+    // One complete file plus a stray packet of another: still rebuilds, names the stray.
+    let one = d.join("one");
+    std::fs::create_dir_all(&one).unwrap();
+    for p in rq(&d.join("ra")) {
+        std::fs::copy(&p, one.join(p.file_name().unwrap())).unwrap();
+    }
+    let stray = &rq(&d.join("rb"))[0];
+    std::fs::copy(stray, one.join("zz-stray.mana")).unwrap();
+    assert!(
+        rq(&d.join("rb")).len() > 2,
+        "second file must need more than one packet, got {}",
+        rq(&d.join("rb")).len()
+    );
+    let (_, e) = ok(&d, &["gather", "-o", "only-a.sg1", "one"]);
+    assert!(e.contains("belongs to another file"), "{e}");
+    assert_eq!(
+        std::fs::read(d.join("only-a.sg1")).unwrap(),
+        std::fs::read(d.join("a.sg1")).unwrap()
+    );
+
+    let _ = std::fs::remove_dir_all(&d);
+}

@@ -1264,6 +1264,11 @@ pub fn is_pieces_short(err: &str) -> bool {
         || (err.starts_with("Glyph needs all ") && err.contains(" pieces, have "))
 }
 
+/// True when `err` says a Channel folder holds complete mana for more than one file.
+pub fn is_mana_mixed(err: &str) -> bool {
+    err.starts_with(crate::fountain::MANA_MIXED)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1436,5 +1441,14 @@ mod tests {
         ));
         assert!(!is_pieces_short("No such file or directory (os error 2)"));
         assert!(!is_pieces_short("need --output"));
+        assert!(is_mana_mixed(
+            "this folder has complete Channel mana for more than one file (2 files); nothing was written"
+        ));
+        assert!(!is_mana_mixed(
+            "not enough mana yet: have 4 of 6 needed, need 2 more"
+        ));
+        assert!(!is_pieces_short(
+            "this folder has complete Channel mana for more than one file (2 files); nothing was written"
+        ));
     }
 }
