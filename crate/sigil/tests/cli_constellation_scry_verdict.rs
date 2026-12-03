@@ -86,10 +86,7 @@ fn missing_star_is_not_recoverable() {
     assert!(star.is_file(), "{}", star.display());
     fs::remove_file(&star).unwrap();
     let t = assert_not_recoverable(&dir, &["constellation", "scry", "Sky"]);
-    assert!(
-        t.contains("MISSING") && t.contains("1 star(s) missing"),
-        "{t}"
-    );
+    assert!(t.contains("MISSING") && t.contains("1 star missing"), "{t}");
     assert!(t.contains("big.bin"), "names the lost member: {t}");
     let t = assert_not_recoverable(&dir, &["scry", "Sky.sigil"]);
     assert!(t.contains("too damaged"), "{t}");

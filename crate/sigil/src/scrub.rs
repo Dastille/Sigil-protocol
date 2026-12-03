@@ -119,8 +119,8 @@ impl ScrubReport {
             s.push_str(&format!("{}: {line}\n", p.display()));
         }
         s.push_str(&format!(
-            "scrub: {} Sigil(s), {} repaired, {} uncorrectable, {} clean\n",
-            self.files.len(),
+            "scrub: {}, {} repaired, {} uncorrectable, {} clean\n",
+            crate::pretty::count(self.files.len() as u64, "Sigil", "Sigils"),
             self.repaired(),
             self.uncorrectable(),
             self.count(|o| *o == ScrubOutcome::Clean)
@@ -141,25 +141,25 @@ impl ScrubReport {
         }
         if !self.unchecked.is_empty() {
             s.push_str(&format!(
-                "NOT CHECKED: {} piece file(s) (.sgp). Scrub only checks .sg1 files, so these \
+                "NOT CHECKED: {} (.sgp). Scrub only checks .sg1 files, so these \
                  were not checked at all and may be damaged or missing.\n",
-                self.unchecked_pieces()
+                crate::pretty::count(self.unchecked_pieces() as u64, "piece file", "piece files")
             ));
             for u in &self.unchecked {
                 let d = u.dir.display();
                 if u.frost_root {
                     s.push_str(&format!(
-                        "  {d}: Frost Rune folder, {} piece(s). Check it with: \
+                        "  {d}: Frost Rune folder, {}. Check it with: \
                          sigil frost mend {d} -o check.sg1 && sigil verify check.sg1\n",
-                        u.pieces
+                        crate::pretty::count(u.pieces as u64, "piece", "pieces")
                     ));
                 } else {
                     s.push_str(&format!(
-                        "  {d}: {} piece(s). If this is one Frost Rune drive, copy it back next \
+                        "  {d}: {}. If this is one Frost Rune drive, copy it back next \
                          to the other usb-* folders and the KIT file and run `sigil frost mend` \
                          on that folder; if it is a scatter folder, run: \
                          sigil gather {d} -o check.sg1 && sigil verify check.sg1\n",
-                        u.pieces
+                        crate::pretty::count(u.pieces as u64, "piece", "pieces")
                     ));
                 }
             }

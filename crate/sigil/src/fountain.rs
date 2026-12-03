@@ -254,7 +254,8 @@ const ESI_MISS_LIMIT: u32 = 100_000;
 fn esi_miss_err(sbn: usize, misses: u32, written: u32, missing: u32) -> crate::Error {
     err(format!(
         "could not find a fresh symbol ID for block {sbn} after {misses} tries; \
-         wrote {written} new packet(s), {missing} still short"
+         wrote {}, {missing} still short",
+        crate::pretty::count(u64::from(written), "new packet", "new packets")
     ))
 }
 

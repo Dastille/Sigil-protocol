@@ -550,7 +550,15 @@ impl TomeInspection {
         }
         if !self.repairable.is_empty() {
             let names: Vec<&str> = self.repairable.iter().map(|(r, _)| r.as_str()).collect();
-            return Condition::Repairable(format!("member(s) need repair: {}", names.join(", ")));
+            return Condition::Repairable(if names.len() == 1 {
+                format!("member needs repair: {}", names[0])
+            } else {
+                format!(
+                    "{} need repair: {}",
+                    crate::pretty::count(names.len() as u64, "member", "members"),
+                    names.join(", ")
+                )
+            });
         }
         if !self.torn.is_empty() {
             return Condition::Torn(self.torn.join(", "));

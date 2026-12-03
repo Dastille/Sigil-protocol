@@ -861,7 +861,12 @@ fn seal_plan(
             let done = rep.items.len();
             return Err(if done > 0 {
                 err(format!(
-                    "{e} ({done} file(s) were already committed; run `sigil log add` again to continue)"
+                    "{e} ({} already committed; run `sigil log add` again to continue)",
+                    if done == 1 {
+                        "1 file was".to_string()
+                    } else {
+                        format!("{done} files were")
+                    }
                 ))
             } else {
                 e
@@ -959,7 +964,7 @@ mod tests {
             ..Default::default()
         };
         let e = add(&d.join("ev"), &src, &opts).unwrap_err().to_string();
-        assert!(e.contains("2 file(s) were already committed"), "{e}");
+        assert!(e.contains("2 files were already committed"), "{e}");
         assert_eq!(list(&d.join("ev")).unwrap().entries.len(), 2);
         assert!(!log.dir.join(LOCK_FILE).exists(), "lock released");
         // one big checkpoint: c is sealed as segment 3, d fails at 4, so segment 3 is removed again

@@ -80,7 +80,7 @@ pub fn group(n: usize) -> String {
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{} {}", group(n), if n == 1 { one } else { many })
+    format!("{} {}", group(n), super::noun(n as u64, one, many))
 }
 
 #[derive(Default)]
@@ -373,10 +373,10 @@ pub fn health_from_findings(findings: &[crate::doctor::Finding], arg: &str) -> H
     };
     if let Some(bad) = errs.iter().find(|f| !mendable(f)) {
         return Health::NotRecoverable(format!(
-            "{}: {} ({} problem(s); see sigil log verify {arg})",
+            "{}: {} ({}; see sigil log verify {arg})",
             bad.subject,
             bad.message,
-            errs.len()
+            crate::pretty::count(errs.len() as u64, "problem", "problems")
         ));
     }
     let warns: Vec<_> = findings
@@ -392,7 +392,10 @@ pub fn health_from_findings(findings: &[crate::doctor::Finding], arg: &str) -> H
         } else {
             format!("see: sigil log verify {arg}")
         };
-        return Health::NeedsRepair(format!("{what} ({n} finding(s)); {run}"));
+        return Health::NeedsRepair(format!(
+            "{what} ({}); {run}",
+            crate::pretty::count(n as u64, "finding", "findings")
+        ));
     }
     Health::Healthy
 }

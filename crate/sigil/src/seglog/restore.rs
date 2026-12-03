@@ -88,14 +88,21 @@ impl RestoreReport {
             ));
         }
         s.push_str(&format!(
-            "log restore: {} file(s), {} byte(s) → {}{}\n",
-            self.files.len(),
-            self.files.iter().map(|f| f.2).sum::<u64>(),
+            "log restore: {}, {} → {}{}\n",
+            crate::pretty::count(self.files.len() as u64, "file", "files"),
+            crate::pretty::count(self.files.iter().map(|f| f.2).sum::<u64>(), "byte", "bytes"),
             self.out.display(),
             if self.deleted.is_empty() {
                 String::new()
             } else {
-                format!(", {} deleted path(s) left out", self.deleted.len())
+                format!(
+                    ", {} left out",
+                    crate::pretty::count(
+                        self.deleted.len() as u64,
+                        "deleted path",
+                        "deleted paths"
+                    )
+                )
             }
         ));
         s

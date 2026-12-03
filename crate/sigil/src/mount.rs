@@ -1835,7 +1835,8 @@ pub fn run_mount_keys(
         }
         if writable {
             crate::human_line(&format!(
-                "exported {n} file(s) → {}  (writable dirty tree; seal intact)",
+                "exported {} → {}  (writable dirty tree; seal intact)",
+                crate::pretty::count(u64::from(n), "file", "files"),
                 dest.display()
             ));
             crate::human_line(&format!(
@@ -1844,7 +1845,8 @@ pub fn run_mount_keys(
             ));
         } else {
             crate::human_line(&format!(
-                "exported {n} file(s) → {}  (seal intact, read-only view)",
+                "exported {} → {}  (seal intact, read-only view)",
+                crate::pretty::count(u64::from(n), "file", "files"),
                 dest.display()
             ));
         }
@@ -1902,7 +1904,8 @@ fn run_log_mount(
             ));
         }
         crate::human_line(&format!(
-            "exported {n} live segment(s) → {}  (log intact, read-only view)",
+            "exported {} → {}  (log intact, read-only view)",
+            crate::pretty::count(u64::from(n), "live segment", "live segments"),
             dest.display()
         ));
         crate::human_line(&format!("source {}", fs.seal_path().display()));

@@ -1,6 +1,6 @@
 //! CLI: `sigil doctor --scrub` must fail closed when it checks nothing. An empty folder,
 //! a folder with no `.sg1` files, a missing path or a file instead of a folder used to
-//! print `0 Sigil(s) … 0 clean` and exit 0 (or a bare OS error). All now exit 3 ("could
+//! print `0 Sigils … 0 clean` and exit 0 (or a bare OS error). All now exit 3 ("could
 //! not check", same as `sigil doctor`) with a plain message; a good folder still exits 0.
 mod common;
 use std::path::Path;
@@ -88,7 +88,7 @@ fn scrub_good_folder_still_exits_0_with_unchanged_output() {
     assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(text.contains("a.sg1: ok"), "{text}");
     assert!(
-        text.ends_with("scrub: 1 Sigil(s), 0 repaired, 0 uncorrectable, 1 clean\n"),
+        text.ends_with("scrub: 1 Sigil, 0 repaired, 0 uncorrectable, 1 clean\n"),
         "{text}"
     );
     assert!(!text.contains("nothing was checked"), "{text}");

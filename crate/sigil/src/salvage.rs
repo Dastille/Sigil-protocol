@@ -175,7 +175,8 @@ impl SalvageReport {
             .map_or(0, |n| (n as usize).saturating_sub(self.outcomes.len()));
         if missing > 0 {
             s.push_str(&format!(
-                "lost      {missing} more member(s) the Tome lists: no data found for them\n"
+                "lost      {} the Tome lists: no data found for them\n",
+                crate::pretty::count(missing, "more member", "more members")
             ));
         }
         s
@@ -730,7 +731,17 @@ fn find_members<S: Src>(
     if damaged_stretches > 0 {
         cx.damage_seen = true;
         cx.report.notes.push(format!(
-            "{damaged_stretches} damaged stretch(es) of the folder list were skipped by finding the member data directly"
+            "{} of the folder list {} skipped by finding the member data directly",
+            crate::pretty::count(
+                damaged_stretches as u64,
+                "damaged stretch",
+                "damaged stretches"
+            ),
+            if damaged_stretches == 1 {
+                "was"
+            } else {
+                "were"
+            }
         ));
     }
     Ok(out)

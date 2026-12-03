@@ -184,6 +184,39 @@ pub fn worse(a: Option<Health>, b: Option<Health>) -> Option<Health> {
     }
 }
 
+/// Integer counts that [`count`] / [`noun`] accept (`u64`, `usize`, `u32`, …).
+pub trait IntoCount {
+    fn to_u64(self) -> u64;
+}
+
+macro_rules! impl_into_count {
+    ($($t:ty),* $(,)?) => {$(
+        impl IntoCount for $t {
+            fn to_u64(self) -> u64 {
+                self as u64
+            }
+        }
+    )*};
+}
+impl_into_count!(u8, u16, u32, u64, usize, i32, i64);
+
+/// The singular or plural word for `n`, with no number: `file` when `n` is 1,
+/// otherwise `files` (including 0).
+pub fn noun<'a>(n: impl IntoCount, one: &'a str, many: &'a str) -> &'a str {
+    if n.to_u64() == 1 {
+        one
+    } else {
+        many
+    }
+}
+
+/// `{n} {one}` when `n` is 1, otherwise `{n} {many}` (including 0).
+/// The one place count grammar is decided for people-facing text.
+pub fn count(n: impl IntoCount, one: &str, many: &str) -> String {
+    let n = n.to_u64();
+    format!("{n} {}", noun(n, one, many))
+}
+
 /// Human byte size: `5 B`, `1.2 KiB`, `3.4 MiB`, …
 pub fn human_bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["KiB", "MiB", "GiB", "TiB", "PiB"];
@@ -460,6 +493,15 @@ pub fn render_path_view(view: &PathView, extra: &Extra<'_>, st: &Style) -> Strin
 mod tests {
     use super::*;
     use crate::nest::PathEntry;
+
+    #[test]
+    fn count_uses_one_for_one_and_many_otherwise() {
+        assert_eq!(count(0, "file", "files"), "0 files");
+        assert_eq!(count(1, "file", "files"), "1 file");
+        assert_eq!(count(2, "part", "parts"), "2 parts");
+        assert_eq!(noun(1, "part", "parts"), "part");
+        assert_eq!(noun(3, "part", "parts"), "parts");
+    }
 
     const ASCII: Style = Style {
         color: false,

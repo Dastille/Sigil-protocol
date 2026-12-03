@@ -366,8 +366,9 @@ fn public_files_carry_no_private_details() {
     }
     assert!(
         hits.is_empty(),
-        "privacy check failed ({} hit(s)); see scripts/privacy-denylist.txt:\n{}",
+        "privacy check failed ({} {}); see scripts/privacy-denylist.txt:\n{}",
         hits.len(),
+        if hits.len() == 1 { "hit" } else { "hits" },
         hits.join("\n")
     );
 }

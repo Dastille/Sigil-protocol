@@ -517,7 +517,7 @@ treat the change as bit-rot and put the bytes back from parity. There is no hone
 part of one AEAD message.
 
 What `--rewrite` does instead is the smallest real rewrite: a tombstone for the batch (with its
-reason, sealed in a private log), then a compaction of **only the file(s) holding it**. The other
+reason, sealed in a private log), then a compaction of **only the files holding it**. The other
 batches of that file are re-sealed into one new file (in a segment-keys log under a fresh key);
 the old file is erased and, with segment keys, its key record destroyed. No other segment file is
 read or written (files already dead and waiting for `compact --apply` are erased as usual).

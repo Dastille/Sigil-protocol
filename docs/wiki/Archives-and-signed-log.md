@@ -81,7 +81,7 @@ with `sigil log verify backup --anchor 3:<root>`.
 ```
 $ sigil log verify backup --signer signer.sgk.pub
 log verify backup.sigil (log, Codex, 3 segment(s), signed format 1)
-verified 3 member(s)
+verified 3 members
 result: healthy
 ```
 

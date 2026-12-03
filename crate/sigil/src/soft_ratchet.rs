@@ -652,7 +652,7 @@ impl Pattern {
 /// Settle column `j` by the fewest erasures that work: patterns are in (size, likelihood)
 /// order; the first size at which some guess is confirmed by at least `min_checks` spare
 /// symbols is tried in full, and the column locks only if every confirmed guess of that
-/// size gives the same codeword. Returns the codeword(s) found at that size (one = locked,
+/// size gives the same codeword. Returns the codewords found at that size (one = locked,
 /// several = ambiguous) and the work spent.
 fn settle(rows: &[Row], pats: &[Pattern], j: usize, min_checks: usize) -> (Vec<Vec<u8>>, u64) {
     let mut b = Vec::new();

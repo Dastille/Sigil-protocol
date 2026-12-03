@@ -171,7 +171,7 @@ fn tome_restore_over_edited_files_lists_them_and_needs_force() {
         &d,
         &["unseal", "-o", "restored", "album.sg1"],
         &[
-            "2 file(s)",
+            "2 files",
             "pic1.jpg",
             "pic2.jpg",
             "Nothing was restored",
@@ -194,7 +194,7 @@ fn tome_restore_over_edited_files_lists_them_and_needs_force() {
             "restored",
             "album.sg1",
         ],
-        &["1 file(s)", "pic1.jpg"],
+        &["1 file", "pic1.jpg"],
     );
     ok(&d, &["unseal", "--force", "-o", "restored", "album.sg1"]);
     assert_eq!(

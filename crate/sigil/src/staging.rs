@@ -389,8 +389,8 @@ impl Staging {
             list.push(format!("and {} more", taken.len() - SHOWN));
         }
         Err(crate::Error::Msg(format!(
-            "{} file(s) to restore {} ({}). Nothing was restored. Restore into a new folder with -o, or add --force to replace them",
-            taken.len(),
+            "{} to restore {} ({}). Nothing was restored. Restore into a new folder with -o, or add --force to replace them",
+            crate::pretty::count(taken.len() as u64, "file", "files"),
             crate::out_guard::EXISTS,
             list.join(", ")
         )))

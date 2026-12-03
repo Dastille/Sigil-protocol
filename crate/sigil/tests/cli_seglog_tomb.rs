@@ -209,7 +209,7 @@ fn tombstone_roundtrip_ls_read_verify() {
         ],
     );
     assert!(
-        o.contains("tombstone 6") && o.contains("deleted segment(s) 2"),
+        o.contains("tombstone 6") && o.contains("deleted segment 2"),
         "{o}"
     );
     // ls shows the state and the reason
@@ -240,10 +240,10 @@ fn tombstone_roundtrip_ls_read_verify() {
         String::from_utf8_lossy(&o.stdout),
         "batch 1\nbatch 3\nbatch 4\nbatch 5\n"
     );
-    assert!(String::from_utf8_lossy(&o.stderr).contains("skipped 1 deleted segment(s): 2"));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("skipped 1 deleted segment: 2"));
     assert_eq!(
         ok(&d, &["log", "read", "ev", "--from", "1", "--to", "3"])
-            .replace("note: skipped 1 deleted segment(s): 2\n", ""),
+            .replace("note: skipped 1 deleted segment: 2\n", ""),
         "batch 1\nbatch 3\n"
     );
     assert!(fails(&d, &["log", "read", "ev", "--strict"]).contains("deleted by tombstone"));
@@ -260,7 +260,7 @@ fn tombstone_roundtrip_ls_read_verify() {
     // range tombstone clips to live data and skips what is already deleted
     let o = ok(&d, &["log", "tombstone", "ev", "--from", "1", "--to", "4"]);
     assert!(
-        o.contains("deleted segment(s) 1,3-4") && o.contains("1 already deleted"),
+        o.contains("deleted segments 1,3-4") && o.contains("1 already deleted"),
         "{o}"
     );
     assert!(
@@ -412,7 +412,7 @@ fn compaction_dry_run_changes_nothing_then_apply_merges() {
     let all_before = read_all(&d);
     let o = ok(&d, &["log", "compact", "ev", "--apply", "--keep-last", "2"]);
     assert!(
-        o.contains("compacted: 1 new segment(s), 4 old file(s) erased"),
+        o.contains("compacted: 1 new segment, 4 old files erased"),
         "{o}"
     );
     // seq identity is preserved: every original seq still reads, same bytes
@@ -556,7 +556,7 @@ fn tombstone_then_compact_erases_for_real_even_inside_a_compaction() {
         o.contains("deleted-data") && o.contains("compaction segment 7") && o.contains("3"),
         "{o}"
     );
-    assert!(ok(&d, &["log", "ls", "ev"]).contains("byte(s) of deleted data are still on disk"));
+    assert!(ok(&d, &["log", "ls", "ev"]).contains("bytes of deleted data are still on disk"));
     let (code, o) = run(&d, &["doctor", "ev"]);
     assert_eq!(code, 1, "{o}");
     assert!(o.contains("deleted-data"), "{o}");
@@ -608,7 +608,7 @@ fn tombstone_then_compact_erases_for_real_even_inside_a_compaction() {
         &d2,
         &["log", "compact", "ev", "--apply", "--keep-last", "5"],
     );
-    assert!(o.contains("1 old file(s) erased"), "{o}");
+    assert!(o.contains("1 old file erased"), "{o}");
     assert!(!seg(&c2, 2).exists() && seg(&c2, 1).is_file() && seg(&c2, 3).is_file());
     assert_eq!(
         index(&c2).lines().count(),

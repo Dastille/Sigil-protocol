@@ -389,7 +389,11 @@ fn scan_dirs(dirs: &[&Path]) -> Result<ScanResult> {
             .iter()
             .map(|(_, h, m)| {
                 let first = m.first().map(|&i| cands[i].file.as_str()).unwrap_or("?");
-                format!("{:?} ({} piece(s), e.g. {first})", h.name, m.len())
+                format!(
+                    "{:?} ({}, e.g. {first})",
+                    h.name,
+                    crate::pretty::count(m.len() as u64, "piece", "pieces")
+                )
             })
             .collect();
         return Err(crate::Error::Msg(format!(

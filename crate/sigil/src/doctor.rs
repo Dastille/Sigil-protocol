@@ -132,18 +132,29 @@ impl DoctorReport {
             self.count(Severity::Warn),
             self.count(Severity::Info),
         );
-        s.push_str(&format!("verified {} member(s)\n", self.verified));
+        s.push_str(&format!(
+            "verified {}\n",
+            crate::pretty::count(self.verified, "member", "members")
+        ));
         s.push_str(&match self.exit_code() {
             0 => format!(
                 "result: healthy{}\n",
                 if i > 0 {
-                    format!(" ({i} note(s))")
+                    format!(" ({})", crate::pretty::count(i, "note", "notes"))
                 } else {
                     String::new()
                 }
             ),
-            1 => format!("result: warnings ({w} warning(s), {i} note(s)) — exit 1\n"),
-            _ => format!("result: PROBLEMS ({e} error(s), {w} warning(s)) — exit 2\n"),
+            1 => format!(
+                "result: warnings ({}, {}) — exit 1\n",
+                crate::pretty::count(w, "warning", "warnings"),
+                crate::pretty::count(i, "note", "notes")
+            ),
+            _ => format!(
+                "result: PROBLEMS ({}, {}) — exit 2\n",
+                crate::pretty::count(e, "error", "errors"),
+                crate::pretty::count(w, "warning", "warnings")
+            ),
         });
         s
     }
@@ -350,13 +361,15 @@ fn health_pack_src<S: crate::packhead::Src>(src: &mut S) -> Health {
     match r {
         Ok(rep) if rep.mended.is_empty() && rep.head == crate::HeadSource::Intact => Health::Ok,
         Ok(rep) if rep.head != crate::HeadSource::Intact => Health::Mendable(format!(
-            "file head damaged but rebuildable from the part list; {} part(s) torn",
-            rep.mended.len()
+            "file head damaged but rebuildable from the part list; {} torn",
+            crate::pretty::count(rep.mended.len() as u64, "part", "parts")
         )),
-        Ok(rep) => Health::Mendable(
-            crate::work::cut_reason(src)
-                .unwrap_or_else(|| format!("{} part(s) torn but healable", rep.mended.len())),
-        ),
+        Ok(rep) => Health::Mendable(crate::work::cut_reason(src).unwrap_or_else(|| {
+            format!(
+                "{} torn but healable",
+                crate::pretty::count(rep.mended.len() as u64, "part", "parts")
+            )
+        })),
         Err(e) => Health::Damaged(e.to_string()),
     }
 }
@@ -493,7 +506,7 @@ fn add_gc_findings(rep: &mut DoctorReport, g: &gc::GcReport, root: &Path) {
             ),
             GcKind::DeadKey => (
                 "dead-key",
-                "key ring record(s) of segments that are deleted, merged away or shredded".into(),
+                "key-ring records of segments that are deleted, merged away or shredded".into(),
                 Some("sigil gc --apply".into()),
             ),
             GcKind::EmptyDir => continue,
@@ -542,7 +555,8 @@ pub fn doctor(path: &Path, opts: &DoctorOpts<'_>) -> Result<DoctorReport> {
             let n = g.removed_count();
             if n > 0 {
                 fixed.push(format!(
-                    "gc removed {n} orphan/temp item(s) ({} bytes)",
+                    "gc removed {} ({} bytes)",
+                    crate::pretty::count(n, "orphan/temp item", "orphan/temp items"),
                     g.items
                         .iter()
                         .filter(|i| i.removed)

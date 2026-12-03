@@ -1,5 +1,5 @@
 //! CLI: `sigil doctor --scrub` must fail closed on Frost Rune pieces (`.sgp`), which it
-//! cannot check. It used to report `0 Sigil(s) … 0 clean` and exit 0.
+//! cannot check. It used to report `0 Sigils … 0 clean` and exit 0.
 mod common;
 use std::path::Path;
 use std::process::{Command, Output};

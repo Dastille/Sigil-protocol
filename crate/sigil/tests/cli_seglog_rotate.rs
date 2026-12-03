@@ -130,7 +130,7 @@ fn handover_moves_signing_to_the_new_key_and_everything_earlier_stays_verifiable
     assert!(append(&d, 5, "b.sgk").contains("(signed)"));
     let ls = ok(&d, &["log", "ls", "ev"]);
     assert!(
-        ls.contains("signer handover:") && ls.contains("signer handed over 1 time(s)"),
+        ls.contains("signer handover:") && ls.contains("signer handed over 1 time"),
         "{ls}"
     );
     let v = ok(&d, &["log", "verify", "ev", "--anchor", &pre_anchor]);
