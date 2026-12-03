@@ -562,7 +562,7 @@ fn gc_vault(vdir: &Path, opts: &GcOpts<'_>) -> Result<GcReport> {
     for v in &chart.versions {
         if !crate::vault::seal_path_in(vdir, &v.seal).is_file() {
             rep.notes.push(format!(
-                "CHART lists v{} but its seal is missing (see `sigil doctor`)",
+                "CHART lists v{} but its seal is missing (see `sigil detect`)",
                 v.n
             ));
         }
@@ -756,12 +756,12 @@ fn gc_sky(sky: &Path, opts: &GcOpts<'_>) -> Result<GcReport> {
             removed: false,
         });
     }
-    // Referenced members whose star is nowhere (not gc's job to fix; point at doctor).
+    // Referenced members whose star is nowhere (not gc's job to fix; point at detect).
     let by_digest = crate::constellation::index_stars(sky, Some(&card));
     for m in chart.members.iter().filter(|m| m.bytes.is_empty()) {
         if crate::constellation::find_member_star(sky, m, &by_digest).is_none() {
             rep.notes.push(format!(
-                "list entry {} has no star on disk (see `sigil doctor`)",
+                "list entry {} has no star on disk (see `sigil detect`)",
                 m.name
             ));
         }

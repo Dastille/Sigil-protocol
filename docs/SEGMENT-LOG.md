@@ -19,7 +19,7 @@ systems provide consistency proofs and public monitoring. This log provides cons
 (`log prove-consistency`, see below) but no gossip or monitors, so rollback and fork detection depend on anchors the reader
 keeps (see "Prior work" and "Threat model").
 
-Status: **slice 1 shipped** (append, ls, read, verify, mend, gc / doctor support),
+Status: **slice 1 shipped** (append, ls, read, verify, mend, gc / detect support),
 **slice 2 shipped** (tombstones + compaction, `log=2`), **slice 3 shipped** (opt-in per-segment
 keys and crypto-shredding, `log=3`), and **log mount shipped** (`sigil mount` / `--export-dir` of a
 `kind=log` Codex), **`log adopt` shipped** (tidy a loose pile of `.sg1` stars into a log), and **inclusion proofs
@@ -39,7 +39,7 @@ database change-set, a batch of sensor readings — as an **immutable segment st
 
 Strictly additive: the `.sg1` byte layout is unchanged, plain `.sg1` files keep opening forever,
 and the on-disk format stays `sigil-container=1` (a log is just `kind=log` plus a few extra
-manifest keys). A sigil without log support does not recognise the kind (its `gc` / `doctor` refuse it as "not a vault or constellation"); upgrade rather than point older tools at a log.
+manifest keys). A sigil without log support does not recognise the kind (its `gc` / `detect` refuse it as "not a vault or constellation"); upgrade rather than point older tools at a log.
 
 **Log format versions.** `log=1` (slice 1) = segment entries only. `log=2` (slice 2) = the INDEX
 may also hold tombstone and compaction entries. `log=3` (slice 3) = the log has per-segment keys
@@ -187,7 +187,7 @@ sigil log check-proof receipt.proof [--file BATCH] [--signer KEY] [--anchor SEQ:
 sigil log compact events [--keep-last N] [--older-than 30d] [--range A-B] [--apply] [--target-size BYTES]
                          [--pass-file F|--identity …] [--seal-pass-file F|--to RECIPIENT]… [--mode …] [--allow-decrypt]
 sigil gc events [--apply]        # orphans of crashed appends, and files the INDEX declares dead
-sigil doctor events              # same checks as verify, plus the shared exit codes
+sigil detect events              # same checks as verify, plus the shared exit codes
 sigil mount events ./view [--export-dir DIR] [--pass-file F | --identity key.sgk]…
 ```
 
@@ -222,7 +222,7 @@ file present (`segment-missing`), header true-name equals the INDEX `sha` (`segm
 catches a swapped or altered star), ECC health (`bit-rot` repairable / `bit-rot-unrecoverable`, skipped
 by `--quick`) → strays (`orphan-segment`, `recent-segment`, `temp-file`, `unknown-file`).
 With `--pass` / `--identity` it also **unseals** each segment and compares plain hash and size with
-the INDEX (`segment-content`, `segment-unseal`). Exit codes match `sigil doctor`: 0 healthy, 1 warnings,
+the INDEX (`segment-content`, `segment-unseal`). Exit codes match `sigil detect`: 0 healthy, 1 warnings,
 2 problems, 3 not a log. `read` runs the INDEX/HEAD checks first and refuses on any error.
 
 ### Verify memory
@@ -274,7 +274,7 @@ star repair; it checks the mended star still carries the indexed true-name. INDE
 change. Segments beyond repair or missing are listed (exit 2): restore them from another copy — any
 copy of the sealed `.sg1` is valid, since the index only knows the plain true-name.
 
-### `gc` and `doctor`
+### `gc` and `detect`
 
 `gc` can only ever remove: a segment file **beyond** the INDEX (seq > number of entries) that is
 older than `--temp-age` (default 3600 s), abandoned `*.part` / `LOG.lock`, emptied shard folders,
@@ -290,9 +290,9 @@ line somebody appended to the INDEX without being able to re-sign HEAD (`head-la
 file deleted on its say-so, and the files it mentions are treated as live until the key holder's next
 operation re-covers it.
 
-`doctor` reports the same things plus bit rot / missing segments, tombstone / compaction state
+`detect` reports the same things plus bit rot / missing segments, tombstone / compaction state
 (`tombstones`, `compactions` notes), pending erasure (`deleted-segment`, `deleted-data`,
-`superseded-segment` warnings); `doctor --fix` runs `gc --apply` and nothing else. Report-only by
+`superseded-segment` warnings); `detect --fix` runs `gc --apply` and nothing else. Report-only by
 default, exactly like for vaults and constellations.
 
 ## Tombstones and compaction (slice 2, `log=2`)
@@ -388,7 +388,7 @@ In no case is a live segment missing or a log unverifiable; the leftovers are or
 that `gc` (or a rerun of `compact`) reclaims. `LOG.lock` serialises `append`, `tombstone` and
 `compact --apply`.
 
-### `verify` / `doctor` / `mend` with log=2
+### `verify` / `detect` / `mend` with log=2
 
 * `verify` checks the new lines like any other: chain, then structure (a tombstone may only name
   earlier, live segment entries; a compaction may only name earlier, live segment entries and its
@@ -540,7 +540,7 @@ It works in any log, with or without segment keys.
   root, the signed HEAD and **every anchor ever pinned still verify** (`verify --anchor`). An
   anchor commits to what the log *said* (each batch's size and plain true-name), not to the bytes
   being present.
-* **`verify` / `doctor`** do not call a shredded segment damaged or missing: no `segment-missing`,
+* **`verify` / `detect`** do not call a shredded segment damaged or missing: no `segment-missing`,
   no `segment-digest`, no `bit-rot` for it. A ciphertext file of a shredded segment that is still
   on disk (a restored backup, an interrupted shred) is an `info` (`shredded-segment`); a key record
   that is still in the ring although the INDEX says it was destroyed is a **warning**
@@ -889,7 +889,7 @@ seq=9 t=1760000090 size=0 sha=<star> op=compact of=1,3 star=<star> box=<hex> cha
 * `star` is the segment star's **keyed fingerprint** (the v3 private label; see
   [PRIVATE-LABEL.md](PRIVATE-LABEL.md)): it binds the file to the line without revealing anything
   about its plain bytes. The visible part has exactly the shape of a key-less ("label only") entry,
-  so every keyless check (`verify`, `doctor`, `mend`, `gc`, `tombstone`, `shred`, `rotate-signer`)
+  so every keyless check (`verify`, `detect`, `mend`, `gc`, `tombstone`, `shred`, `rotate-signer`)
   runs unchanged and needs no key.
 * `box` (hex) = `01` ‖ key commitment (32 bytes) ‖ nonce (12) ‖ AES-256-GCM ciphertext + tag of a
   short text record `sigil-log-box=1`, `size=`, `sha=`, optional `path=` (escaped like `path=`
@@ -918,7 +918,7 @@ to know what is already in the log), `log append` (to write the box), `log read`
 (it cuts batches by their sizes), `log ls` for the full listing, and keyed `log verify`. Writers open
 the index key with `--pass`, then their signing `--identity`, then any `--unlock KEY.sgk` (for an
 unsigned log, whose `--identity` is refused for signing). A key that does not open it is an error
-(`verify` reports `index-key`, exit 2), never a silent fallback. Keyless: `verify`, `doctor`, `mend`,
+(`verify` reports `index-key`, exit 2), never a silent fallback. Keyless: `verify`, `detect`, `mend`,
 `gc`, `tombstone`, `shred`, `rotate-signer`, and `prove` (inclusion only).
 
 **What stays the same.** `log add` still skips unchanged files (same path, size and SHA-256, now read
@@ -1123,7 +1123,7 @@ as the listing).
 * `log check-consistency --json` (`sigil-log-check-consistency=1`): `ok`, `log_id`, `old` / `new`
   (`SEQ:ROOT`), sizes and roots, `signed_by`, `signer_chain`.
 * A failed check prints `{"format":…,"ok":false,"error":"…"}` and exits 2, as the text form does.
-  `log verify --json` already reports health (the `doctor` JSON).
+  `log verify --json` already reports health (the same JSON as `detect`).
 * `log restore --json` (`sigil-log-restore=1`): `out`, `folder`, `files` (`path`, `seq`, `size`),
   `bytes`, `deleted_left_out` (`path`, `seq`, `deleted_by`). Paths are the log's paths: as
   sensitive as a private log's listing.
@@ -1180,7 +1180,7 @@ as the listing).
 
 ## Monthly retention check (`scripts/monthly-log-retention.sh`)
 
-A read-only routine to schedule once a month: it runs `sigil log verify` (the log's doctor:
+A read-only routine to schedule once a month: it runs `sigil log verify` (the log's detect:
 INDEX chain, HEAD and signature, every segment's ECC and true-name, strays) and then
 `sigil log compact` **without** `--apply`, which prints what would be merged and which deleted
 files would be erased. It never changes the log (the tests compare every file before and after).

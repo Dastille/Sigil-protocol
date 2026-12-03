@@ -270,7 +270,7 @@ In scope (what is claimed)
      repair, bit flips scattered across more than n-k shards are NOT
      recoverable, even at very low rates. The deeper (Soft) repair (see
      REPAIR; used by plain `sigil mend` since November 2026, by
-     `sigil mend --soft`, `unseal --repair` and `doctor --scrub`) also
+     `sigil mend --soft`, `unseal --repair` and `detect --scrub`) also
      decodes each byte column on its own and fixes up to (present-k)/2
      wrong symbols per column, accepting the result only if the Merkle
      binding and true name match; measured numbers are in
@@ -344,7 +344,7 @@ Out of scope (what is not claimed)
     total in the pack front and guards; facets list the stars' keyed
     fingerprints, not chunk hashes. Constellation stars are filed under
     a ciphertext id (Merkle binding; for a pack, SHA-256 of its facet
-    list). Mend, scry, doctor and log verify need no key: they check
+    list). Mend, scry, detect and log verify need no key: they check
     shard CRCs and the Merkle binding of the ciphertext. Name and size are
     shown only after unlock (scry prints "label=private" / "(locked)").
     Cost: about 72 bytes plus the name length inside the ciphertext,

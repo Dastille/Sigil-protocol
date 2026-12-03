@@ -1154,7 +1154,7 @@ pub(crate) enum Canon {
 const CANON_STEP: usize = 1 << 20;
 
 /// Bounded-memory equivalent of `mend_bytes(file) == file` for a healthy systematic seal
-/// (format v2+): the same verdict `doctor`'s health check reached by mending a full copy, but
+/// (format v2+): the same verdict `detect`'s health check reached by mending a full copy, but
 /// computed from borrowed shard slices a megabyte of columns at a time, so the extra memory
 /// does not grow with the file.
 ///

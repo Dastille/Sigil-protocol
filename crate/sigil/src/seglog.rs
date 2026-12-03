@@ -2994,7 +2994,7 @@ pub fn read_range(
 }
 
 // ---------------------------------------------------------------------------
-// verify (shared with `sigil doctor`)
+// verify (shared with `sigil detect`)
 // ---------------------------------------------------------------------------
 
 pub struct CheckOpts<'a> {

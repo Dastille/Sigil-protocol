@@ -38,7 +38,7 @@ Members inside the body are still sealed with the same keys (per-file `--ward`s 
 working), in Glyph mode because the body already carries the Reed-Solomon parity.
 
 - Keyless: `scry` / `verify` print `folder  N files (names hidden)` plus the body's
-  health line; `mend` heals the body; `doctor` checks it.
+  health line; `mend` heals the body; `detect` checks it.
 - With the key: `scry --pass/--identity` lists members, `unseal --only` and `mount`
   work as for v1. Readers reject a body whose inner pack does not match the outer
   file count, trailing bytes, a truncated body, and any GCM / Merkle failure.
@@ -132,7 +132,7 @@ key (Glyph mode). INPUT is never changed and an existing OUTPUT is refused.
 
 ## Keyless operations
 
-`mend`, `scry`, `verify`, `doctor`, `log verify`/`mend` use shard CRCs and the
+`mend`, `scry`, `verify`, `detect`, `log verify`/`mend` use shard CRCs and the
 Merkle binding of the ciphertext; they never need the key. Name and size appear only
 after unlock.
 

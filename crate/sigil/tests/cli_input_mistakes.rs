@@ -1,7 +1,7 @@
 //! CLI: the most common input mistakes get a plain message that names the path and says
 //! what to do, with the same exit codes as before: a missing input ("Can't find X. Check
 //! the name", checked before any passphrase prompt), a missing output folder, a folder
-//! where a Sigil file is expected (a Codex points to `sigil doctor`), an empty or
+//! where a Sigil file is expected (a Codex points to `sigil detect`), an empty or
 //! too-short file, a key or identity file given where a Sigil Archive is expected,
 //! and a file that is not a Sigil file at all. A damaged but repairable archive is
 //! never reworded: scry, mend and unseal behave exactly as before on it.
@@ -150,7 +150,7 @@ fn missing_output_folder_is_named() {
 }
 
 #[test]
-fn folder_input_says_so_and_a_codex_points_to_doctor() {
+fn folder_input_says_so_and_a_codex_points_to_detect() {
     let d = common::scratch("mistake-folder");
     fs::create_dir(d.join("album")).expect("mkdir");
     fs::write(d.join("album/a.txt"), b"a\n").expect("write");
@@ -169,7 +169,7 @@ fn folder_input_says_so_and_a_codex_points_to_doctor() {
     fs::write(d.join("essay.txt"), b"essay\n").expect("write");
     expect(&d, &["vault", "track", "essay.txt"], 0, &[]);
     // scry / verify name the Codex and succeed; commands that need a .sg1 still
-    // point at doctor.
+    // point at detect.
     expect(
         &d,
         &["scry", "--json", "essay.txt.sigil"],
@@ -182,7 +182,7 @@ fn folder_input_says_so_and_a_codex_points_to_doctor() {
         0,
         &["\"ok\":true", "codex-vault"],
     );
-    let codex = "This folder is a Codex. Check it with: sigil doctor essay.txt.sigil";
+    let codex = "This folder is a Codex. Check it with: sigil detect essay.txt.sigil";
     expect(&d, &["mend", "essay.txt.sigil"], 1, &[codex]);
     expect(
         &d,

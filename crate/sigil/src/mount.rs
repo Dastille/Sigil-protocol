@@ -954,7 +954,7 @@ impl VaultFs {
             FileSrc::Member { star } => {
                 let star = star.ok_or_else(|| {
                     crate::Error::Msg(format!(
-                        "star for {} is missing (see `sigil doctor`)",
+                        "star for {} is missing (see `sigil detect`)",
                         node.name
                     ))
                 })?;

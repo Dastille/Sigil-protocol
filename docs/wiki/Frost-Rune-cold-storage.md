@@ -85,11 +85,11 @@ need 8 pieces, have 4
 
 ## Checking cold drives
 
-The folder check `sigil doctor --scrub` now checks each `.sgp` piece (the same check as
+The folder check `sigil detect --scrub` now checks each `.sgp` piece (the same check as
 `sigil scry` on a piece). A healthy kit looks like this (result code 0):
 
 ```
-$ sigil doctor --scrub frost
+$ sigil detect --scrub frost
 frost/usb-0/piece-000.sgp: ok
 frost/usb-0/piece-004.sgp: ok
 frost/usb-0/piece-008.sgp: ok

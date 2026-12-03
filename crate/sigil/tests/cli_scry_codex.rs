@@ -63,7 +63,7 @@ fn scry_on_a_vault_codex_is_a_check_not_a_folder_error() {
     let text = format!("{o}{e}");
     assert!(text.contains("SIGIL · Codex"), "{text}");
     assert!(text.contains("v1") || text.contains("1 version"), "{text}");
-    assert!(!text.contains("run: sigil doctor"), "{text}");
+    assert!(!text.contains("run: sigil detect"), "{text}");
     assert_not_folder_error(&text);
 
     let (c, o, e) = run_env(

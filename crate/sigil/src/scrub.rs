@@ -1,4 +1,4 @@
-//! `sigil doctor --scrub DIR`: periodic repair of plain `.sg1` marks in a folder,
+//! `sigil detect --scrub DIR`: periodic repair of plain `.sg1` marks in a folder,
 //! and a check of scatter / Frost Rune piece files (`.sgp`).
 //!
 //! Each mark is checked; a damaged one gets the same in-memory salvage as

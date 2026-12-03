@@ -1179,6 +1179,7 @@ enum Cmd {
     /// Read-only health check of a vault or constellation: manifest, old layout, missing
     /// members, bit rot (ECC verify), orphans/temp files, cold folders (Frost Rune). Exit 0 healthy, 1 warnings,
     /// 2 problems, 3 could not check. `--fix` only tidies an old layout and runs gc --apply.
+    #[command(name = "detect", alias = "doctor")]
     Doctor {
         /// Vault live path / `.sigil` / `.sgv`, or constellation folder / `.sigil`
         path: PathBuf,
@@ -2266,7 +2267,7 @@ enum LogCmd {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
-        /// How old a temp file must be (seconds) before doctor/gc mentions it
+        /// How old a temp file must be (seconds) before detect/gc mentions it
         #[arg(long = "temp-age", default_value_t = sigil::gc::DEFAULT_TEMP_AGE_SECS)]
         temp_age: u64,
     },
@@ -3182,7 +3183,7 @@ fn gather_partial(
 /// `verify` / `scry`: the cheap structural check, plus the opt-in deep read.
 /// `,"status":{...}` for `scry` / `verify --json` (schema 1; additive next to `report`).
 /// Make the human report agree with `status.health`: when Scry's text reads fine but the
-/// doctor check found something to mend, say so (the JSON `report` gets the same line).
+/// detect check found something to mend, say so (the JSON `report` gets the same line).
 /// `target` is the path `sigil mend` takes, so the hint is a full copyable command.
 fn agree_report(
     text: String,
@@ -6997,7 +6998,7 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
                         std::process::exit(r.exit_code());
                     }
                     Err(e) => {
-                        eprintln!("sigil doctor --scrub: {e}");
+                        eprintln!("sigil detect --scrub: {e}");
                         std::process::exit(3);
                     }
                 }
@@ -7024,7 +7025,7 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
                     std::process::exit(r.exit_code());
                 }
                 Err(e) => {
-                    eprintln!("sigil doctor: {e}");
+                    eprintln!("sigil detect: {e}");
                     std::process::exit(3);
                 }
             }
@@ -7085,7 +7086,7 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
             let mut input = input;
             if json && !input.is_file() {
                 return Err(format!(
-                    "path --json takes a .sg1 file; for {} use `sigil log ls --json`, `sigil doctor --json` or `sigil vault versions --json`",
+                    "path --json takes a .sg1 file; for {} use `sigil log ls --json`, `sigil detect --json` or `sigil vault versions --json`",
                     input.display()
                 )
                 .into());
@@ -7120,7 +7121,7 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
                     {
                         Some(e) => {
                             input = e.star.clone().ok_or_else(|| {
-                                format!("star for {} is missing (see `sigil doctor`)", e.name)
+                                format!("star for {} is missing (see `sigil detect`)", e.name)
                             })?;
                             steps.remove(0);
                         }
@@ -7181,7 +7182,7 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
                             Some(sigil::pretty::health_from_dir_scry(&text, bad.as_deref()));
                     }
                 }
-                // Same structured verdict as `scry --json` (Scry + doctor), for the outer
+                // Same structured verdict as `scry --json` (Scry + detect), for the outer
                 // file; a work pack or an item inside the file gets it too.
                 let full = sigil::status::scry_status_path(&input).ok();
                 if steps.is_empty() && view.kind == sigil::NestKind::Work {
