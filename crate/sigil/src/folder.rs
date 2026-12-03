@@ -1320,7 +1320,12 @@ pub fn unseal_lost_head_dir(
     // A Warded body (hidden name) may only prove itself once a key is given, so
     // `damaged_tome_head` can be `None` even when `lost_body_offset` is `Some(0)`.
     if !proven {
-        let mut src = packhead::FileSrc::open(input)?;
+        // A constellation is a folder, not a file: fail open so the caller can
+        // take its own path. Any other open error is also "not this case".
+        let mut src = match packhead::FileSrc::open(input) {
+            Ok(s) => s,
+            Err(_) => return Ok(None),
+        };
         let size = src.size();
         if crate::tome_guard::lost_body_offset(input, &mut src, size) != Some(0) {
             return Ok(None);
