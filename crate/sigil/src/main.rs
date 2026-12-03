@@ -3315,171 +3315,152 @@ fn verify_cmd(
         // Never read a Tome with a damaged head as a single archive (it would look
         // healthy or only lightly damaged). A proven body can still restore the folder
         // (`sigil unseal`); a v1 list whose head is lost is still not recoverable here.
-        let recoverable = why == sigil::TOME_HEAD_LOST;
-        let tone = if recoverable {
-            sigil::identify::Tone::Warn
-        } else {
-            sigil::identify::Tone::Bad
-        };
-        let lead: String = if recoverable {
-            "the folder header is lost; the folder can still be restored with sigil unseal".into()
-        } else {
-            "NOT recoverable from this copy alone".into()
-        };
-        // The first bytes are gone, so a generic peek would call this a single file.
-        // Keep the Tome title and drop body-pack names so the default view stays
-        // "SIGIL · Tome" with one plain amber fact.
-        if let Ok(mut about) = sigil::identify::about(&input) {
-            about.what = sigil::identify::What::Tome;
-            about.large = None;
-            about.members = None;
-            about.label = None;
-            about.tome_version = None;
-            about.tome_files.clear();
-            show_about(about, &input, Some((tone, lead.clone())));
-        }
-        if recoverable {
-            return Err(hinted_err(
-                lead,
-                vec![format!("sigil unseal -o <folder> {}", input.display())],
-                5,
-            ));
-        }
-        return Err(hinted_err(
-            not_recoverable(&why),
-            sigil::recovery::hints(
-                sigil::recovery::ArchiveKind::Tome,
-                &sigil::recovery::Situation::NotRecoverable { intact: Vec::new() },
-                &input,
-            ),
-            2,
-        ));
-    } else if let Some(why) = sigil::lost_pack_front(&input) {
-        // A later part still looks healthy on its own. Do not call that "ok" or
-        // suggest a one-file repair: unseal and mend already refuse this copy.
-        if let Ok(mut about) = sigil::identify::about(&input) {
-            about.what = sigil::identify::What::LargeFile;
-            about.label = None;
-            about.large = None;
-            show_about(
-                about,
-                &input,
-                Some((sigil::identify::Tone::Bad, why.clone())),
-            );
-        }
-        return Err(hinted_err(
-            why,
-            vec!["restore it from another copy".into()],
-            2,
-        ));
-    } else if is_dir_pack(&input) {
-        let key = resolve_pass(pass.clone(), talisman.clone())?;
-        let identities = load_identities(&identity)?;
-        let mut budget = ProbeBudget::from_env()?;
-        let (condition, tome) = sigil::recovery::assess_tome(&input, &mut budget)?;
-        let text = match sigil::scry_dir_keys(&input, key.as_deref(), &[], &identities) {
-            Ok(t) => t,
-            // A cut-off Tome cannot be listed; report what is known instead.
-            Err(_) if tome.as_ref().is_some_and(|t| t.truncated.is_some()) => {
-                match tome.as_ref().filter(|_| !sigil::is_sealed_dir_pack(&input)) {
-                    Some(t) => format!(
-                        "Tome  cut off; {} before the cut",
-                        sigil::pretty::count(
-                            t.intact.len() as u64,
-                            "undamaged member",
-                            "undamaged members"
-                        )
-                    ),
-                    None => "Tome  cut off (its body holds the member list)".to_string(),
-                }
-            }
-            // A protected plain Tome (v3) whose body cannot be restored: its list is in
-            // that body, so report the verdict (exit 2) as for a locked Warded Tome.
-            Err(_)
-                if matches!(sigil::tome_version(&input), Some(3) | Some(4))
-                    && condition.unrecoverable_reason().is_some() =>
-            {
-                "folder  (the file list is inside the body, which cannot be restored)".to_string()
-            }
-            Err(e) => return Err(open_failure(&input, e.into())),
-        };
-        let text = if condition.opens_as_is() || condition.unrecoverable_reason().is_some() {
-            sigil::dir_report(&input, text, &condition, tome.as_ref()).0
-        } else {
-            text
-        };
-        let st = sigil::status::scry_status_assessed(&input, &condition)?;
-        if condition.opens_as_is() {
-            deep = deep_read_first(
-                &input,
-                &pass,
-                &talisman,
-                &identity,
-                subset,
-                subset_offset,
-                wards,
-            )?;
-        }
-        scry_verdict(
+        return scry_lost_tome_head(
             &input,
-            text,
-            &condition,
-            Some(&st),
-            tome.as_ref(),
-            None,
-            Some(&input),
-        )?;
-    } else if scry_default_view()
-        && (sigil::is_work_pack(&input) || sigil::is_damaged_work_pack_or_limit(&input))
-    {
-        // Default `scry` on a large-file pack: pack head and first-part label
-        // only, plus a size lower bound (a few bounded reads). Walking every
-        // part header seeks past each body. The full piece check stays on
-        // `scry --details`, `scry --json` and `verify`; a deep read of the
-        // original bytes stays on `verify --read-data`.
-        let text = sigil::scry_path_brief(&input).unwrap_or_default();
-        let condition = sigil::recovery::assess_pack_label(&input)?;
-        let text = sigil::path_report(text, &condition);
-        HEADER_ONLY.set(condition.opens_as_is());
-        // Do not call `scry_status_assessed` here: it indexes every part (a
-        // seek past each body). The card takes pack facts from the head via
-        // `identify::about`. `--json` and `--details` still use the full path.
-        let st = None;
-        scry_verdict(
-            &input,
-            text,
-            &condition,
-            st.as_ref(),
-            None,
-            None,
-            Some(&input),
-        )?;
+            why == sigil::TOME_HEAD_LOST,
+            file_looks_locked(&input),
+            &why,
+        );
     } else {
-        let text = sigil::scry_path(&input)?;
-        let mut budget = ProbeBudget::from_env()?;
-        let condition = sigil::recovery::assess_path(&input, &mut budget)?;
-        let text = sigil::path_report(text, &condition);
-        let st = sigil::status::scry_status_assessed(&input, &condition)?;
-        if condition.opens_as_is() {
-            deep = deep_read_first(
+        // A locked body, or a Tome with junk in front, may not trip
+        // `damaged_tome_head`. Prove the folder list with the key when one was
+        // given; without a key, an embedded intact `SGDR` is still visible.
+        let key = resolve_pass(pass.clone(), talisman.clone())?;
+        let ids = load_identities(&identity)?;
+        let restorable = sigil::lost_head_folder_restorable(&input, key.as_deref(), &[], &ids)
+            || sigil::embedded_tome_offset(&input).is_some();
+        if restorable {
+            let locked = key.is_some() || !ids.is_empty() || file_looks_locked(&input);
+            return scry_lost_tome_head(&input, true, locked, sigil::TOME_HEAD_LOST);
+        }
+        if let Some(why) = sigil::lost_pack_front(&input) {
+            // A later part still looks healthy on its own. Do not call that "ok" or
+            // suggest a one-file repair: unseal and mend already refuse this copy.
+            if let Ok(mut about) = sigil::identify::about(&input) {
+                about.what = sigil::identify::What::LargeFile;
+                about.label = None;
+                about.large = None;
+                show_about(
+                    about,
+                    &input,
+                    Some((sigil::identify::Tone::Bad, why.clone())),
+                );
+            }
+            return Err(hinted_err(
+                why,
+                vec!["restore it from another copy".into()],
+                2,
+            ));
+        } else if is_dir_pack(&input) {
+            let key = resolve_pass(pass.clone(), talisman.clone())?;
+            let identities = load_identities(&identity)?;
+            let mut budget = ProbeBudget::from_env()?;
+            let (condition, tome) = sigil::recovery::assess_tome(&input, &mut budget)?;
+            let text = match sigil::scry_dir_keys(&input, key.as_deref(), &[], &identities) {
+                Ok(t) => t,
+                // A cut-off Tome cannot be listed; report what is known instead.
+                Err(_) if tome.as_ref().is_some_and(|t| t.truncated.is_some()) => {
+                    match tome.as_ref().filter(|_| !sigil::is_sealed_dir_pack(&input)) {
+                        Some(t) => format!(
+                            "Tome  cut off; {} before the cut",
+                            sigil::pretty::count(
+                                t.intact.len() as u64,
+                                "undamaged member",
+                                "undamaged members"
+                            )
+                        ),
+                        None => "Tome  cut off (its body holds the member list)".to_string(),
+                    }
+                }
+                // A protected plain Tome (v3) whose body cannot be restored: its list is in
+                // that body, so report the verdict (exit 2) as for a locked Warded Tome.
+                Err(_)
+                    if matches!(sigil::tome_version(&input), Some(3) | Some(4))
+                        && condition.unrecoverable_reason().is_some() =>
+                {
+                    "folder  (the file list is inside the body, which cannot be restored)"
+                        .to_string()
+                }
+                Err(e) => return Err(open_failure(&input, e.into())),
+            };
+            let text = if condition.opens_as_is() || condition.unrecoverable_reason().is_some() {
+                sigil::dir_report(&input, text, &condition, tome.as_ref()).0
+            } else {
+                text
+            };
+            let st = sigil::status::scry_status_assessed(&input, &condition)?;
+            if condition.opens_as_is() {
+                deep = deep_read_first(
+                    &input,
+                    &pass,
+                    &talisman,
+                    &identity,
+                    subset,
+                    subset_offset,
+                    wards,
+                )?;
+            }
+            scry_verdict(
                 &input,
-                &pass,
-                &talisman,
-                &identity,
-                subset,
-                subset_offset,
-                wards,
+                text,
+                &condition,
+                Some(&st),
+                tome.as_ref(),
+                None,
+                Some(&input),
+            )?;
+        } else if scry_default_view()
+            && (sigil::is_work_pack(&input) || sigil::is_damaged_work_pack_or_limit(&input))
+        {
+            // Default `scry` on a large-file pack: pack head and first-part label
+            // only, plus a size lower bound (a few bounded reads). Walking every
+            // part header seeks past each body. The full piece check stays on
+            // `scry --details`, `scry --json` and `verify`; a deep read of the
+            // original bytes stays on `verify --read-data`.
+            let text = sigil::scry_path_brief(&input).unwrap_or_default();
+            let condition = sigil::recovery::assess_pack_label(&input)?;
+            let text = sigil::path_report(text, &condition);
+            HEADER_ONLY.set(condition.opens_as_is());
+            // Do not call `scry_status_assessed` here: it indexes every part (a
+            // seek past each body). The card takes pack facts from the head via
+            // `identify::about`. `--json` and `--details` still use the full path.
+            let st = None;
+            scry_verdict(
+                &input,
+                text,
+                &condition,
+                st.as_ref(),
+                None,
+                None,
+                Some(&input),
+            )?;
+        } else {
+            let text = sigil::scry_path(&input)?;
+            let mut budget = ProbeBudget::from_env()?;
+            let condition = sigil::recovery::assess_path(&input, &mut budget)?;
+            let text = sigil::path_report(text, &condition);
+            let st = sigil::status::scry_status_assessed(&input, &condition)?;
+            if condition.opens_as_is() {
+                deep = deep_read_first(
+                    &input,
+                    &pass,
+                    &talisman,
+                    &identity,
+                    subset,
+                    subset_offset,
+                    wards,
+                )?;
+            }
+            scry_verdict(
+                &input,
+                text,
+                &condition,
+                Some(&st),
+                None,
+                None,
+                Some(&input),
             )?;
         }
-        scry_verdict(
-            &input,
-            text,
-            &condition,
-            Some(&st),
-            None,
-            None,
-            Some(&input),
-        )?;
     }
     DEEP_READ_STATUS.with(|c| c.borrow_mut().take());
     HEADER_ONLY.set(false);
@@ -4440,6 +4421,80 @@ impl std::fmt::Display for HintedError {
 
 impl std::error::Error for HintedError {}
 
+/// Default `scry` / `verify` line when a Tome's folder header is lost but the
+/// body can still restore the folder (`unseal`). Locked bodies add a short Ward
+/// note; the passphrase is never printed.
+fn lost_head_scry_lead(locked: bool) -> String {
+    let lead = "the folder header is lost; the folder can still be restored with sigil unseal";
+    if locked {
+        format!("{lead} (the passphrase or identity is needed)")
+    } else {
+        lead.into()
+    }
+}
+
+fn file_looks_locked(input: &Path) -> bool {
+    match sigil::identify::about(input).ok().and_then(|a| a.label) {
+        Some(l) => {
+            l.encrypted
+                || l.private_label
+                || !matches!(
+                    l.lock,
+                    sigil::identify::Lock::None | sigil::identify::Lock::Unknown
+                )
+        }
+        None => false,
+    }
+}
+
+/// `scry` / `verify` for a Tome whose head is lost or displaced. Exit 5 when
+/// `unseal` can still restore the folder; exit 2 when it cannot.
+fn scry_lost_tome_head(
+    input: &Path,
+    recoverable: bool,
+    locked: bool,
+    why: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tone = if recoverable {
+        sigil::identify::Tone::Warn
+    } else {
+        sigil::identify::Tone::Bad
+    };
+    let lead: String = if recoverable {
+        lost_head_scry_lead(locked)
+    } else {
+        "NOT recoverable from this copy alone".into()
+    };
+    // The first bytes are gone or displaced, so a generic peek would call this a
+    // single file. Keep the Tome title and drop body-pack names so the default
+    // view stays "SIGIL · Tome" with one plain amber fact.
+    if let Ok(mut about) = sigil::identify::about(input) {
+        about.what = sigil::identify::What::Tome;
+        about.large = None;
+        about.members = None;
+        about.label = None;
+        about.tome_version = None;
+        about.tome_files.clear();
+        show_about(about, input, Some((tone, lead.clone())));
+    }
+    if recoverable {
+        return Err(hinted_err(
+            lead,
+            vec![format!("sigil unseal -o <folder> {}", input.display())],
+            5,
+        ));
+    }
+    Err(hinted_err(
+        not_recoverable(why),
+        sigil::recovery::hints(
+            sigil::recovery::ArchiveKind::Tome,
+            &sigil::recovery::Situation::NotRecoverable { intact: Vec::new() },
+            input,
+        ),
+        2,
+    ))
+}
+
 fn hinted_err(
     msg: impl Into<String>,
     hints: Vec<String>,
@@ -5362,19 +5417,34 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     || is_dir_pack(&input)
                     || is_constellation_input(&input)
                     || sigil::damaged_tome_head(&input).is_some_and(|w| w == sigil::TOME_HEAD_LOST)
+                    || sigil::lost_head_folder_restorable(
+                        &input,
+                        pass.as_deref(),
+                        &companions,
+                        &identities,
+                    )
+                    || sigil::embedded_tome_offset(&input).is_some()
                 {
                     return Err("-o - streams one file only (not a Tome, constellation, --only, --repair or --mds)".into());
                 }
             }
             // A single-file output is written to a private work path and placed after it
             // opened in full; a Tome checks each file it would place (see Staging).
-            let lost_head_folder =
-                sigil::damaged_tome_head(&input).is_some_and(|w| w == sigil::TOME_HEAD_LOST);
+            let lost_head_folder = sigil::damaged_tome_head(&input)
+                .is_some_and(|w| w == sigil::TOME_HEAD_LOST)
+                || sigil::lost_head_folder_restorable(
+                    &input,
+                    pass.as_deref(),
+                    &companions,
+                    &identities,
+                )
+                || sigil::embedded_tome_offset(&input).is_some();
             let dir_out = to_stdout
                 || is_dir_pack(&input)
                 || is_constellation_input(&input)
                 || lost_head_folder;
             let mut outs = sigil::out_guard::Outputs::new(&[&input], force);
+            let wrote_folder = std::cell::Cell::new(dir_out);
             let target = if dir_out {
                 sigil::out_guard::refuse_input(&output, &[&input])?;
                 output.clone()
@@ -5510,6 +5580,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         replace: force,
                     },
                 )? {
+                    wrote_folder.set(true);
                     if let Some(note) = note {
                         eprintln!("note: {note}");
                     }
@@ -5554,7 +5625,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 r => r,
             };
             let line = res.map_err(|e| open_failure(&input, e))?;
-            if !dir_out {
+            if !wrote_folder.get() {
                 outs.place()?;
             }
             say!("{line}");
@@ -6008,13 +6079,18 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Mend { input, .. }
             if sigil::tome_version(&input).is_none()
-                && sigil::damaged_tome_head(&input).is_some_and(|w| {
+                && (sigil::damaged_tome_head(&input).is_some_and(|w| {
                     w == sigil::TOME_HEAD_LOST || w == sigil::TOME_HEAD_LOST_LIST
-                }) =>
+                }) || sigil::lost_head_folder_restorable(&input, None, &[], &[])
+                    || sigil::embedded_tome_offset(&input).is_some()) =>
         {
             // A Tome whose head is lost must not be "mended" into a single archive of
             // its body (or of its first member): that would drop the folder for good.
-            let why = sigil::damaged_tome_head(&input).unwrap_or_default();
+            // Locked bodies that only prove themselves with a key are not refused here
+            // (mend has no passphrase); unseal of a rewritten body still restores the
+            // folder once a key is given.
+            let why = sigil::damaged_tome_head(&input)
+                .unwrap_or_else(|| sigil::TOME_HEAD_LOST.to_string());
             let hint = if why == sigil::TOME_HEAD_LOST_LIST {
                 "Nothing was written.".to_string()
             } else {

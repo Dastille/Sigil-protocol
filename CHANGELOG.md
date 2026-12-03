@@ -24,6 +24,13 @@
 
 ### Safety
 
+- A Warded or encrypt-to Tome whose folder header is dropped, or which is sitting
+  inside other bytes, is no longer opened as one file. `unseal` (with the
+  passphrase or identity) restores the folder and exits 0; `scry` with the key
+  exits 5 and says the header is lost (and that the passphrase or identity is
+  needed); `unseal -o -` refuses. `mend` still refuses when it can tell this is a
+  Tome without a key; a rewritten locked body now unseals as the folder, not one
+  `SGMT` file. A single Warded file with a damaged front is unchanged.
 - Classic `scry --details` now says "piece list complete" or "piece list incomplete"
   instead of "merkle closed" / "merkle open" (the hash tree of pieces matches the
   label, or it does not). The `merkle=` field on the technical report line, and JSON

@@ -383,6 +383,72 @@ pub const LOST_HEAD: &str = "Tome head lost: the first bytes of this file (the f
      are damaged, and what follows is the body of a Tome. Opening it as one file would return \
      the folder's packed contents instead of the folder";
 
+/// How far [`embedded_tome_offset`] reads from the start of a file.
+const EMBED_TOME_SCAN: u64 = 16 << 20;
+/// Candidate `SGDR` magics [`embedded_tome_offset`] will inspect (the scan is
+/// otherwise a linear walk of the window).
+const EMBED_TOME_HITS: u32 = 64;
+
+/// Offset of an intact Tome head (`SGDR` and a known version, with a body that
+/// still fits) found later in the file — for example a mark sitting inside
+/// other bytes. Offset 0 is left to [`crate::is_dir_pack`]. The read is capped
+/// at [`EMBED_TOME_SCAN`] and [`EMBED_TOME_HITS`].
+pub fn embedded_tome_offset(path: &std::path::Path) -> Option<u64> {
+    let mut src = packhead::FileSrc::open(path).ok()?;
+    let size = src.size();
+    if size < 17 {
+        return None;
+    }
+    let n = usize::try_from(size.min(EMBED_TOME_SCAN)).ok()?;
+    let mut buf = vec![0u8; n];
+    src.read_at(0, &mut buf).ok()?;
+    // A later `SGDR` inside an ordinary seal is payload (for example a Tome
+    // file wrapped as one archive), not an embedded Tome. A Tome body seal
+    // (hidden name or `folder.sgdr`) is left for the hunt / lost-head path.
+    if let Ok((h, _, _)) = crate::header::locate_header(&buf) {
+        if !h.private_label() && h.name != BODY_SEAL_NAME {
+            return None;
+        }
+    }
+    let magic = crate::folder::DIR_MAGIC;
+    let mut hits = 0u32;
+    // Offset 0 is a normal Tome start, not an embedding.
+    let mut i = 1usize;
+    while i + 17 <= buf.len() {
+        if buf[i..i + 4] != magic {
+            i += 1;
+            continue;
+        }
+        hits += 1;
+        if hits > EMBED_TOME_HITS {
+            return None;
+        }
+        if looks_like_embedded_head(&buf[i..], size, i as u64) {
+            return Some(i as u64);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn looks_like_embedded_head(data: &[u8], file_len: u64, off: u64) -> bool {
+    if data.len() < 17 || data[0..4] != crate::folder::DIR_MAGIC {
+        return false;
+    }
+    let ver = data[4];
+    if !(1..=5).contains(&ver) {
+        return false;
+    }
+    let count = u32::from_le_bytes(data[5..9].try_into().unwrap_or([0; 4]));
+    let body_len = u64::from_le_bytes(data[9..17].try_into().unwrap_or([0; 8]));
+    if count == 0 || count > 1_000_000 {
+        return false;
+    }
+    off.checked_add(17)
+        .and_then(|s| s.checked_add(body_len))
+        .is_some_and(|end| end <= file_len)
+}
+
 /// Bytes in front of a protected plain or Warded Tome's body: `SGDR | ver | count u32 |
 /// body_len u64`.
 const SEALED_HEAD_LEN: u64 = 17;
@@ -410,6 +476,28 @@ pub(crate) fn lost_body_offset(
     } else {
         None
     }
+}
+
+/// True when the file itself starts with an intact classic body seal named like a
+/// Tome body (`folder.sgdr`) or with a hidden (Warded) name. A seal of a Tome
+/// *file* keeps the file's name and is not a lost-head body.
+/// Largest classic body `looks_like_body_seal_at_zero` will treat as a lost-head
+/// candidate. A default Tome body is at most one `--chunk` (4 MiB). A 96 MiB
+/// Warded *file* must not be read whole by `scry` just to see if it is a list.
+const LOST_HEAD_CLASSIC_MAX: u64 = 32 << 20;
+
+pub(crate) fn looks_like_body_seal_at_zero(src: &mut packhead::FileSrc, size: u64) -> bool {
+    if size < crate::header::HEADER_SIZE as u64 || size > LOST_HEAD_CLASSIC_MAX {
+        return false;
+    }
+    let mut head = vec![0u8; crate::header::HEADER_SIZE];
+    if src.read_at(0, &mut head).is_err() {
+        return false;
+    }
+    let Ok(h) = crate::header::read_header(&head) else {
+        return false;
+    };
+    h.private_label() || h.name == BODY_SEAL_NAME
 }
 
 /// Plaintext of a recovered Tome body: a v1 folder list, optionally preceded by
