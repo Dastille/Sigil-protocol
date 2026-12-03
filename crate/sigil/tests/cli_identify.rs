@@ -339,38 +339,42 @@ fn pieces_and_mana_are_named_not_called_damaged() {
     let o = scry(
         &d,
         "pieces/piece-002.sgp",
-        2,
+        0,
         &[
             "piece 3 of 16 of a Sigil file of photo.jpg",
             "any 12 pieces rebuild it",
             "checksum is good",
         ],
     );
-    // Exit code and report unchanged (a piece alone cannot be opened); the summary explains.
-    assert!(
-        row(&o, "Status").starts_with("this piece checks out; a piece is not a whole Sigil"),
-        "{}",
-        err(&o)
-    );
+    let e = err(&o);
+    assert!(!e.contains("a piece is not a whole Sigil"), "{e}");
+    assert!(!e.contains("the check below fails"), "{e}");
+    assert!(!e.contains("NOT recoverable"), "{e}");
+    assert!(!e.contains("too damaged"), "{e}");
     let j = out(&sigil(&d, &["scry", "--json", "pieces/piece-002.sgp"]));
+    assert!(j.contains("\"ok\":true"), "{j}");
     assert!(j.contains("\"what\":\"piece\""), "{j}");
     assert!(
-        j.contains("\"piece\":{\"number\":3,\"total\":16,\"need\":12,\"intact\":true}"),
+        j.contains(
+            "\"piece\":{\"number\":3,\"total\":16,\"need\":12,\"intact\":true,\"complete\":false}"
+        ),
         "{j}"
     );
-    // A damaged piece: said plainly; exit code as before.
+    assert!(j.contains("\"complete\":false"), "{j}");
+    assert!(!j.contains("\"error\":"), "{j}");
+    // A damaged piece: said plainly; exit 1, no follow-on "NOT recoverable".
     let mut p = fs::read(d.join("pieces/piece-002.sgp")).expect("read");
     let mid = p.len() - 10;
     p[mid] ^= 0xff;
     fs::write(d.join("bad.sgp"), &p).expect("write");
     let o = sigil(&d, &["scry", "bad.sgp"]);
     assert!(err(&o).contains("this piece is damaged"), "{}", err(&o));
-    assert_ne!(o.status.code(), Some(0));
-    assert_ne!(o.status.code(), Some(101));
+    assert!(!err(&o).contains("NOT recoverable"), "{}", err(&o));
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
     fs::write(d.join("cut.sgp"), &p[..40]).expect("write");
     let o = sigil(&d, &["scry", "cut.sgp"]);
-    assert_ne!(o.status.code(), Some(0), "{}", err(&o));
-    assert_ne!(o.status.code(), Some(101), "{}", err(&o));
+    assert_eq!(o.status.code(), Some(1), "{}", err(&o));
+    assert!(!err(&o).contains("NOT recoverable"), "{}", err(&o));
 
     ok(&d, &["deluge", "--channel", "-o", "mana", "a.sg1"]);
     let mut names: Vec<_> = fs::read_dir(d.join("mana"))
@@ -967,9 +971,23 @@ fn the_minimal_view_marks_damage_and_names_this_piece() {
 
     ok(&d, &["scatter", "-o", "pieces", "a.sg1"]);
     let o = minimal_run(&d, &["pieces/piece-002.sgp"], &[]);
-    assert_eq!(o.status.code(), Some(2), "exit code unchanged: {}", err(&o));
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "valid piece is facts only: {}",
+        err(&o)
+    );
     let e = err(&o);
     assert!(e.contains("▲ this piece (3rd)"), "{e}");
+    assert!(e.contains("SIGIL · Piece"), "{e}");
+    assert!(
+        !e.lines()
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("ok"),
+        "{e}"
+    );
     assert!(!e.contains("this piece is fine"), "{e}");
     assert!(
         !e.contains("NOT recoverable") && !e.contains("What you can try"),

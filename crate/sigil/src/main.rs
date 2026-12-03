@@ -697,9 +697,9 @@ enum Cmd {
     /// 2 NOT recoverable from this copy alone; 1 error or wrong/missing key.
     /// In a terminal it starts with a plain summary (what it is, lock, signature, repair data,
     /// features, status), read without a key; SIGIL_SUMMARY=1 always shows it, 0 never; --json
-    /// has it as `about`. A valid Channel mana packet is named as one and exits 0 (facts only;
-    /// it is not a whole Sigil). A damaged packet is named as damaged and exits 1. A scatter
-    /// piece is named as one (exit codes unchanged)
+    /// has it as `about`. A valid Channel mana packet or scatter piece is named as one and
+    /// exits 0 (facts only; it is not a whole Sigil). A damaged packet or piece is named as
+    /// damaged and exits 1
     #[command(visible_alias = "gaze")]
     Scry {
         /// The Sigil Archive to check (.sg1, large-file archive, Tome, or constellation)
@@ -4732,11 +4732,11 @@ fn summary_on() -> bool {
 
 /// `scry` / `verify` of something that is not one archive but can still be named: a scatter
 /// piece, a Channel mana packet, or a vault / log Codex folder. A Codex folder is the
-/// check (facts only, exit 0). A valid Channel mana packet is the same: facts only, exit 0
-/// (`ok` true in `--json`; `mana.complete` is false because one packet is not a whole
-/// Sigil). A damaged packet is named as damaged and exits 1, without a follow-on
-/// open-as-a-Sigil error. A piece still gets its summary first, then the usual
-/// open-as-a-Sigil check (same report, same exit code).
+/// check (facts only, exit 0). A valid Channel mana packet or scatter piece is the same:
+/// facts only, exit 0 (`ok` true in `--json`; `complete` is false because one packet or
+/// piece is not a whole Sigil). A damaged packet or piece is named as damaged and exits 1,
+/// without a follow-on open-as-a-Sigil error (which used to call a healthy piece
+/// "NOT recoverable" / "too damaged").
 fn about_non_archive(input: &Path) -> Result<bool, Box<dyn std::error::Error>> {
     use sigil::identify::{Tone, What};
     let resolved = sigil::container::sky_for_read(input);
@@ -4768,12 +4768,25 @@ fn about_non_archive(input: &Path) -> Result<bool, Box<dyn std::error::Error>> {
             return Ok(true);
         }
         What::Piece => {
-            let st = match about.piece.as_ref().and_then(|p| p.intact) {
-                Some(true) => (Tone::Good, "this piece checks out; a piece is not a whole Sigil, so the check below fails: gather enough pieces with `sigil gather`"),
-                Some(false) => (Tone::Bad, "this piece is damaged; use other pieces"),
-                None => (Tone::Neutral, "this piece could not be checked"),
-            };
-            show_about(about, input, Some((st.0, st.1.into())));
+            // Facts only, like a valid mana packet. Do not pair a "✔ ok" / "PIECE OK"
+            // tone with a later failed open of this piece as a whole Sigil
+            // ("NOT recoverable" / "too damaged").
+            match about.piece.as_ref().and_then(|p| p.intact) {
+                Some(true) => {
+                    show_about(about, input, None);
+                    return Ok(true);
+                }
+                Some(false) => {
+                    let msg = "this piece is damaged; use other pieces";
+                    show_about(about, input, Some((Tone::Bad, msg.into())));
+                    return Err(hinted_err(msg, Vec::new(), 1));
+                }
+                None => {
+                    let msg = "this piece could not be checked";
+                    show_about(about, input, Some((Tone::Neutral, msg.into())));
+                    return Err(hinted_err(msg, Vec::new(), 1));
+                }
+            }
         }
         What::Mana => {
             // Packets beside this one: counted by name only (a bounded listing; none opened).
@@ -4822,8 +4835,8 @@ fn scry_verdict(
     };
     let about_json = if let Some(mut about) = sigil::identify::about(input)
         .ok()
-        // A piece already got its summary in `about_non_archive` (a valid packet
-        // returns before this follow-on open).
+        // A piece or packet already returned from `about_non_archive` (this
+        // follow-on open is for whole archives only).
         .filter(|a| {
             !matches!(
                 a.what,

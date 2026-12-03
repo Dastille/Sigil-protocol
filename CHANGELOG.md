@@ -24,6 +24,15 @@
 
 ### Safety
 
+- `sigil scry` (and `verify`) on a valid scatter piece (`.sgp`) is facts only
+  and exits 0, the same as a valid Channel mana packet. It no longer prints a
+  green-ish ✔ / "ok" (or `about.status` "this piece checks out") and then fails
+  the piece as a whole Sigil (`NOT recoverable` / `too damaged to restore from
+  this copy alone`, exit 2, `--json` `"ok":false`). `--json` keeps the existing
+  `about.piece` keys and adds `"complete":false`. A damaged piece still exits 1
+  and says it is damaged, without that follow-on "NOT recoverable" error.
+  `gather` is unchanged. No format change.
+
 - `sigil scry` (and `verify`) on a valid Channel mana packet is facts only and
   exits 0. The title is `SIGIL · Mana`. It no longer prints a green-ish ✔ / "ok"
   and then fails the packet as a whole Sigil (`header damaged and no Keystone,
