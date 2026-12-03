@@ -1473,44 +1473,33 @@ fn draw_tome_contents(
     root_name: &str,
     files: &[(String, u64)],
     empty: &[String],
-    members: u64,
+    members: Option<u64>,
     hidden: bool,
     max_depth: usize,
     max_per: usize,
 ) {
-    let n = if members > 0 {
-        members
-    } else {
-        files.len() as u64
+    // A count of 0 is only shown when we actually know it (an empty folder).
+    // `None` means the folder header is lost or the count was not read: name only.
+    let n = match members {
+        Some(n) => Some(n),
+        None if !files.is_empty() => Some(files.len() as u64),
+        None => None,
     };
-    let bytes: u64 = files.iter().fold(0, |a, (_, b)| merge_size(a, *b));
+    let extra = n
+        .map(|n| format!(" {} {}", y.dot, count(n, "file", "files")))
+        .unwrap_or_default();
+    let bytes = if files.is_empty() {
+        None
+    } else {
+        Some(files.iter().fold(0, |a, (_, b)| merge_size(a, *b)))
+    };
     if hidden {
         tree_line(
-            out,
-            st,
-            y,
-            w,
-            "",
-            "Tome",
-            root_name,
-            &format!(" {} {}", y.dot, count(n, "file", "files")),
-            None,
-            "(hidden)",
+            out, st, y, w, "", "Tome", root_name, &extra, None, "(hidden)",
         );
         return;
     }
-    tree_line(
-        out,
-        st,
-        y,
-        w,
-        "",
-        "Tome",
-        root_name,
-        &format!(" {} {}", y.dot, count(n, "file", "files")),
-        Some(bytes),
-        "",
-    );
+    tree_line(out, st, y, w, "", "Tome", root_name, &extra, bytes, "");
     let root = build_folder_tree(files, empty);
     if root.kids.is_empty() && empty.is_empty() {
         return;
@@ -2412,7 +2401,6 @@ fn minimal_at(
         }
         What::Tome => {
             let hidden = matches!(a.tome_version, Some(2) | Some(5)) && a.tome_files.is_empty();
-            let n = a.members.unwrap_or(a.tome_files.len() as u64);
             draw_tome_contents(
                 &mut out,
                 st,
@@ -2421,7 +2409,7 @@ fn minimal_at(
                 &archive_path(file),
                 &a.tome_files,
                 &a.tome_empty,
-                n,
+                a.members,
                 hidden,
                 TREE_DEPTH,
                 TREE_PER,
@@ -3661,6 +3649,36 @@ mod tests {
             .filter(|n| s.contains(*n))
             .count();
         assert!(under <= PEEK_PER, "under {under}: {s}");
+    }
+
+    #[test]
+    fn lost_folder_header_does_not_claim_zero_files() {
+        // The header is gone, so the count and size are unknown. The row must
+        // show the file name only — never "0 files" or "0 B".
+        let mut t = about(What::Tome, None);
+        t.members = None;
+        t.tome_version = None;
+        t.tome_files.clear();
+        t.tone = Tone::Warn;
+        t.status = Some(
+            "the folder header is lost; the folder can still be restored with sigil unseal".into(),
+        );
+        for details in [false, true] {
+            let s = if details {
+                crate::card::details(&t, &plain(80, true), Some("warded-start4k.sg1"), None)
+            } else {
+                minimal(&t, &plain(80, true), Some("warded-start4k.sg1"))
+            };
+            assert!(s.contains("warded-start4k.sg1"), "details={details}: {s}");
+            assert!(
+                s.contains("SIGIL · Tome") || s.contains("Tome"),
+                "details={details}: {s}"
+            );
+            assert!(
+                !s.contains("0 files") && !s.contains("0 B"),
+                "details={details}: claimed zero when the count is unknown: {s}"
+            );
+        }
     }
 
     fn colored(width: usize, depth: ColorDepth) -> CardStyle {

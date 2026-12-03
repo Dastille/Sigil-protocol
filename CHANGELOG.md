@@ -274,7 +274,10 @@
   A v1 (`--old-tome-layout`) Tome whose list head is lost is still refused. Ordinary
   single archives with a damaged front open as before. In-memory pack readers
   (`unseal_bytes_into`, `mend_pack_to`) now use the same bounded resync a standalone
-  large-file pack already had. No format change.
+  large-file pack already had. When the folder header is lost, `scry` (default and
+  `--details`) names the file and does not invent a file count or size of zero.
+  `unseal` notes that the folder header was damaged and that every file was checked
+  and rebuilt from the rest of the file. No format change.
 - The same now holds for an older-layout Tome (`--old-tome-layout`, v1) whose first bytes
   are lost. Before, `scry` found the first surviving member and said "needs repair", and
   `unseal` and `mend` would have returned that one file instead of the folder. Now it is
