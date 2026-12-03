@@ -1357,7 +1357,7 @@ pub fn unseal_lost_head_dir(
     staged.commit()?;
     if note.is_none() {
         note = Some(
-            "the folder header at the start of this Tome was damaged; the folder was rebuilt from the proven body"
+            "the folder header was damaged; every file was checked and rebuilt from the rest of the file"
                 .into(),
         );
     }

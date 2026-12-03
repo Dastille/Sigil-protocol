@@ -67,8 +67,8 @@ fn zero_front(d: &Path, name: &str, n: usize) {
     std::fs::write(&p, raw).expect("write");
 }
 
-/// The folder was rebuilt from the proven body: unseal writes the members, scry
-/// says the header is lost (exit 5), stdout and mend still write nothing.
+/// The folder is rebuilt: unseal writes the members, scry says the header is
+/// lost (exit 5), stdout and mend still write nothing.
 fn assert_restored(d: &Path, name: &str, key: &[&str], probe: &str, probe_bytes: &[u8]) {
     let scry = sigil(d, &["scry", name]);
     assert_eq!(scry.status.code(), Some(5), "scry: {}", text(&scry));
@@ -78,6 +78,20 @@ fn assert_restored(d: &Path, name: &str, key: &[&str], probe: &str, probe_bytes:
     assert!(
         !lower.contains("tome head") && !lower.contains("archive"),
         "scry used forbidden wording: {st}"
+    );
+    // Forced card without a tty: the count is unknown, so the row is the
+    // file name only — never "0 files" or "0 B".
+    let card = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .current_dir(d)
+        .env("SIGIL_SUMMARY", "minimal")
+        .args(common::pass_via_file(["scry", name]))
+        .stdin(Stdio::null())
+        .output()
+        .expect("run scry card");
+    let card_text = text(&card);
+    assert!(
+        card_text.contains(name) && !card_text.contains("0 files") && !card_text.contains("0 B"),
+        "scry card claimed zero when the count is unknown: {card_text}"
     );
 
     let _ = std::fs::remove_dir_all(d.join("out"));
@@ -90,6 +104,16 @@ fn assert_restored(d: &Path, name: &str, key: &[&str], probe: &str, probe_bytes:
         un.status.success(),
         "unseal must restore the folder: {}",
         text(&un)
+    );
+    let un_text = text(&un);
+    assert!(
+        un_text.contains("the folder header was damaged; every file was checked and rebuilt from the rest of the file"),
+        "unseal note: {un_text}"
+    );
+    assert!(
+        !un_text.to_ascii_lowercase().contains("proven body")
+            && !un_text.to_ascii_lowercase().contains("archive"),
+        "unseal note used jargon: {un_text}"
     );
     let restored = d.join("out").join(probe);
     assert!(
