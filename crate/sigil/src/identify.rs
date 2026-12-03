@@ -1126,8 +1126,10 @@ pub fn to_json(a: &About) -> String {
         ));
     }
     if let Some(p) = &a.piece {
+        // `complete` is always false here: this object is one piece, not the
+        // whole Sigil. Additive field; number, total, need, and intact stay.
         o.push_str(&format!(
-            ",\"piece\":{{\"number\":{},\"total\":{},\"need\":{},\"intact\":{}}}",
+            ",\"piece\":{{\"number\":{},\"total\":{},\"need\":{},\"intact\":{},\"complete\":false}}",
             p.number,
             p.total,
             p.need,
