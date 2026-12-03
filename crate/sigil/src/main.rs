@@ -980,7 +980,7 @@ enum Cmd {
         /// Read the passphrase from the first line of a file only you can read (for scripts; see --pass)
         #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "pass", value_parser = parse_pass_file)]
         pass_file: Option<String>,
-        /// Seconds with no reads before the temp copy is deleted (default 20 min)
+        /// Seconds with no reads before the temp copy is deleted (default 20 min). Ctrl-C, SIGTERM and SIGHUP also delete it and stop. SIGKILL cannot be caught; the next show or open removes leftover sigil-showing-* files of yours that are stale.
         #[arg(long, default_value_t = 1200)]
         idle: u64,
     },

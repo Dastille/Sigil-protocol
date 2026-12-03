@@ -5,9 +5,15 @@
 //! Each connection gets its own thread (players probe, play and seek on separate
 //! connections at once). Unlocked work-pack slices are cached in RAM, at most
 //! [`STAR_CACHE`] at a time, so a long film never fills memory.
+//!
+//! The decrypted copy lives in a private 0700 directory (`sigil-showing-…/plain`,
+//! mode 0600). It is deleted on idle, when `show` returns, and on Ctrl-C / SIGTERM
+//! / SIGHUP. SIGKILL cannot be caught; the next `show` or `open` sweeps leftovers
+//! of yours. Threat: plaintext of a locked file must not stay on disk after the
+//! user thought the view was closed.
 
 use crate::work::StarLoc;
-use crate::{payload_name, unseal_path, unseal_star_at, Result, WORK_MAGIC};
+use crate::{payload_name, unseal_star_at, Result, WORK_MAGIC};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -74,14 +80,15 @@ pub fn run_showing(
         fs::write(path, format!("{url}\n")).map_err(err)?;
         println!("wrote {}", path.display());
     }
-    let tmp = std::env::temp_dir().join(format!("sigil-showing-{}", std::process::id()));
-    let _ = fs::remove_file(&tmp);
+    crate::showing_tmp::sweep_default_tmp();
+    let tmp = crate::showing_tmp::ShowingTemp::create()?;
+    tmp.install_stop_handler();
     let shared = Arc::new(Shared {
         mark: mark.to_path_buf(),
         pass: pass.map(str::to_string),
         mime: mime_for(&name),
         stage: Mutex::new(Stage {
-            file: tmp.clone(),
+            file: tmp.file().to_path_buf(),
             ready: false,
             work_len: None,
             locs: Vec::new(),
@@ -98,7 +105,7 @@ pub fn run_showing(
         .unwrap_or_else(|_| bind.to_string());
     println!("Showing on {at} → {url}");
     println!("Play the .strm in Plex/Jellyfin, or open {url} in VLC/mpv. Seeking works (HTTP Range). Work packs unlock only the slices the player reads.");
-    println!("Idle {idle_secs}s then the temp copy is deleted. Ctrl-C to stop.");
+    println!("Idle {idle_secs}s then the temp copy is deleted. Ctrl-C, SIGTERM or SIGHUP also delete it and stop. SIGKILL cannot be caught; the next show or open removes leftover sigil-showing-* files of yours.");
     let _ = std::io::stdout().flush();
 
     let idle = Duration::from_secs(idle_secs.max(30));
@@ -123,14 +130,17 @@ pub fn run_showing(
                         println!("idle — dropped unlocked slices from RAM");
                     }
                     if st.ready {
-                        let _ = fs::remove_file(&tmp);
+                        tmp.remove_plain();
                         st.ready = false;
-                        println!("idle — deleted temp copy {}", tmp.display());
+                        println!("idle — deleted temp copy {}", tmp.file().display());
                     }
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            Err(e) => return Err(err(e)),
+            Err(e) => {
+                tmp.remove_all();
+                return Err(err(e));
+            }
         }
     }
 }
@@ -336,7 +346,7 @@ fn handle(mut stream: TcpStream, sh: &Shared) -> Result<()> {
         let mut st = lock(&sh.stage);
         if !st.ready {
             println!("De-scribe to temp {} …", st.file.display());
-            unseal_path(&sh.mark, &st.file, sh.pass.as_deref(), &[])?;
+            crate::showing_tmp::unseal_into_private(&st.file, &sh.mark, sh.pass.as_deref())?;
             st.ready = true;
             println!("ready ({})", st.file.display());
         }

@@ -24,6 +24,17 @@
 
 ### Safety
 
+- `sigil show` no longer leaves decrypted plaintext in the temp folder when
+  you stop it with Ctrl-C, SIGTERM or SIGHUP. The copy is a mode-0600 file
+  in an exclusive mode-0700 directory with an unguessable name
+  (`sigil-showing-<pid>-<seq>-<random>/plain`), created with `create_new`
+  so a planted symlink is never written through. Idle timeout and a normal
+  return still delete it. SIGKILL cannot be handled: the next `show` or
+  `open` sweeps leftover `sigil-showing-*` names owned by you, never
+  following symbolic links, at most 64 entries, and never a still-running
+  `show`. No format change.
+
+
 - `sigil vault restore` now uses the same deeper / soft-salvage repair as
   `sigil mend` when a version seal is torn. Before, a bit-rotted tip with
   fewer than `need` CRC-good shards was refused (`need 12 live shards to

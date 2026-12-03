@@ -10,6 +10,22 @@ use std::time::Duration;
 struct Show(Child);
 impl Drop for Show {
     fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            let id = self.0.id();
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &id.to_string()])
+                .status();
+            for _ in 0..30 {
+                if self.0.try_wait().ok().flatten().is_some() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -32,6 +48,7 @@ fn sigil(dir: &Path, args: &[&str]) -> std::process::Output {
 fn start(dir: &Path, mark: &str) -> (Show, String) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_sigil"))
         .current_dir(dir)
+        .env("TMPDIR", dir)
         .args([
             "show",
             mark,
@@ -39,6 +56,8 @@ fn start(dir: &Path, mark: &str) -> (Show, String) {
             "127.0.0.1:0",
             "--strm",
             "lib/film.strm",
+            "--idle",
+            "30",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -202,4 +221,145 @@ fn show_refuses_folder_wrap() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("sigil mount"));
     let o = sigil(&d, &["show", "f", "--bind", "127.0.0.1:0"]);
     assert!(!o.status.success());
+}
+
+fn showing_entries(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut v: Vec<_> = std::fs::read_dir(dir)
+        .expect("read")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("sigil-showing-"))
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+#[cfg(unix)]
+fn start_locked(dir: &Path) -> (Show, String) {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .current_dir(dir)
+        .env("TMPDIR", dir)
+        .args(common::pass_via_file([
+            "show",
+            "locked.sg1",
+            "--pass",
+            "pw",
+            "--bind",
+            "127.0.0.1:0",
+            "--idle",
+            "30",
+        ]))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn show");
+    let out = c.stdout.take().expect("stdout");
+    let show = Show(c);
+    let mut r = BufReader::new(out);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        assert!(r.read_line(&mut line).expect("read") > 0, "show exited");
+        if let Some(rest) = line.strip_prefix("Showing on ") {
+            let addr = rest.split_whitespace().next().expect("addr").to_string();
+            std::thread::spawn(move || {
+                let mut sink = Vec::new();
+                let _ = r.read_to_end(&mut sink);
+            });
+            return (show, addr);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn seal_locked(dir: &Path, want: &[u8]) {
+    std::fs::write(dir.join("film.mp4"), want).expect("w");
+    let o = sigil(
+        dir,
+        &[
+            "seal",
+            "--mode",
+            "reflection",
+            "--pass",
+            "pw",
+            "film.mp4",
+            "-o",
+            "locked.sg1",
+        ],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[cfg(unix)]
+fn wait_exit(show: &mut Show, sig: &str) {
+    let pid = show.0.id();
+    let _ = std::process::Command::new("kill")
+        .args([sig, &pid.to_string()])
+        .status();
+    for _ in 0..40 {
+        if show.0.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("show did not exit after {sig}");
+}
+
+/// Mode 0600 / directory 0700; SIGTERM leaves no plaintext behind.
+#[cfg(unix)]
+#[test]
+fn show_temp_is_0600_and_sigterm_leaves_nothing() {
+    let d = tmp("term-clean");
+    let want = data(50_000);
+    seal_locked(&d, &want);
+    let (mut show, addr) = start_locked(&d);
+    let (_, _, body) = get(&addr, "GET", "/play", None);
+    assert_eq!(body, want);
+    let entries = showing_entries(&d);
+    assert_eq!(
+        entries.len(),
+        1,
+        "expected one showing dir, got {entries:?}"
+    );
+    let dir = &entries[0];
+    let meta = std::fs::symlink_metadata(dir).expect("dir meta");
+    assert!(meta.file_type().is_dir());
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(meta.permissions().mode() & 0o777, 0o700, "dir must be 0700");
+    let plain = dir.join("plain");
+    let pm = std::fs::symlink_metadata(&plain).expect("plain meta");
+    assert!(pm.file_type().is_file());
+    assert!(!pm.file_type().is_symlink());
+    assert_eq!(pm.permissions().mode() & 0o777, 0o600, "plain must be 0600");
+    assert_eq!(std::fs::read(&plain).expect("read"), want);
+    wait_exit(&mut show, "-TERM");
+    assert!(
+        showing_entries(&d).is_empty(),
+        "SIGTERM must leave no sigil-showing-* leftover: {:?}",
+        showing_entries(&d)
+    );
+}
+
+/// SIGINT (Ctrl-C) also leaves no plaintext behind.
+#[cfg(unix)]
+#[test]
+fn show_sigint_leaves_nothing() {
+    let d = tmp("int-clean");
+    let want = data(40_000);
+    seal_locked(&d, &want);
+    let (mut show, addr) = start_locked(&d);
+    let (_, _, body) = get(&addr, "GET", "/play", None);
+    assert_eq!(body, want);
+    assert_eq!(showing_entries(&d).len(), 1);
+    wait_exit(&mut show, "-INT");
+    assert!(
+        showing_entries(&d).is_empty(),
+        "SIGINT must leave no sigil-showing-* leftover: {:?}",
+        showing_entries(&d)
+    );
 }

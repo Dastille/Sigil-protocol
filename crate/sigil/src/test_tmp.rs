@@ -222,10 +222,11 @@ pub fn cleanup_on_exit(path: PathBuf) {
     register_atexit();
 }
 
-/// Product `open --keep` and `show` leave `sigil-open-<pid>` / `sigil-showing-<pid>`
-/// under the process temp folder, named with the *child* CLI pid (that is product
-/// behaviour; it is not changed). Tests that create a scratch register a process-exit
-/// walk of those prefixes so a full default suite leaves nothing behind in TMPDIR.
+/// Product `open --keep` leaves `sigil-open-<pid>` on purpose. `sigil show`
+/// uses `sigil-showing-<pid>-…` and deletes it on idle, return, SIGINT, SIGTERM
+/// and SIGHUP; SIGKILL cannot be caught, so a killed test process can still
+/// leave one. Tests that create a scratch register a process-exit walk of those
+/// prefixes so a full default suite leaves nothing behind in TMPDIR.
 pub fn reap_product_temps_on_exit() {
     // Register the atexit hook (idempotent). The hook itself scans prefixes.
     register_atexit();

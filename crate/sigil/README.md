@@ -132,7 +132,7 @@ Encrypt-to constellations: `--to` on `constellation add` encrypts every new star
 ./sigil gather ./rain -o dump.sg1
 
 
-# Plex/Jellyfin: one movie. Stub in the library, unpack on Play, delete temp after idle.
+# Plex/Jellyfin: one movie. Stub in the library, unpack on Play, delete temp after idle, Ctrl-C, SIGTERM or SIGHUP. SIGKILL cannot be caught; the next show or open sweeps leftover sigil-showing-* files of yours.
 ./sigil show movie.sg1 --plex ~/Plex/Movies
 ./sigil overture movie.sg1
 # first 64 MiB is boot (change with --overture-mb on Inscribe)

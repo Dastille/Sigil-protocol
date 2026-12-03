@@ -26,6 +26,7 @@ pub fn run_open_keys(
     keep: bool,
     identities: &[Identity],
 ) -> Result<()> {
+    crate::showing_tmp::sweep_default_tmp();
     let tmp = std::env::temp_dir().join(format!("sigil-open-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).map_err(|e| crate::Error::Msg(e.to_string()))?;
