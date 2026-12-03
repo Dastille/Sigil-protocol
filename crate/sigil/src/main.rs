@@ -3321,6 +3321,7 @@ fn verify_cmd(
             why == sigil::TOME_HEAD_LOST,
             file_looks_locked(&input),
             &why,
+            true,
         );
     } else {
         // A locked body, or a Tome with junk in front, may not trip
@@ -3332,7 +3333,20 @@ fn verify_cmd(
             || sigil::embedded_tome_offset(&input).is_some();
         if restorable {
             let locked = key.is_some() || !ids.is_empty() || file_looks_locked(&input);
-            return scry_lost_tome_head(&input, true, locked, sigil::TOME_HEAD_LOST);
+            return scry_lost_tome_head(&input, true, locked, sigil::TOME_HEAD_LOST, true);
+        }
+        // Without a key, a locked body whose official header is gone may still
+        // show a recovered private label. The folder list cannot be checked, so
+        // do not lead with `ok`. Exit 5 when the visible seal is still
+        // restorable (same as the with-key path); leave an unrecoverable copy
+        // to the classic path (exit 2, as at drop 8192).
+        if key.is_none() && ids.is_empty() && sigil::looks_like_locked_lost_head(&input) {
+            let mut budget = ProbeBudget::from_env()?;
+            if let Ok(c) = sigil::recovery::assess_path(&input, &mut budget) {
+                if c.unrecoverable_reason().is_none() {
+                    return scry_lost_tome_head(&input, true, true, sigil::TOME_HEAD_LOST, false);
+                }
+            }
         }
         if let Some(why) = sigil::lost_pack_front(&input) {
             // A later part still looks healthy on its own. Do not call that "ok" or
@@ -4432,7 +4446,13 @@ impl std::error::Error for HintedError {}
 /// Default `scry` / `verify` line when a Tome's folder header is lost but the
 /// body can still restore the folder (`unseal`). Locked bodies add a short Ward
 /// note; the passphrase is never printed.
-fn lost_head_scry_lead(locked: bool) -> String {
+fn lost_head_scry_lead(locked: bool, list_proven: bool) -> String {
+    if !list_proven {
+        // Without the key, scry can see a private label but cannot check the
+        // folder list. Do not claim `ok` or that the folder can be restored.
+        return "the label is private; the folder list was not checked (the passphrase or identity is needed)"
+            .into();
+    }
     let lead = "the folder header is lost; the folder can still be restored with sigil unseal";
     if locked {
         format!("{lead} (the passphrase or identity is needed)")
@@ -4462,6 +4482,7 @@ fn scry_lost_tome_head(
     recoverable: bool,
     locked: bool,
     why: &str,
+    list_proven: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let tone = if recoverable {
         sigil::identify::Tone::Warn
@@ -4469,7 +4490,7 @@ fn scry_lost_tome_head(
         sigil::identify::Tone::Bad
     };
     let lead: String = if recoverable {
-        lost_head_scry_lead(locked)
+        lost_head_scry_lead(locked, list_proven)
     } else {
         "NOT recoverable from this copy alone".into()
     };

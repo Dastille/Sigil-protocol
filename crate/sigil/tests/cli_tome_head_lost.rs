@@ -971,3 +971,168 @@ fn warded_single_file_with_damaged_front_is_not_turned_into_a_folder() {
         }
     }
 }
+
+/// No-key `scry` on a locked Tome whose folder header was dropped must not
+/// lead with `ok`: without the key it can see a private label but cannot
+/// check the folder list. Exit 5 when the with-key path is 5 and unseal
+/// still restores the folder; drop 8192 stays exit 2 on both paths.
+#[test]
+fn no_key_scry_on_locked_head_drop_tome_does_not_lead_with_ok() {
+    let s = common::scratch("tome-head-drop-nokey-scry");
+    let d = s.path();
+    std::fs::create_dir_all(d.join("f/sub")).expect("mkdir");
+    // A 3-file Tome, sized like the D5 copies, so a drop of 8192 leaves the
+    // body short of `need` (exit 2) while 64..=4096 stay restorable.
+    std::fs::write(d.join("f/a.txt"), data(2000, 1)).expect("write");
+    std::fs::write(d.join("f/sub/b.bin"), data(10_000, 2)).expect("write");
+    std::fs::write(d.join("f/c.txt"), data(4000, 3)).expect("write");
+    let gold = listed(&d.join("f"));
+    ok(d, &["keygen", "-o", "k.sgk", "--pub-out", "k.pub"]);
+    for (tag, seal_extra, open) in [
+        (
+            "pass",
+            &["--pass", "d4-ward-test-pass"][..],
+            &["--pass", "d4-ward-test-pass"][..],
+        ),
+        ("to", &["--to", "k.pub"][..], &["--identity", "k.sgk"][..]),
+    ] {
+        let name = format!("{tag}.sg1");
+        let mut args = vec!["seal", "--mode", "reflection", "-o", name.as_str()];
+        args.extend_from_slice(seal_extra);
+        args.push("f");
+        ok(d, &args);
+        let healthy = std::fs::read(d.join(&name)).expect("read");
+
+        // A healthy locked Tome still scry's as itself without a key (exit 0).
+        let healthy_scry = sigil(d, &["scry", &name]);
+        assert_eq!(
+            healthy_scry.status.code(),
+            Some(0),
+            "healthy no-key {tag}: {}",
+            text(&healthy_scry)
+        );
+        let ht = text(&healthy_scry);
+        assert!(
+            !ht.to_ascii_lowercase()
+                .contains("folder list was not checked"),
+            "healthy locked Tome was treated as a lost head: {ht}"
+        );
+
+        for drop in [64usize, 256, 1024, 4096, 8192] {
+            std::fs::write(d.join(&name), &healthy).expect("write");
+            drop_front(d, &name, drop);
+            let no_key = sigil(d, &["scry", &name]);
+            let with_key = {
+                let mut args = vec!["scry"];
+                args.extend_from_slice(open);
+                args.push(name.as_str());
+                sigil(d, &args)
+            };
+            let nk = text(&no_key);
+            let wk = text(&with_key);
+            let nk_first = nk
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if drop == 8192 {
+                assert_eq!(
+                    no_key.status.code(),
+                    Some(2),
+                    "no-key drop {drop} {tag}: {nk}"
+                );
+                assert_eq!(
+                    with_key.status.code(),
+                    Some(2),
+                    "with-key drop {drop} {tag}: {wk}"
+                );
+                assert!(
+                    nk.to_ascii_lowercase().contains("not recoverable"),
+                    "no-key drop 8192 wording: {nk}"
+                );
+                assert_ne!(nk_first, "ok", "no-key drop 8192 led with ok: {nk}");
+                let _ = std::fs::remove_dir_all(d.join("out"));
+                let _ = std::fs::remove_file(d.join("out"));
+                let mut args = vec!["unseal", "-o", "out"];
+                args.extend_from_slice(open);
+                args.push(name.as_str());
+                let un = sigil(d, &args);
+                assert!(!un.status.success(), "unseal drop 8192: {}", text(&un));
+                assert!(!d.join("out").exists(), "unseal drop 8192 wrote output");
+                continue;
+            }
+            assert_eq!(
+                no_key.status.code(),
+                Some(5),
+                "no-key drop {drop} {tag} exit: {nk}"
+            );
+            assert_eq!(
+                with_key.status.code(),
+                Some(5),
+                "with-key drop {drop} {tag} exit: {wk}"
+            );
+            assert_ne!(nk_first, "ok", "no-key drop {drop} {tag} led with ok: {nk}");
+            assert!(
+                nk.contains("label is private") && nk.contains("folder list was not checked"),
+                "no-key drop {drop} {tag} wording: {nk}"
+            );
+            let nk_l = nk.to_ascii_lowercase();
+            assert!(
+                !nk_l.contains("shards intact")
+                    && !nk_l.contains("needs repair")
+                    && !nk.contains("ok  v"),
+                "no-key drop {drop} {tag} had a contradictory row: {nk}"
+            );
+            assert!(
+                wk.contains("folder header is lost"),
+                "with-key drop {drop} {tag}: {wk}"
+            );
+            assert!(
+                !nk.contains("d4-ward-test-pass") && !wk.contains("d4-ward-test-pass"),
+                "passphrase leaked for {tag} drop {drop}"
+            );
+
+            let card = {
+                let o = std::process::Command::new(env!("CARGO_BIN_EXE_sigil"))
+                    .current_dir(d)
+                    .env("SIGIL_SUMMARY", "minimal")
+                    .args(common::pass_via_file(["scry", name.as_str()]))
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .expect("minimal scry");
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                )
+            };
+            assert!(
+                o_contains_tome_title(&card),
+                "minimal view title for {tag} drop {drop}: {card}"
+            );
+            assert!(
+                !card.to_ascii_lowercase().contains("0 files")
+                    && !card.contains("0 B")
+                    && !card.to_ascii_lowercase().contains("shards intact"),
+                "minimal view contradictory row for {tag} drop {drop}: {card}"
+            );
+
+            let _ = std::fs::remove_dir_all(d.join("out"));
+            let _ = std::fs::remove_file(d.join("out"));
+            let mut args = vec!["unseal", "-o", "out"];
+            args.extend_from_slice(open);
+            args.push(name.as_str());
+            let un = sigil(d, &args);
+            assert!(
+                un.status.success() && d.join("out").is_dir(),
+                "unseal {tag} drop {drop}: {}",
+                text(&un)
+            );
+            assert_tree_exact(d, &gold);
+        }
+    }
+}
+
+fn o_contains_tome_title(s: &str) -> bool {
+    s.contains("SIGIL · Tome") || s.contains("SIGIL - Tome") || s.contains("Tome")
+}

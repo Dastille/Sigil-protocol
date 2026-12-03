@@ -500,6 +500,63 @@ pub(crate) fn looks_like_body_seal_at_zero(src: &mut packhead::FileSrc, size: u6
     h.private_label() || h.name == BODY_SEAL_NAME
 }
 
+/// First look for `scry` without a key: the official header is gone, but a
+/// recovered header (a Keystone copy or the trailer) is a private label or a
+/// Tome body name (`folder.sgdr`). The folder list is not proven. A healthy
+/// Warded file starts with an intact header and does not match. Reads only a
+/// front window and a trailer window, never the whole file, so a large Warded
+/// file is not pulled into memory just to classify it.
+pub fn looks_like_locked_lost_head(path: &std::path::Path) -> bool {
+    if crate::is_dir_pack(path) {
+        return false;
+    }
+    let mut src = match packhead::FileSrc::open(path) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let size = src.size();
+    if size <= SEALED_HEAD_LEN || starts_intact(&mut src) {
+        return false;
+    }
+    recovered_header_looks_like_body(&mut src, size)
+}
+
+/// Whether a recovered header (front Keystone or end-of-file trailer) looks like
+/// a Tome body or a locked (private) label. Bounded: the first 16 KiB and a
+/// short trailer window, or the whole file when it fits in the front window.
+fn recovered_header_looks_like_body(src: &mut packhead::FileSrc, size: u64) -> bool {
+    const FRONT: u64 = 16 << 10;
+    let tail_n = (crate::header::KEYSTONE_TRAILER_SIZE as u64)
+        .saturating_add(1024)
+        .min(size);
+    let front_n = FRONT.min(size);
+    let mut front = vec![0u8; front_n as usize];
+    if src.read_at(0, &mut front).is_err() {
+        return false;
+    }
+    if crate::header::read_header(&front).is_ok() {
+        return false;
+    }
+    if header_is_private_or_body(&front) {
+        return true;
+    }
+    if size <= front_n {
+        return false;
+    }
+    let mut tail = vec![0u8; tail_n as usize];
+    if src.read_at(size - tail_n, &mut tail).is_err() {
+        return false;
+    }
+    header_is_private_or_body(&tail)
+}
+
+fn header_is_private_or_body(data: &[u8]) -> bool {
+    match crate::header::locate_header(data) {
+        Ok((h, _, _)) => h.private_label() || h.name == BODY_SEAL_NAME,
+        Err(_) => false,
+    }
+}
+
 /// Plaintext of a recovered Tome body: a v1 folder list, optionally preceded by
 /// the file-details record.
 pub(crate) fn is_folder_list(inner: &[u8]) -> bool {
