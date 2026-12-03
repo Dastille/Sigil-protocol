@@ -339,21 +339,35 @@ Two opt-in shortcuts use the same repair (plain `unseal` stays strict by default
   `--max-secs N` stops after N seconds and reports what was not tried (no limit by
   default); Ctrl-C stops the same way (exit 130).
 - `sigil doctor --scrub DIR` checks every `.sg1` in a folder, repairs flipped bits, and
-  rewrites a Sigil only when the hash tree and file hash match. A Sigil it cannot fix is
-  listed as UNCORRECTABLE and left byte-for-byte as it was (exit code 2). Run it on a
-  schedule so small damage is fixed before it piles up. It cannot check piece files
-  (`.sgp` from `sigil frost place` or `sigil scatter`): it lists them as NOT CHECKED, says
-  what to run instead, and exits 3 so a scheduled scrub of cold drives never looks clean.
-  A wrong path, a file instead of a folder, or a folder with no `.sg1` Sigils in it also
-  exits 3 with a plain message (`no Sigil files found in DIR, nothing was checked`), so a
-  scrub that checked nothing never reports success.
+  rewrites a Sigil only when the hash tree and file hash match. It also checks Frost Rune /
+  scatter piece files (`.sgp`) with the same verification as `sigil scry` on a piece (header
+  and shard checksum). A Sigil or piece it cannot fix is listed as UNCORRECTABLE and left
+  byte-for-byte as it was (exit code 2). A piece that cannot be checked, a walk that hits a
+  count, size or time limit, a wrong path, a file instead of a folder, or a folder with
+  nothing to check exits 3, so a scheduled scrub never looks clean if it could not finish.
+  Run it on a schedule so small damage is found before it piles up. To confirm a cold kit
+  still rebuilds, use `sigil frost mend ./frost -o check.sg1 && sigil verify check.sg1`.
   `--scrub` cannot be combined with `--json` (refused with an error).
 
 ```
 $ sigil doctor --scrub frost
-scrub: 0 Sigil(s), 0 repaired, 0 uncorrectable, 0 clean
-NOT CHECKED: 4 piece file(s) (.sgp). Scrub only checks .sg1 files, so these were not checked at all and may be damaged or missing.
-  frost: Frost Rune folder, 4 piece(s). Check it with: sigil frost mend frost -o check.sg1 && sigil verify check.sg1
+frost/usb-0/piece-000.sgp: ok
+frost/usb-0/piece-004.sgp: ok
+frost/usb-0/piece-008.sgp: ok
+frost/usb-0/piece-012.sgp: ok
+frost/usb-1/piece-001.sgp: ok
+frost/usb-1/piece-005.sgp: ok
+frost/usb-1/piece-009.sgp: ok
+frost/usb-1/piece-013.sgp: ok
+frost/usb-2/piece-002.sgp: ok
+frost/usb-2/piece-006.sgp: ok
+frost/usb-2/piece-010.sgp: ok
+frost/usb-2/piece-014.sgp: ok
+frost/usb-3/piece-003.sgp: ok
+frost/usb-3/piece-007.sgp: ok
+frost/usb-3/piece-011.sgp: ok
+frost/usb-3/piece-015.sgp: ok
+scrub: 0 Sigils, 16 pieces, 0 repaired, 0 uncorrectable, 16 clean
 ```
 
 `unseal` also works directly on a damaged file while enough pieces are live.
@@ -1091,10 +1105,15 @@ See [docs/RELEASE-SIGNING-DESIGN.md](docs/RELEASE-SIGNING-DESIGN.md).
   `passphrase_seal_piece_on_one_frost_drive_shows_no_plaintext`); the warning in
   `crate/sigil/tests/cli_frost_unlocked_warning.rs` and
   `crate/sigil/tests/cli_deluge_unlocked_warning.rs`.
-- `sigil doctor --scrub DIR` checks only `.sg1` files. Frost Rune / scatter pieces (`.sgp`)
-  are not checked; scrub lists them as NOT CHECKED and exits 3 (fails closed). Check cold
-  drives with `sigil frost mend ./frost -o check.sg1 && sigil verify check.sg1`. `--scrub`
-  cannot be combined with `--json` (refused). See
+- `sigil doctor --scrub DIR` now checks Frost Rune / scatter pieces (`.sgp`) as well as
+  `.sg1` files, using the same piece verification as `sigil scry`. A damaged piece is
+  listed as UNCORRECTABLE and left as it was (exit 2). A piece that cannot be checked
+  (for example a body larger than the peek cap) or a walk that hits the piece-count,
+  total-bytes or time cap is reported and exits 3 (fails closed). That is a check of each
+  piece, not a rebuild: to confirm a cold kit still comes back as a whole Sigil, run
+  `sigil frost mend ./frost -o check.sg1 && sigil verify check.sg1`. `--scrub` cannot be
+  combined with `--json` (refused). Tested in `crate/sigil/tests/cli_doctor_scrub_pieces.rs`
+  and `crate/sigil/tests/cli_doctor_scrub_frost.rs`. See
   [docs/research/COLD-HOT-BOX.md](docs/research/COLD-HOT-BOX.md).
 - `--pass -` needs a terminal: it never reads a piped stdin (use
   `--pass-file /dev/stdin` for that). Only `unseal` asks on its own when a key is

@@ -34,6 +34,11 @@
   can read parts of it and see its name. `--json` adds `"locked"` and, when it is `false`,
   the same `"warning"` text. Pieces or packets written and exit codes are unchanged; a
   locked archive gets no warning.
+- `sigil doctor --scrub` now checks Frost Rune / scatter pieces (`.sgp`) with the same
+  verification as `sigil scry` on a piece. A damaged piece is listed as UNCORRECTABLE and
+  left as it was (exit 2). A piece that cannot be checked, or a walk that hits the
+  piece-count, total-bytes or time cap, is reported and exits 3 (fails closed). `.sg1`
+  repair behaviour is unchanged.
 - Commands that read a Sigil Archive (`scry`, `verify`, `unseal`, `mend`,
   and also `show`, `open`, `scatter`, `dispatch`, `overture`, `sign`,
   `seal-folder-names`) on an empty file, a file too short to hold a Sigil

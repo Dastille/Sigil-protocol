@@ -85,18 +85,33 @@ need 8 pieces, have 4
 
 ## Checking cold drives
 
-The folder check `sigil doctor --scrub` only checks whole `.sg1` files, so it refuses to call
-a Frost Rune folder healthy and tells you the right check (result code 3, "not checked"):
+The folder check `sigil doctor --scrub` now checks each `.sgp` piece (the same check as
+`sigil scry` on a piece). A healthy kit looks like this (result code 0):
 
 ```
 $ sigil doctor --scrub frost
-scrub: 0 Sigils, 0 repaired, 0 uncorrectable, 0 clean
-NOT CHECKED: 4 piece files (.sgp). Scrub only checks .sg1 files, so these were not checked at all and may be damaged or missing.
-  frost: Frost Rune folder, 4 piece(s). Check it with: sigil frost mend frost -o check.sg1 && sigil verify check.sg1
+frost/usb-0/piece-000.sgp: ok
+frost/usb-0/piece-004.sgp: ok
+frost/usb-0/piece-008.sgp: ok
+frost/usb-0/piece-012.sgp: ok
+frost/usb-1/piece-001.sgp: ok
+frost/usb-1/piece-005.sgp: ok
+frost/usb-1/piece-009.sgp: ok
+frost/usb-1/piece-013.sgp: ok
+frost/usb-2/piece-002.sgp: ok
+frost/usb-2/piece-006.sgp: ok
+frost/usb-2/piece-010.sgp: ok
+frost/usb-2/piece-014.sgp: ok
+frost/usb-3/piece-003.sgp: ok
+frost/usb-3/piece-007.sgp: ok
+frost/usb-3/piece-011.sgp: ok
+frost/usb-3/piece-015.sgp: ok
+scrub: 0 Sigils, 16 pieces, 0 repaired, 0 uncorrectable, 16 clean
 ```
 
-Check your cold drives about once a year: plug them in, run `frost mend` into a scratch
-file and `verify` it.
+A damaged piece is listed as `UNCORRECTABLE, left as is` (result code 2) and is not
+rewritten. That check is per piece, not a rebuild: about once a year, also plug the drives
+in, run `frost mend` into a scratch file and `verify` it.
 
 **Fire Rune** (hot, always-online storage) is a reserved name for a later feature. It does
 nothing yet.
