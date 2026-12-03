@@ -2,10 +2,11 @@
 //! for example zeroed by a bad sector, used to open as one file: `unseal` exited 0 and
 //! wrote the body's packed contents instead of the folder, `scry` said it only needed
 //! repair, and `mend` wrote a "repaired" single archive without the folder header.
-//! Scry, unseal (also `-o -`) and Mend now refuse such a copy and write nothing, while
-//! healthy Tomes and ordinary single archives with a damaged front behave as before.
-//! Every Tome layout is covered: the default, `--no-file-details` (v3), `--old-tome-layout`
-//! (v1), a chunked body and a Warded Tome.
+//! When the body can still be proven, `unseal` now restores the folder (never a single
+//! inner-pack file), `scry` says the header is lost and exits 5, and `mend` still
+//! refuses to rewrite the copy as a single archive (it points at `unseal`). A v1
+//! (`--old-tome-layout`) Tome whose list head is lost is still refused. Healthy Tomes
+//! and ordinary single archives with a damaged front behave as before.
 mod common;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -66,12 +67,72 @@ fn zero_front(d: &Path, name: &str, n: usize) {
     std::fs::write(&p, raw).expect("write");
 }
 
+/// The folder was rebuilt from the proven body: unseal writes the members, scry
+/// says the header is lost (exit 5), stdout and mend still write nothing.
+fn assert_restored(d: &Path, name: &str, key: &[&str], probe: &str, probe_bytes: &[u8]) {
+    let scry = sigil(d, &["scry", name]);
+    assert_eq!(scry.status.code(), Some(5), "scry: {}", text(&scry));
+    let st = text(&scry);
+    assert!(st.contains("folder header is lost"), "scry: {st}");
+    let lower = st.to_ascii_lowercase();
+    assert!(
+        !lower.contains("tome head") && !lower.contains("archive"),
+        "scry used forbidden wording: {st}"
+    );
+
+    let _ = std::fs::remove_dir_all(d.join("out"));
+    let _ = std::fs::remove_file(d.join("out"));
+    let mut args = vec!["unseal", "-o", "out"];
+    args.extend_from_slice(key);
+    args.push(name);
+    let un = sigil(d, &args);
+    assert!(
+        un.status.success(),
+        "unseal must restore the folder: {}",
+        text(&un)
+    );
+    let restored = d.join("out").join(probe);
+    assert!(
+        restored.is_file(),
+        "unseal did not write {probe}: {}",
+        text(&un)
+    );
+    assert_eq!(
+        std::fs::read(&restored).expect("read"),
+        probe_bytes,
+        "{probe}"
+    );
+    // Never the old wrong shape: one file (the inner pack) in place of the folder.
+    assert!(
+        d.join("out").is_dir(),
+        "unseal wrote a file instead of a folder"
+    );
+
+    let mut args = vec!["unseal", "-o", "-"];
+    args.extend_from_slice(key);
+    args.push(name);
+    let st = sigil(d, &args);
+    assert!(!st.status.success(), "unseal -o - must refuse");
+    assert!(st.stdout.is_empty(), "unseal -o - wrote to stdout");
+
+    let mend = sigil(d, &["mend", name, "-o", "mended.sg1"]);
+    assert!(
+        !mend.status.success(),
+        "mend must not rewrite a single archive: {}",
+        text(&mend)
+    );
+    assert!(text(&mend).contains("Tome head lost"), "{}", text(&mend));
+    assert!(!d.join("mended.sg1").exists(), "mend wrote output");
+}
+
 /// Every reader refuses the copy, says why, and writes nothing.
 fn assert_refused(d: &Path, name: &str, key: &[&str]) {
     let scry = sigil(d, &["scry", name]);
     assert_eq!(scry.status.code(), Some(2), "scry: {}", text(&scry));
     assert!(text(&scry).contains("Tome head lost"), "{}", text(&scry));
 
+    let _ = std::fs::remove_dir_all(d.join("out"));
+    let _ = std::fs::remove_file(d.join("out"));
     let mut args = vec!["unseal", "-o", "out"];
     args.extend_from_slice(key);
     args.push(name);
@@ -94,17 +155,18 @@ fn assert_refused(d: &Path, name: &str, key: &[&str]) {
 }
 
 #[test]
-fn plain_tome_with_lost_head_is_refused_everywhere() {
+fn plain_tome_with_lost_head_restores_the_folder() {
     let s = common::scratch("tome-head-lost-plain");
     let d = s.path();
     folder(d);
     ok(d, &["seal", "-o", "t.sg1", "f"]);
     let healthy = std::fs::read(d.join("t.sg1")).expect("read");
     assert_eq!(&healthy[..4], b"SGDR");
+    let probe = data(18_000, 6);
     for n in [4usize, 17, 64, 4096] {
         std::fs::write(d.join("t.sg1"), &healthy).expect("write");
         zero_front(d, "t.sg1", n);
-        assert_refused(d, "t.sg1", &[]);
+        assert_restored(d, "t.sg1", &[], "sub/file3.bin", &probe);
     }
     // The healthy copy still opens as the folder.
     std::fs::write(d.join("t.sg1"), &healthy).expect("write");
@@ -118,37 +180,49 @@ fn plain_tome_with_lost_head_is_refused_everywhere() {
 }
 
 #[test]
-fn tome_without_file_details_with_lost_head_is_refused() {
+fn tome_without_file_details_with_lost_head_restores_and_old_layout_is_refused() {
     // `--no-file-details` writes the previous protected layout (v3), and
     // `--old-tome-layout` the oldest (v1, file list outside the repair data). Both carry
     // the same folder header in front of the body, so losing it must be refused too.
     let s = common::scratch("tome-head-lost-no-details");
     let d = s.path();
     folder(d);
-    for (flag, name) in [
-        ("--no-file-details", "nd.sg1"),
-        ("--old-tome-layout", "old.sg1"),
-    ] {
-        ok(d, &["seal", flag, "-o", name, "f"]);
-        let healthy = std::fs::read(d.join(name)).expect("read");
-        assert_eq!(&healthy[..4], b"SGDR", "{flag}");
-        for n in [4usize, 17, 64, 4096] {
-            std::fs::write(d.join(name), &healthy).expect("write");
-            zero_front(d, name, n);
-            assert_refused(d, name, &[]);
-        }
-        // The healthy copy still opens as the folder, without file details.
-        std::fs::write(d.join(name), &healthy).expect("write");
-        let scry = sigil(d, &["scry", name]);
-        assert_eq!(scry.status.code(), Some(0), "{flag}: {}", text(&scry));
-        let back = format!("back-{}", name.trim_end_matches(".sg1"));
-        ok(d, &["unseal", "-o", &back, name]);
-        assert_eq!(
-            std::fs::read(d.join(&back).join("sub/file5.bin")).expect("restored"),
-            data(20_000, 8),
-            "{flag}"
-        );
+    let probe = data(20_000, 8);
+    ok(d, &["seal", "--no-file-details", "-o", "nd.sg1", "f"]);
+    let healthy = std::fs::read(d.join("nd.sg1")).expect("read");
+    assert_eq!(&healthy[..4], b"SGDR");
+    for n in [4usize, 17, 64, 4096] {
+        std::fs::write(d.join("nd.sg1"), &healthy).expect("write");
+        zero_front(d, "nd.sg1", n);
+        assert_restored(d, "nd.sg1", &[], "sub/file5.bin", &probe);
     }
+    std::fs::write(d.join("nd.sg1"), &healthy).expect("write");
+    let scry = sigil(d, &["scry", "nd.sg1"]);
+    assert_eq!(scry.status.code(), Some(0), "{}", text(&scry));
+    ok(d, &["unseal", "-o", "back-nd", "nd.sg1"]);
+    assert_eq!(
+        std::fs::read(d.join("back-nd/sub/file5.bin")).expect("restored"),
+        probe
+    );
+
+    // v1: the list sits in the clear in front of the members; a lost list head is
+    // still refused (this push recovers a proven body pack, not a rebuilt v1 list).
+    ok(d, &["seal", "--old-tome-layout", "-o", "old.sg1", "f"]);
+    let healthy = std::fs::read(d.join("old.sg1")).expect("read");
+    assert_eq!(&healthy[..4], b"SGDR");
+    for n in [4usize, 17, 64, 4096] {
+        std::fs::write(d.join("old.sg1"), &healthy).expect("write");
+        zero_front(d, "old.sg1", n);
+        assert_refused(d, "old.sg1", &[]);
+    }
+    std::fs::write(d.join("old.sg1"), &healthy).expect("write");
+    let scry = sigil(d, &["scry", "old.sg1"]);
+    assert_eq!(scry.status.code(), Some(0), "{}", text(&scry));
+    ok(d, &["unseal", "-o", "back-old", "old.sg1"]);
+    assert_eq!(
+        std::fs::read(d.join("back-old/sub/file5.bin")).expect("restored"),
+        probe
+    );
 }
 
 #[test]
@@ -204,16 +278,17 @@ fn archive_holding_an_old_layout_tome_still_opens_with_a_damaged_front() {
 }
 
 #[test]
-fn chunked_tome_body_with_lost_head_is_refused() {
+fn chunked_tome_body_with_lost_head_restores_the_folder() {
     let s = common::scratch("tome-head-lost-chunked");
     let d = s.path();
     folder(d);
     ok(d, &["seal", "--chunk", "65536", "-o", "t.sg1", "f"]);
     let healthy = std::fs::read(d.join("t.sg1")).expect("read");
+    let probe = data(15_000 + 1_000 * 11, 11 + 3);
     for n in [17usize, 4096] {
         std::fs::write(d.join("t.sg1"), &healthy).expect("write");
         zero_front(d, "t.sg1", n);
-        assert_refused(d, "t.sg1", &[]);
+        assert_restored(d, "t.sg1", &[], "sub/file11.bin", &probe);
     }
     std::fs::write(d.join("t.sg1"), &healthy).expect("write");
     ok(d, &["unseal", "-o", "back", "t.sg1"]);
@@ -221,14 +296,48 @@ fn chunked_tome_body_with_lost_head_is_refused() {
 }
 
 #[test]
-fn warded_tome_with_lost_head_is_refused() {
+fn warded_tome_with_lost_head_restores_the_folder() {
     let s = common::scratch("tome-head-lost-warded");
     let d = s.path();
     folder(d);
     ok(d, &["keygen", "-o", "k.sgk", "--pub-out", "k.pub"]);
     ok(d, &["seal", "--to", "k.pub", "-o", "t.sg1", "f"]);
     zero_front(d, "t.sg1", 64);
-    assert_refused(d, "t.sg1", &["--identity", "k.sgk"]);
+    let probe = data(18_000, 6);
+    assert_restored(
+        d,
+        "t.sg1",
+        &["--identity", "k.sgk"],
+        "sub/file3.bin",
+        &probe,
+    );
+}
+
+#[test]
+fn warded_chunked_tome_body_with_lost_head_restores_the_folder() {
+    let s = common::scratch("tome-head-lost-warded-chunked");
+    let d = s.path();
+    folder(d);
+    ok(d, &["keygen", "-o", "k.sgk", "--pub-out", "k.pub"]);
+    ok(
+        d,
+        &[
+            "seal", "--to", "k.pub", "--chunk", "65536", "-o", "t.sg1", "f",
+        ],
+    );
+    let healthy = std::fs::read(d.join("t.sg1")).expect("read");
+    let probe = data(15_000 + 1_000 * 11, 11 + 3);
+    for n in [17usize, 4096] {
+        std::fs::write(d.join("t.sg1"), &healthy).expect("write");
+        zero_front(d, "t.sg1", n);
+        assert_restored(
+            d,
+            "t.sg1",
+            &["--identity", "k.sgk"],
+            "sub/file11.bin",
+            &probe,
+        );
+    }
 }
 
 #[test]
@@ -251,7 +360,7 @@ fn single_archive_with_damaged_front_still_opens() {
         let _ = std::fs::remove_file(d.join("s.sg1"));
         ok(d, &args);
         let healthy = std::fs::read(d.join("s.sg1")).expect("read");
-        for n in [4usize, 64] {
+        for n in [4usize, 17, 64] {
             std::fs::write(d.join("s.sg1"), &healthy).expect("write");
             zero_front(d, "s.sg1", n);
             let _ = std::fs::remove_file(d.join("out.bin"));
@@ -277,7 +386,7 @@ fn large_file_pack_with_a_damaged_front_still_opens() {
     std::fs::write(d.join("big.bin"), data(9_000_000, 41)).expect("write");
     ok(d, &["seal", "-o", "big.sg1", "big.bin"]);
     let healthy = std::fs::read(d.join("big.sg1")).expect("read");
-    for n in [4usize, 30] {
+    for n in [4usize, 17, 30] {
         std::fs::write(d.join("big.sg1"), &healthy).expect("write");
         zero_front(d, "big.sg1", n);
         let scry = sigil(d, &["scry", "big.sg1"]);

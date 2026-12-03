@@ -3304,16 +3304,38 @@ fn verify_cmd(
             None,
         )?;
     } else if let Some(why) = sigil::damaged_tome_head(&input) {
-        // Never read a Tome with a damaged head as a single archive (it would look repairable).
-        if let Ok(about) = sigil::identify::about(&input) {
-            show_about(
-                about,
-                &input,
-                Some((
-                    sigil::identify::Tone::Bad,
-                    "NOT recoverable from this copy alone".into(),
-                )),
-            );
+        // Never read a Tome with a damaged head as a single archive (it would look
+        // healthy or only lightly damaged). A proven body can still restore the folder
+        // (`sigil unseal`); a v1 list whose head is lost is still not recoverable here.
+        let recoverable = why == sigil::TOME_HEAD_LOST;
+        let tone = if recoverable {
+            sigil::identify::Tone::Warn
+        } else {
+            sigil::identify::Tone::Bad
+        };
+        let lead: String = if recoverable {
+            "the folder header is lost; the folder can still be restored with sigil unseal".into()
+        } else {
+            "NOT recoverable from this copy alone".into()
+        };
+        // The first bytes are gone, so a generic peek would call this a single file.
+        // Keep the Tome title and drop body-pack names so the default view stays
+        // "SIGIL · Tome" with one plain amber fact.
+        if let Ok(mut about) = sigil::identify::about(&input) {
+            about.what = sigil::identify::What::Tome;
+            about.large = None;
+            about.members = None;
+            about.label = None;
+            about.tome_version = None;
+            about.tome_files.clear();
+            show_about(about, &input, Some((tone, lead.clone())));
+        }
+        if recoverable {
+            return Err(hinted_err(
+                lead,
+                vec![format!("sigil unseal -o <folder> {}", input.display())],
+                5,
+            ));
         }
         return Err(hinted_err(
             not_recoverable(&why),
@@ -5300,13 +5322,19 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     || !only.is_empty()
                     || is_dir_pack(&input)
                     || is_constellation_input(&input)
+                    || sigil::damaged_tome_head(&input).is_some_and(|w| w == sigil::TOME_HEAD_LOST)
                 {
                     return Err("-o - streams one file only (not a Tome, constellation, --only, --repair or --mds)".into());
                 }
             }
             // A single-file output is written to a private work path and placed after it
             // opened in full; a Tome checks each file it would place (see Staging).
-            let dir_out = to_stdout || is_dir_pack(&input) || is_constellation_input(&input);
+            let lost_head_folder =
+                sigil::damaged_tome_head(&input).is_some_and(|w| w == sigil::TOME_HEAD_LOST);
+            let dir_out = to_stdout
+                || is_dir_pack(&input)
+                || is_constellation_input(&input)
+                || lost_head_folder;
             let mut outs = sigil::out_guard::Outputs::new(&[&input], force);
             let target = if dir_out {
                 sigil::out_guard::refuse_input(&output, &[&input])?;
@@ -5422,6 +5450,27 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             replace: force,
                         },
                     )?;
+                    if let Some(note) = note {
+                        eprintln!("note: {note}");
+                    }
+                    Ok(format!(
+                        "de-scribed {n} {} → {}",
+                        if n == 1 { "file" } else { "files" },
+                        output.display()
+                    ))
+                } else if let Some((n, note)) = sigil::unseal_lost_head_dir(
+                    &input,
+                    &output,
+                    pass,
+                    &companions,
+                    &only,
+                    &wards,
+                    &identities,
+                    sigil::details::RestoreOpts {
+                        exact_modes,
+                        replace: force,
+                    },
+                )? {
                     if let Some(note) = note {
                         eprintln!("note: {note}");
                     }
@@ -5927,11 +5976,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             // A Tome whose head is lost must not be "mended" into a single archive of
             // its body (or of its first member): that would drop the folder for good.
             let why = sigil::damaged_tome_head(&input).unwrap_or_default();
-            return Err(format!(
-                "could not repair {}: {why}. Nothing was written.",
-                input.display(),
-            )
-            .into());
+            let hint = if why == sigil::TOME_HEAD_LOST_LIST {
+                "Nothing was written.".to_string()
+            } else {
+                format!(
+                    "Nothing was written. If the body is still intact, restore the folder with: sigil unseal -o <folder> {}",
+                    input.display()
+                )
+            };
+            return Err(format!("could not repair {}: {why}. {hint}", input.display(),).into());
         }
         Cmd::Mend { input, .. }
             if sigil::tome_version(&input).is_some_and(|v| !(1..=5).contains(&v)) =>

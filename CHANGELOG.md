@@ -265,13 +265,16 @@
 ### Repair
 
 - A Tome whose first bytes are lost (the 17-byte folder header in front of its body, for
-  example zeroed by a bad sector) no longer opens as one file. Before, `unseal` exited 0 and
-  wrote the body's packed contents instead of the folder, `scry` reported only "needs
-  repair", and `mend` wrote a single archive without the folder header. Now `scry` reports
-  "Tome head lost" (exit 2), and `unseal` (also `-o -`) and `mend` refuse and write nothing.
-  Tested on plain and Warded Tomes in the default layout, with a one-seal or a chunked
-  body, and on a plain `--no-file-details` Tome. Ordinary single archives with a damaged front open as before. Restoring the
-  folder from such a copy is not done yet. No format change.
+  example zeroed by a bad sector) no longer opens as one file. If the body can still be
+  proven (its own hashes and labels), `unseal` restores every member it can verify and
+  writes nothing it cannot; `scry` says the folder header is lost and exits 5; `mend`
+  still refuses to rewrite the copy as a single archive and points at `unseal`. A Warded
+  Tome with a large (chunked) body used to slip past the old "Tome head lost" check:
+  `unseal` exited 0 and wrote the inner pack as one `SGMT` file. That path is closed.
+  A v1 (`--old-tome-layout`) Tome whose list head is lost is still refused. Ordinary
+  single archives with a damaged front open as before. In-memory pack readers
+  (`unseal_bytes_into`, `mend_pack_to`) now use the same bounded resync a standalone
+  large-file pack already had. No format change.
 - The same now holds for an older-layout Tome (`--old-tome-layout`, v1) whose first bytes
   are lost. Before, `scry` found the first surviving member and said "needs repair", and
   `unseal` and `mend` would have returned that one file instead of the folder. Now it is

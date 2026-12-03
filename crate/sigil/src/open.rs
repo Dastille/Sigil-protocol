@@ -1,7 +1,9 @@
 //! Open: De-scribe to temp, launch the usual app, delete when you say you're done.
 
 use crate::keys::Identity;
-use crate::{is_dir_pack, payload_name, unseal_dir_only_keys, unseal_path_keys, Result};
+use crate::{
+    is_dir_pack, payload_name, unseal_dir_only_keys, unseal_lost_head_dir, unseal_path_keys, Result,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,6 +31,23 @@ pub fn run_open_keys(
     fs::create_dir_all(&tmp).map_err(|e| crate::Error::Msg(e.to_string()))?;
     let target = if is_dir_pack(mark) {
         unseal_dir_only_keys(mark, &tmp, pass, &[], only, wards, identities)?;
+        if only.is_empty() {
+            tmp.clone()
+        } else {
+            first_file(&tmp).ok_or_else(|| crate::Error::Msg("nothing extracted".into()))?
+        }
+    } else if unseal_lost_head_dir(
+        mark,
+        &tmp,
+        pass,
+        &[],
+        only,
+        wards,
+        identities,
+        crate::details::RestoreOpts::default(),
+    )?
+    .is_some()
+    {
         if only.is_empty() {
             tmp.clone()
         } else {
