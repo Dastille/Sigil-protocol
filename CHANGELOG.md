@@ -31,6 +31,8 @@
 
 ### Safety
 
+- The repair head-to-head against PAR2 and RAR (roadmap step 7) is published in
+  [docs/REPAIR-HEAD-TO-HEAD.md](docs/REPAIR-HEAD-TO-HEAD.md): where Sigil wins, where it loses, and time and memory.
 - `sigil mend` now repairs a large-file Sigil Archive (over 4 MiB) that has had bytes inserted or
   deleted inside it, or dropped from its front. Before, one inserted or deleted byte in a
   multi-MiB file, or a few hundred bytes dropped from the front, made `mend` refuse. It

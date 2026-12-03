@@ -141,7 +141,7 @@ ordinary layout has failed to produce a pack that mends:
 The `.sg1` format is unchanged and `mend` writes the same pack a clean write would.
 How many shifted spots one part survives is set by that part's own repair data: each
 inserted or deleted run spoils the shard it lands in, so a part opens while that
-count is within its repair shards.
+count is within its repair shards. Measured against PAR2 and RAR in [REPAIR-HEAD-TO-HEAD.md](REPAIR-HEAD-TO-HEAD.md).
 
 ## Guards in new packs
 
