@@ -699,7 +699,7 @@ pub fn about(input: &Path) -> Result<About> {
     Ok(a)
 }
 
-fn piece_facts(path: &Path) -> Option<PieceFacts> {
+pub(crate) fn piece_facts(path: &Path) -> Option<PieceFacts> {
     let mut f = File::open(path).ok()?;
     let size = f.metadata().ok()?.len();
     let mut h = [0u8; 12];

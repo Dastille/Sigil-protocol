@@ -1,5 +1,6 @@
-//! CLI: `sigil doctor --scrub` must fail closed on Frost Rune pieces (`.sgp`), which it
-//! cannot check. It used to report `0 Sigils … 0 clean` and exit 0.
+//! CLI: `sigil doctor --scrub` checks Frost Rune / scatter pieces (`.sgp`) with the
+//! same piece verification as `sigil scry`. A folder of good pieces exits 0; a
+//! damaged piece is UNCORRECTABLE (exit 2) and left as it was.
 mod common;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -23,37 +24,41 @@ fn place_kit(dir: &Path) {
 }
 
 #[test]
-fn scrub_on_frost_kit_root_exits_3_and_says_not_checked() {
+fn scrub_on_frost_kit_root_checks_pieces_and_exits_0() {
     let dir = common::scratch("cli-scrub-frost");
     place_kit(&dir);
     let out = sigil(&dir, &["doctor", "--scrub", "kit"]);
     let text = String::from_utf8_lossy(&out.stdout).to_string();
-    assert_eq!(out.status.code(), Some(3), "{text}");
-    assert!(text.contains("NOT CHECKED"), "{text}");
-    assert!(text.contains("sigil frost mend"), "{text}");
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(!text.contains("NOT CHECKED"), "{text}");
+    assert!(text.contains("piece-000.sgp: ok"), "{text}");
+    assert!(text.contains("pieces"), "{text}");
+    assert!(text.contains("0 uncorrectable"), "{text}");
 }
 
 #[test]
-fn scrub_on_one_frost_drive_folder_exits_3() {
+fn scrub_on_one_frost_drive_folder_checks_pieces_and_exits_0() {
     let dir = common::scratch("cli-scrub-frost-usb");
     place_kit(&dir);
     let out = sigil(&dir, &["doctor", "--scrub", "kit/usb-0"]);
     let text = String::from_utf8_lossy(&out.stdout).to_string();
-    assert_eq!(out.status.code(), Some(3), "{text}");
-    assert!(text.contains("NOT CHECKED"), "{text}");
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(!text.contains("NOT CHECKED"), "{text}");
+    assert!(text.contains(": ok"), "{text}");
 }
 
 #[test]
-fn scrub_mixed_folder_still_scrubs_sg1_then_exits_3() {
+fn scrub_mixed_folder_checks_sg1_and_pieces_and_exits_0() {
     let dir = common::scratch("cli-scrub-frost-mixed");
     place_kit(&dir);
     std::fs::create_dir_all(dir.join("kit/plain")).unwrap();
     std::fs::copy(dir.join("cold.sg1"), dir.join("kit/plain/cold.sg1")).unwrap();
     let out = sigil(&dir, &["doctor", "--scrub", "kit"]);
     let text = String::from_utf8_lossy(&out.stdout).to_string();
-    assert_eq!(out.status.code(), Some(3), "{text}");
+    assert_eq!(out.status.code(), Some(0), "{text}");
     assert!(text.contains("cold.sg1: ok"), "{text}");
-    assert!(text.contains("NOT CHECKED"), "{text}");
+    assert!(text.contains("piece-000.sgp: ok"), "{text}");
+    assert!(!text.contains("NOT CHECKED"), "{text}");
 }
 
 #[test]
