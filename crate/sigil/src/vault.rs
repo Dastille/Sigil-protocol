@@ -2311,6 +2311,17 @@ pub fn format_status(s: &StatusReport) -> String {
     )
 }
 
+/// Default `vault status` line: the live name, tip and drift only. Full paths and
+/// digests stay behind `--details`.
+pub fn format_status_brief(s: &StatusReport) -> String {
+    let name = s
+        .live
+        .file_name()
+        .unwrap_or_else(|| s.live.as_os_str())
+        .to_string_lossy();
+    format!("vault {name}  tip=v{}  drift={}", s.tip, s.drift.label())
+}
+
 pub fn format_versions(chart: &Chart) -> String {
     let ret = match chart.retention {
         RetentionPolicy::Full => "full".to_string(),
@@ -2361,6 +2372,26 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn brief_status_is_the_name_tip_and_drift_only() {
+        let s = StatusReport {
+            live: PathBuf::from("/tmp/secret-dir/notes.txt"),
+            vault_dir: PathBuf::from("/tmp/secret-dir/notes.txt.sigil"),
+            tip: 2,
+            drift: Drift::Changed,
+            live_digest: Some([0xab; 32]),
+            tip_digest: Some([0xcd; 32]),
+            tip_size: Some(12),
+        };
+        let brief = format_status_brief(&s);
+        assert_eq!(brief, "vault notes.txt  tip=v2  drift=changed");
+        assert!(!brief.contains("/tmp"));
+        assert!(!brief.contains("digest"));
+        let full = format_status(&s);
+        assert!(full.contains("/tmp/secret-dir/notes.txt"));
+        assert!(full.contains("tip_digest=") && full.contains("live_digest="));
     }
 
     #[test]
