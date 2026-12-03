@@ -1818,6 +1818,100 @@ pub fn is_damaged_work_pack_or_limit(path: &Path) -> bool {
     !matches!(packhead::recover_path_result(path), Ok(None))
 }
 
+/// Why a large-file pack whose official head is gone cannot be opened as one file.
+/// `locate_header` still finds a later part, and a second header or facet list
+/// sits after that part. `None` when this is not that case, including when the
+/// head can still be rebuilt. Reads only a 1 MiB peek plus a short window after
+/// the first part — never the whole file — so `scry` stays within its memory cap.
+pub fn lost_pack_front(path: &Path) -> Option<String> {
+    if is_work_pack(path) {
+        return None;
+    }
+    // A Tome (intact or with a lost/damaged head) is not a large-file pack.
+    if crate::is_dir_pack(path) || crate::damaged_tome_head(path).is_some() {
+        return None;
+    }
+    let size = std::fs::metadata(path).ok()?.len();
+    if size == 0 {
+        return None;
+    }
+    if !pack_has_later_part(path, size) {
+        return None;
+    }
+    if packhead::recover_path(path).is_some() {
+        return None;
+    }
+    Some(LOST_PACK_FRONT.into())
+}
+
+/// Plain reason shown by `scry` when [`lost_pack_front`] matches. Shorter than the
+/// unseal refusal, and it does not suggest `mend` when this copy cannot be rebuilt.
+pub const LOST_PACK_FRONT: &str =
+    "the front of this large-file pack is damaged; this copy cannot be opened as one file";
+
+/// True when a header in the first megabyte describes one seal, and a second
+/// Sigil header or facet list begins right after that seal's end.
+fn pack_has_later_part(path: &Path, size: u64) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    const PEEK: u64 = 1 << 20;
+    let mut f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(_) => return false,
+    };
+    let mut head = vec![0u8; PEEK.min(size) as usize];
+    if f.read_exact(&mut head).is_err() {
+        return false;
+    }
+    if head.len() >= 4 && head.starts_with(&crate::folder::DIR_MAGIC) {
+        return false;
+    }
+    let Ok((h, prefix, _)) = crate::locate_header(&head) else {
+        return false;
+    };
+    let Some(shards) = (h.n as usize).checked_mul(crate::header::shard_stride(&h)) else {
+        return false;
+    };
+    let Some(body_end) = prefix.checked_add(shards) else {
+        return false;
+    };
+    if body_end as u64 > size {
+        return false;
+    }
+    const TAIL: usize = 8192 + crate::header::KEYSTONE_TRAILER_SIZE;
+    let win = ((size - body_end as u64) as usize).min(TAIL);
+    if win == 0 {
+        return false;
+    }
+    let mut tail = vec![0u8; win];
+    if f.seek(SeekFrom::Start(body_end as u64)).is_err() || f.read_exact(&mut tail).is_err() {
+        return false;
+    }
+    let mut end = crate::header::sgto_spare_len_at(&tail, 0);
+    if crate::header::try_parse_keystone_trailer_at(&tail, end).is_some() {
+        end = end.saturating_add(crate::header::KEYSTONE_TRAILER_SIZE);
+    }
+    if (body_end as u64).saturating_add(end as u64) >= size {
+        return false;
+    }
+    let rest = &tail[end.min(tail.len())..];
+    later_part_magic(rest)
+}
+
+fn later_part_magic(tail: &[u8]) -> bool {
+    let mut i = 0;
+    while i + 4 <= tail.len() {
+        let w = &tail[i..i + 4];
+        let hit = (w == b"SGIL" && crate::header::read_header(&tail[i..]).is_ok())
+            || (w == b"SGEM" && tail.len() >= i + crate::header::HEADER_SIZE)
+            || (w == b"SGFC" && tail.len() >= i + 8 && (tail.len() - i - 8).is_multiple_of(32));
+        if hit {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Stream every chunk star of an SGWK pack into `writer`, verifying each star
 /// (length + SHA-256 in its own header), the SGFC facet true-names when the
 /// trailer is present, and the pack's total length.
