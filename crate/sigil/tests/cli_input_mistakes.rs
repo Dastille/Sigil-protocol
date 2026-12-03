@@ -1,9 +1,10 @@
 //! CLI: the most common input mistakes get a plain message that names the path and says
 //! what to do, with the same exit codes as before: a missing input ("Can't find X. Check
 //! the name", checked before any passphrase prompt), a missing output folder, a folder
-//! where a Sigil file is expected (a Codex points to `sigil doctor`), and a file
-//! that is not a Sigil file at all. A damaged but repairable archive is never reworded:
-//! scry, mend and unseal behave exactly as before on it.
+//! where a Sigil file is expected (a Codex points to `sigil doctor`), an empty or
+//! too-short file, a key or identity file given where a Sigil Archive is expected,
+//! and a file that is not a Sigil file at all. A damaged but repairable archive is
+//! never reworded: scry, mend and unseal behave exactly as before on it.
 mod common;
 use std::fs;
 use std::path::Path;
@@ -303,4 +304,205 @@ fn a_wiped_sigil_file_keeps_its_damage_message() {
         2,
         &["too damaged", "combine them"],
     );
+}
+
+/// Nothing in the output looks like a panic or a raw library / IO error.
+fn assert_plain(args: &[&str], t: &str) {
+    for raw in [
+        "failed to fill whole buffer",
+        "unexpected end of file",
+        "UnexpectedEof",
+        "os error",
+        "thread 'main' panicked",
+        "panicked at",
+    ] {
+        assert!(!t.contains(raw), "{args:?}: raw error {raw:?} in: {t}");
+    }
+}
+
+/// scry / verify / unseal / mend on `name`: same exit 1, every needle, nothing
+/// written, no raw IO.
+fn refuse_as_archive(d: &Path, name: &str, needles: &[&str]) {
+    let cases: [(&[&str], &str); 7] = [
+        (&["scry", name], ""),
+        (&["verify", name], ""),
+        (&["unseal", "-o", "out.bin", name], "out.bin"),
+        (&["mend", "-o", "fixed.sg1", name], "fixed.sg1"),
+        (&["show", name], ""),
+        (&["open", name], ""),
+        (&["scatter", name, "-o", "pieces"], "pieces"),
+    ];
+    for (args, written) in cases {
+        let t = expect(d, args, 1, needles);
+        assert_plain(args, &t);
+        assert!(!t.contains("Keystone"), "{args:?}: damage wording: {t}");
+        assert!(!t.contains("too damaged"), "{args:?}: {t}");
+        if !written.is_empty() {
+            assert!(!d.join(written).exists(), "{args:?} wrote {written}");
+        }
+    }
+}
+
+#[test]
+fn an_empty_file_is_named_as_empty() {
+    let d = common::scratch("mistake-empty");
+    fs::write(d.join("empty.dat"), b"").unwrap();
+    refuse_as_archive(
+        &d,
+        "empty.dat",
+        &["empty.dat is empty, so it is not a Sigil file."],
+    );
+    // doctor / gather were already plain; they still must not leak raw IO.
+    let t = expect(&d, &["doctor", "empty.dat"], 3, &["nothing found"]);
+    assert_plain(&["doctor", "empty.dat"], &t);
+    let t = expect(
+        &d,
+        &["gather", "-o", "rebuilt.sg1", "empty.dat"],
+        1,
+        &["no pieces yet"],
+    );
+    assert_plain(&["gather", "-o", "rebuilt.sg1", "empty.dat"], &t);
+}
+
+#[test]
+fn a_tiny_or_magic_only_file_is_too_short() {
+    let d = common::scratch("mistake-tiny");
+    fs::write(d.join("onebyte"), b"x").unwrap();
+    refuse_as_archive(&d, "onebyte", &["onebyte is too short to be a Sigil file."]);
+    fs::write(d.join("three"), b"ABC").unwrap();
+    refuse_as_archive(&d, "three", &["three is too short to be a Sigil file."]);
+    fs::write(d.join("magic-only"), b"SGIL").unwrap();
+    refuse_as_archive(
+        &d,
+        "magic-only",
+        &["magic-only is too short to be a Sigil file."],
+    );
+    let t = expect(&d, &["doctor", "onebyte"], 3, &["nothing found"]);
+    assert_plain(&["doctor", "onebyte"], &t);
+    let t = expect(
+        &d,
+        &["gather", "-o", "rebuilt.sg1", "onebyte"],
+        1,
+        &["no pieces yet"],
+    );
+    assert_plain(&["gather", "-o", "rebuilt.sg1", "onebyte"], &t);
+}
+
+#[test]
+fn a_key_file_is_named_as_an_identity_not_an_archive() {
+    let d = common::scratch("mistake-key");
+    expect(&d, &["keygen", "-o", "me.sgk"], 0, &[]);
+    assert!(d.join("me.sgk").is_file());
+    assert!(d.join("me.sgk.pub").is_file());
+    refuse_as_archive(
+        &d,
+        "me.sgk",
+        &[
+            "me.sgk is a key/identity file, not a Sigil Archive.",
+            "Use --identity me.sgk when you open a file sealed to it.",
+        ],
+    );
+    refuse_as_archive(
+        &d,
+        "me.sgk.pub",
+        &[
+            "me.sgk.pub is a key/identity file, not a Sigil Archive.",
+            "Use --to me.sgk.pub when you seal a file to it.",
+        ],
+    );
+    // Content, not the name: a renamed secret key is still a key file.
+    fs::copy(d.join("me.sgk"), d.join("secret.bin")).unwrap();
+    refuse_as_archive(
+        &d,
+        "secret.bin",
+        &[
+            "secret.bin is a key/identity file, not a Sigil Archive.",
+            "Use --identity secret.bin when you open a file sealed to it.",
+        ],
+    );
+    // A real archive named like a key is still an archive.
+    fs::write(
+        d.join("note.txt"),
+        b"hello from a real seal
+",
+    )
+    .unwrap();
+    expect(&d, &["inscribe", "-o", "looks.sgk", "note.txt"], 0, &[]);
+    expect(&d, &["scry", "looks.sgk"], 0, &[]);
+    let t = expect(&d, &["doctor", "me.sgk"], 3, &["nothing found"]);
+    assert_plain(&["doctor", "me.sgk"], &t);
+    let t = expect(
+        &d,
+        &["gather", "-o", "rebuilt.sg1", "me.sgk"],
+        1,
+        &["no pieces yet"],
+    );
+    assert_plain(&["gather", "-o", "rebuilt.sg1", "me.sgk"], &t);
+}
+
+#[test]
+fn a_folder_and_a_missing_path_stay_plain_and_write_nothing() {
+    let d = common::scratch("mistake-plain-already");
+    fs::create_dir(d.join("adir")).unwrap();
+    for (args, code, needle) in [
+        (vec!["scry", "adir"], 1, "is a folder, not a file"),
+        (vec!["verify", "adir"], 1, "is a folder, not a file"),
+        (
+            vec!["unseal", "-o", "out.bin", "adir"],
+            1,
+            "is a folder, not a file",
+        ),
+        (
+            vec!["mend", "-o", "fixed.sg1", "adir"],
+            1,
+            "is a folder, not a file",
+        ),
+        (vec!["scry", "gone.sg1"], 1, "Can't find gone.sg1"),
+        (vec!["verify", "gone.sg1"], 1, "Can't find gone.sg1"),
+        (
+            vec!["unseal", "-o", "out.bin", "gone.sg1"],
+            1,
+            "Can't find gone.sg1",
+        ),
+        (
+            vec!["mend", "-o", "fixed.sg1", "gone.sg1"],
+            1,
+            "Can't find gone.sg1",
+        ),
+        (vec!["doctor", "adir"], 3, "nothing found"),
+        (vec!["doctor", "gone.sg1"], 3, "nothing found"),
+        (
+            vec!["gather", "-o", "rebuilt.sg1", "adir"],
+            1,
+            "no pieces yet",
+        ),
+        (
+            vec!["gather", "-o", "rebuilt.sg1", "gone.sg1"],
+            1,
+            "no pieces yet",
+        ),
+        (vec!["show", "gone.sg1"], 1, "Can't find gone.sg1"),
+        (vec!["open", "gone.sg1"], 1, "Can't find gone.sg1"),
+        (vec!["open", "adir"], 1, "is a folder, not a file"),
+        (
+            vec!["scatter", "-o", "pieces", "gone.sg1"],
+            1,
+            "Can't find gone.sg1",
+        ),
+        (
+            vec!["scatter", "-o", "pieces", "adir"],
+            1,
+            "is a folder, not a file",
+        ),
+    ] {
+        let t = expect(&d, &args, code, &[needle]);
+        assert_plain(&args, &t);
+        assert!(!d.join("out.bin").exists(), "{args:?} wrote out.bin");
+        assert!(!d.join("fixed.sg1").exists(), "{args:?} wrote fixed.sg1");
+        assert!(
+            !d.join("rebuilt.sg1").exists(),
+            "{args:?} wrote rebuilt.sg1"
+        );
+        assert!(!d.join("pieces").exists(), "{args:?} wrote pieces");
+    }
 }

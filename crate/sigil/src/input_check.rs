@@ -1,12 +1,14 @@
 //! Plain messages for the most common input mistakes: a file name that does not exist, a
-//! folder where a file is expected (and a Codex in particular), and a file that is not a
+//! folder where a file is expected (and a Codex in particular), an empty or too-short file,
+//! a key or identity file given where a Sigil Archive is expected, and a file that is not a
 //! Sigil Archive at all.
 //!
 //! These only describe a mistake; they never decide whether an archive can be opened or
-//! repaired. The CLI checks [`missing`] before it asks for any passphrase, and uses
-//! [`folder`] and [`not_a_sigil`] only to reword an error the normal read already returned.
+//! repaired. The CLI checks [`missing`], [`identity_as_archive`] and [`too_short`] before
+//! it asks for any passphrase, and uses those (plus [`folder`] and [`not_a_sigil`]) to
+//! reword an error the normal read already returned so a raw IO string is never shown.
 //! Every probe here is bounded: at most [`NEARBY_SCAN_MAX`] folder entries and
-//! [`PROBE_BYTES`] bytes from each end of a file.
+//! [`PROBE_BYTES`] bytes from each end of a file (identity detection reads at most 4 bytes).
 
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -20,6 +22,14 @@ pub const NEARBY_SHOWN_MAX: usize = 3;
 
 /// Bytes read from the start and from the end of a file when looking for Sigil markers.
 pub const PROBE_BYTES: u64 = 1024 * 1024;
+
+/// Size of a Sigil (or identity) magic. A file this short, or shorter, cannot be a
+/// Sigil Archive (the header, and any Keystone spare, are longer).
+pub const MAGIC_LEN: u64 = 4;
+
+/// The raw `std::io::Read::read_exact` error when a file ends before a header buffer
+/// is filled. Never shown to a person; [`too_short`] rewords it.
+pub const FILL_BUFFER: &str = "failed to fill whole buffer";
 
 /// The read error when no header and no spare copy of it (Keystone, trailer, Ember) was
 /// found. A file that gives this and has no Sigil marker is worded by [`not_a_sigil`].
@@ -164,6 +174,72 @@ pub fn folder(path: &Path) -> Option<(String, Vec<String>)> {
                 word(path)
             ),
         ],
+    ))
+}
+
+/// "{name} is empty, so it is not a Sigil file." or "{name} is too short to be a
+/// Sigil file." when `path` is a regular file of at most [`MAGIC_LEN`] bytes.
+/// `None` when the path is missing, a folder, or longer (a longer empty-looking
+/// file may still be a wiped archive; that is not decided here).
+pub fn too_short(path: &Path) -> Option<String> {
+    if path.as_os_str().is_empty() || path.as_os_str() == "-" {
+        return None;
+    }
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let n = meta.len();
+    if n == 0 {
+        Some(format!(
+            "{} is empty, so it is not a Sigil file.",
+            shown(path)
+        ))
+    } else if n <= MAGIC_LEN {
+        Some(format!("{} is too short to be a Sigil file.", shown(path)))
+    } else {
+        None
+    }
+}
+
+/// Four-byte magics of a Sigil key or identity file (plain, public, passphrase-
+/// protected, or passkey-wrapped). Peeked only; the file is not unlocked.
+const IDENTITY_MAGICS: [[u8; 4]; 4] = [
+    crate::keys::ID_MAGIC,
+    crate::keys::PUB_MAGIC,
+    crate::passid::SGKP_MAGIC,
+    crate::passkey::SGKW_MAGIC,
+];
+
+/// "{name} is a key/identity file, not a Sigil Archive." plus one short pointer,
+/// when the file starts with an identity magic. `None` when the path cannot be
+/// peeked or is some other kind of file. Never follows a symlink to a new target
+/// beyond opening the given path; reads at most 4 bytes.
+pub fn identity_as_archive(path: &Path) -> Option<String> {
+    if path.as_os_str().is_empty() || path.as_os_str() == "-" {
+        return None;
+    }
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mut mag = [0u8; 4];
+    let n = fs::File::open(path).ok()?.read(&mut mag).ok()?;
+    if n < 4 {
+        return None;
+    }
+    if !IDENTITY_MAGICS.contains(&mag) {
+        return None;
+    }
+    let name = shown(path);
+    let use_it = word(path);
+    let pointer = if mag == crate::keys::PUB_MAGIC {
+        format!("Use --to {use_it} when you seal a file to it.")
+    } else {
+        format!("Use --identity {use_it} when you open a file sealed to it.")
+    };
+    Some(format!(
+        "{name} is a key/identity file, not a Sigil Archive. {pointer}"
     ))
 }
 
@@ -370,6 +446,53 @@ mod tests {
         let p = d.join("renamed.jpg");
         fs::write(&p, &wiped).unwrap();
         assert!(not_a_sigil(&p).is_none());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn empty_and_tiny_files_are_too_short() {
+        let d = scratch("short");
+        fs::write(d.join("empty"), b"").unwrap();
+        let m = too_short(&d.join("empty")).unwrap();
+        assert!(m.contains("is empty, so it is not a Sigil file."), "{m}");
+        fs::write(d.join("one"), b"x").unwrap();
+        let m = too_short(&d.join("one")).unwrap();
+        assert!(m.contains("is too short to be a Sigil file."), "{m}");
+        fs::write(d.join("four"), b"SGIL").unwrap();
+        let m = too_short(&d.join("four")).unwrap();
+        assert!(m.contains("is too short to be a Sigil file."), "{m}");
+        fs::write(d.join("five"), b"SGIL!").unwrap();
+        assert!(too_short(&d.join("five")).is_none());
+        assert!(too_short(&d).is_none());
+        assert!(too_short(&d.join("gone")).is_none());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn identity_magics_are_named_as_a_key_file() {
+        let d = scratch("id");
+        for (name, mag, needle) in [
+            ("me.sgk", crate::keys::ID_MAGIC, "--identity"),
+            ("me.pub", crate::keys::PUB_MAGIC, "--to"),
+            ("me.sgkp", crate::passid::SGKP_MAGIC, "--identity"),
+            ("me.sgkw", crate::passkey::SGKW_MAGIC, "--identity"),
+        ] {
+            let mut b = mag.to_vec();
+            b.extend_from_slice(&[1, 0, 0, 0]);
+            fs::write(d.join(name), &b).unwrap();
+            let m = identity_as_archive(&d.join(name)).unwrap();
+            assert!(
+                m.contains("is a key/identity file, not a Sigil Archive"),
+                "{m}"
+            );
+            assert!(m.contains(needle), "{name}: {m}");
+            assert!(!m.contains("Keystone"), "{m}");
+            assert!(!m.contains(FILL_BUFFER), "{m}");
+        }
+        fs::write(d.join("plain.bin"), b"hello world").unwrap();
+        assert!(identity_as_archive(&d.join("plain.bin")).is_none());
+        fs::write(d.join("empty"), b"").unwrap();
+        assert!(identity_as_archive(&d.join("empty")).is_none());
         fs::remove_dir_all(&d).unwrap();
     }
 }
