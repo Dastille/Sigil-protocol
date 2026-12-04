@@ -702,7 +702,11 @@ mod tests {
             digest: [n as u8; 32],
             size: 10 + n as u64,
             time: 1_700_000_000 + n as u64,
-            modes: if n % 2 == 0 { Some([7u8; 32]) } else { None },
+            modes: if n.is_multiple_of(2) {
+                Some([7u8; 32])
+            } else {
+                None
+            },
             file: [9u8; 32],
             to: [3u8; 32],
         }
@@ -812,6 +816,10 @@ mod tests {
         let (a, _, _, _) = chain();
         let t = a.to_text();
         assert!(reparse(&t.to_uppercase()).is_err());
+        let last = t.lines().last().expect("line");
+        let sig_at = last.find(" sig=").expect("sig") + 5;
+        let upper = format!("{}{}", &last[..sig_at], last[sig_at..].to_uppercase());
+        assert!(reparse(&t.replace(last, &upper)).is_err(), "upper-case hex");
         assert!(reparse(&t.replace("entry=2 ", "entry=02 ")).is_err());
         assert!(reparse(&t.replace("entry=2 ", "entry=+2 ")).is_err());
         assert!(reparse(&t.replace(" op=start", "  op=start")).is_err());
@@ -877,19 +885,18 @@ mod tests {
         assert!(msg.contains("v3") && msg.contains("not a writer"), "{msg}");
     }
 
+    type Row = (u32, String, Key, u64, u64, Option<Key>);
+
     #[test]
     fn chart_must_match_the_signed_versions() {
         let (_, r, _, _) = chain();
         let v1 = sv(1);
         let v2 = sv(2);
-        let mk = |v: &SignedVersion| -> (u32, String, Key, u64, u64, Option<Key>) {
-            (v.n, v.seal.clone(), v.digest, v.size, v.time, v.modes)
-        };
+        let mk =
+            |v: &SignedVersion| -> Row { (v.n, v.seal.clone(), v.digest, v.size, v.time, v.modes) };
         let rows = [mk(&v1), mk(&v2)];
-        let view = |rows: &[(u32, String, Key, u64, u64, Option<Key>)]| -> Vec<(u32, String, Key, u64, u64, Option<Key>)> {
-            rows.to_vec()
-        };
-        let as_chart = |rows: &[(u32, String, Key, u64, u64, Option<Key>)]| -> Result<()> {
+        let view = |rows: &[Row]| -> Vec<Row> { rows.to_vec() };
+        let as_chart = |rows: &[Row]| -> Result<()> {
             let cvs: Vec<ChartVersion<'_>> = rows
                 .iter()
                 .map(|(n, s, d, z, t, m)| ChartVersion {
@@ -947,7 +954,10 @@ mod tests {
             recipients_digest(&[a.clone(), b.clone()]),
             recipients_digest(&[b.clone(), a.clone()])
         );
-        assert_ne!(recipients_digest(&[a.clone()]), recipients_digest(&[a, b]));
+        assert_ne!(
+            recipients_digest(std::slice::from_ref(&a)),
+            recipients_digest(&[a, b])
+        );
         assert_ne!(recipients_digest(&[]), [0u8; 32]);
     }
 

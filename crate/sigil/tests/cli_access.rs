@@ -695,8 +695,6 @@ fn recipient_edits_and_history_changes_are_refused() {
     let chart = codex(&d).join("CHART");
     let good_chart = fs::read_to_string(&chart).expect("r");
     // a reader adds a key to the remembered recipients by hand
-    let eve = ok(&d, &["vault", "recipients", "notes"]);
-    let _ = eve;
     let line = good_chart
         .lines()
         .find(|l| l.starts_with("to="))
@@ -704,13 +702,7 @@ fn recipient_edits_and_history_changes_are_refused() {
     let eve_tok = {
         // a recipient token from a scratch vault sealed to eve
         let side = common::scratch("access-policy-eve");
-        for k in ["eve"] {
-            fs::copy(
-                d.join(format!("{k}.sgk.pub")),
-                side.join(format!("{k}.sgk.pub")),
-            )
-            .expect("cp");
-        }
+        fs::copy(d.join("eve.sgk.pub"), side.join("eve.sgk.pub")).expect("cp");
         fs::write(side.join("x.txt"), b"x").expect("w");
         ok(&side, &["vault", "track", "x.txt", "--to", "eve.sgk.pub"]);
         let c = fs::read_to_string(side.join("x.txt.sigil/CHART")).expect("r");
