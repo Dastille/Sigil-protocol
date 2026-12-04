@@ -932,6 +932,8 @@ fn commit_into(
                 size: tip.size,
                 skipped: true,
                 note: None,
+                signed_by: None,
+                head: None,
             });
         }
     }
@@ -981,6 +983,8 @@ fn commit_into(
         size: total,
         skipped: false,
         note: None,
+        signed_by: None,
+        head: None,
     })
 }
 
@@ -1115,6 +1119,7 @@ pub fn versions(path: &Path) -> Result<Chart> {
         kind: ChartKind::Folder,
         recipients: Vec::new(),
         plain_ok: false,
+        signed: false,
     })
 }
 

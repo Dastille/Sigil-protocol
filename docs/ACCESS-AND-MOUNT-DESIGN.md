@@ -1,6 +1,10 @@
-# Per-key access rights and a read-only Windows mount: design options (decision pending)
+# Per-key access rights and a read-only Windows mount: design options
 
-**Status: design only. No code, no format change and no new command is part of this note.
+**Status: the open questions were decided on 2026-12-04 (section 14). Tier A is built as
+`sigil vault access` ([ACCESS-RIGHTS.md](ACCESS-RIGHTS.md)); the rest of this note is still
+design only. The original status line follows.**
+
+**Status (as first written): design only. No code, no format change and no new command is part of this note.
 Everything it proposes is additive and opt-in. Statements about the current code were read in
 the source at the commit this note was written against; anything that was not checked is marked
 "unverified".**
@@ -447,6 +451,30 @@ exit non-zero, name the path or version, and write nothing to the destination.
 6. Outside review of the signed-chain composition before any release that includes Tier A.
 
 ## 14. Open questions
+
+**Decided 2026-12-04** (revisit only if the code proves one wrong):
+
+1. Rights: Read, Write and Admin now; List (names without contents) only with Tier B.
+   "Execute" is not a program-run right, because Sigil never runs anything; the user
+   documents say so.
+2. Tier A first, then a Tier B prototype as a later slice, per file. Revocation cannot
+   un-read what a key already read; documented.
+3. Windows: a later slice. The shared core first (testable on Linux), then the WinFsp
+   adapter when a Windows machine is available.
+4. A Windows test machine is not needed for Tier A; not asked for now.
+5. Anchor: a pinned head (hash of the newest entry) supplied by the reader. The default is
+   detection only; without a pin, cutting short is reported "not checkable", never "ok".
+6. Signing without encryption (an unlocked vault with writers) is allowed.
+7. and 8. The Windows name escape and collisions belong to the Windows slice.
+9. Review: a hostile self-review first, then outside checks of the items listed in
+   [ACCESS-RIGHTS.md](ACCESS-RIGHTS.md#review-still-needed).
+
+Built differently from section 4: the signed list is its own file (`ACCESS`) beside the
+`CHART`, not added `CHART` lines, because an older build rewrites the `CHART` and would drop
+them silently; a version entry also signs the seal file's SHA-256 and the recipient list.
+
+The questions as first asked:
+
 
 1. Which rights are wanted: Read, Write, Admin, plus List (names without contents) from Tier B?
    Is it acceptable that "execute" is not a program-run right (section 3)?

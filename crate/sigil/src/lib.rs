@@ -13,6 +13,7 @@
 //! progress stage) stays valid even if another thread panicked mid-update.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #![deny(clippy::undocumented_unsafe_blocks)]
+pub mod access;
 mod attest;
 mod boot;
 pub mod card;
@@ -210,6 +211,13 @@ pub use tome_guard::{
     LOST_HEAD_LIST as TOME_HEAD_LOST_LIST,
 };
 pub use vault::tip_seal_path as vault_tip_seal_path;
+pub use vault::{
+    access_change as vault_access_change, access_report as vault_access_report,
+    access_start as vault_access_start,
+    commit_from_export_signed as vault_commit_from_export_signed,
+    commit_signed as vault_commit_signed, format_access as vault_format_access,
+    AccessChange as VaultAccessChange, AccessReport as VaultAccessReport,
+};
 pub use vault::{
     cold_here as vault_cold_here, commit_ex as vault_commit_ex,
     commit_from_export_ex as vault_commit_from_export_ex, export as vault_export,
