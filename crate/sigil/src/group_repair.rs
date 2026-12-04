@@ -44,7 +44,12 @@ pub(crate) const CELL: usize = 512;
 /// Size of one copy of the section head on disk.
 pub(crate) const HEAD_LEN: usize = 512;
 /// Slice size of a full group.
+#[cfg(not(test))]
 pub(crate) const SLICE_FULL: u32 = 256 * 1024;
+/// Unit tests use small slices so a few-MB pack has several groups (the size is recorded
+/// in the section head and checked, so such packs never open in a normal build).
+#[cfg(test)]
+pub(crate) const SLICE_FULL: u32 = 4 * 1024;
 /// Largest data region accepted (1 PiB): bounds every count derived from it.
 const MAX_DATA: u64 = 1 << 50;
 
@@ -563,6 +568,8 @@ fn read_exact_at(f: &mut File, off: u64, buf: &mut [u8]) -> bool {
 
 /// Bytes scanned when the section head copies at the end are gone (a cut-off end).
 const SCAN_BLOCK: usize = 1 << 20;
+/// Most section-magic matches the backward scan checks before refusing the copy.
+const MAX_SCAN_HITS: u32 = 4096;
 
 /// Find the section of the pack in `f` (length `len`). Tries the head copy at the end of
 /// the file first, then (bounded by the file size, one pass) the first copy anywhere.
@@ -586,6 +593,7 @@ pub(crate) fn locate(f: &mut File, len: u64, head_v3: bool) -> Result<Option<Loc
     let mut block = vec![0u8; SCAN_BLOCK + HEAD_LEN];
     let mut end = len;
     let mut rounds = 0u64;
+    let mut hits = 0u32;
     // The section is never more than half of a pack as written; a copy that lost up to
     // three quarters of its bytes still has its section start in the last part scanned.
     let floor = len.saturating_sub((len / 4).saturating_mul(3).saturating_add(1 << 20));
@@ -602,6 +610,12 @@ pub(crate) fn locate(f: &mut File, len: u64, head_v3: bool) -> Result<Option<Loc
         let mut i = take.saturating_sub(16);
         loop {
             if block[i..i + 16] == SECTION_MAGIC && i + HEAD_LEN <= take {
+                hits += 1;
+                if hits > MAX_SCAN_HITS {
+                    return Err(msg(
+                        "group repair: too many look-alike section heads; refusing this copy",
+                    ));
+                }
                 if let Some(geo) = Geo::parse_head(&block[i..i + HEAD_LEN]) {
                     let at = start + i as u64;
                     let shift = at as i64 - geo.section_start() as i64;
@@ -724,7 +738,10 @@ pub(crate) struct GroupView {
     len: u64,
     loc: Located,
     state: Vec<GState>,
-    scratch: Option<(crate::staging::TempFile, File)>,
+    /// Repaired groups (sparse, at their data offsets). On Unix the name is removed as soon
+    /// as the file is open, so nothing is left behind even when a cached view is never
+    /// dropped.
+    scratch: Option<(Option<crate::staging::TempFile>, File)>,
     cands: Vec<i64>,
     pub(crate) report: GroupRepairReport,
 }
@@ -1048,6 +1065,13 @@ impl GroupView {
                 .write(true)
                 .open(t.path())
                 .map_err(io)?;
+            #[cfg(unix)]
+            let t = {
+                drop(t);
+                None
+            };
+            #[cfg(not(unix))]
+            let t = Some(t);
             self.scratch = Some((t, f));
         }
         let mut sym = vec![vec![0u8; sl]; n];
@@ -1298,6 +1322,310 @@ mod tests {
                     assert!(grs.is_codeword(&z));
                 }
             }
+        }
+    }
+
+    // ---- packs built with the test slice size (several groups in a few MB) ----
+
+    use std::path::PathBuf;
+
+    const PLAIN: usize = 3_000_000;
+    const CHUNK: u32 = 512 * 1024;
+
+    fn plain(seed: u64) -> Vec<u8> {
+        let mut r = R(seed | 1);
+        (0..PLAIN).map(|_| r.next() as u8).collect()
+    }
+
+    /// A version-3 pack of `plain(seed)` in `dir`; returns (pack path, plaintext).
+    fn pack(dir: &Path, name: &str, mode: crate::Mode, pass: Option<&str>, seed: u64) -> (PathBuf, Vec<u8>) {
+        let p = plain(seed);
+        let src = dir.join(format!("{name}.bin"));
+        std::fs::write(&src, &p).unwrap();
+        let out = dir.join(format!("{name}.sg1"));
+        crate::inscribe_path_group_to(&src, &out, mode, pass, "", &[], CHUNK, 0, &[]).unwrap();
+        (out, p)
+    }
+
+    fn geo_of(bytes: &[u8]) -> Geo {
+        Geo::parse_head(&bytes[bytes.len() - HEAD_LEN..]).unwrap()
+    }
+
+    /// Unseal `bytes` (written to `dir/x.sg1`): `Some(plain)` or `None` (refused). A refusal
+    /// must leave no output behind.
+    fn open_bytes(dir: &Path, bytes: &[u8], pass: Option<&str>) -> Option<Vec<u8>> {
+        let x = dir.join("x.sg1");
+        let o = dir.join("x.out");
+        let _ = std::fs::remove_file(&o);
+        std::fs::write(&x, bytes).unwrap();
+        match crate::work::unseal_path(&x, &o, pass, &[]) {
+            Ok(_) => Some(std::fs::read(&o).unwrap()),
+            Err(_) => {
+                assert!(!o.exists(), "a refused open left output behind");
+                None
+            }
+        }
+    }
+
+    /// Never wrong output: either the original or a refusal.
+    fn never_wrong(got: &Option<Vec<u8>>, want: &[u8], what: &str) {
+        if let Some(g) = got {
+            assert!(g.as_slice() == want, "{what}: WRONG output");
+        }
+    }
+
+    fn rng_fill(b: &mut [u8], r: &mut R) {
+        for x in b.iter_mut() {
+            *x = r.next() as u8;
+        }
+    }
+
+    #[test]
+    fn several_groups_round_trip_and_repair_bursts_across_group_edges() {
+        let d = crate::test_tmp::scratch("gr-groups");
+        for mode in [crate::Mode::Reflection, crate::Mode::Seal] {
+            let (p, want) = pack(d.path(), "a", mode, None, 7);
+            let bytes = std::fs::read(&p).unwrap();
+            let geo = geo_of(&bytes);
+            assert!(geo.groups() >= 3, "groups {}", geo.groups());
+            assert_eq!(bytes[..5], *b"SGWK\x03");
+            assert_eq!(open_bytes(d.path(), &bytes, None).as_deref(), Some(&want[..]));
+            // A burst of 10% of the pack straddling the first group edge.
+            let mut b = bytes.clone();
+            let edge = geo.group_data() as usize;
+            let n = bytes.len() / 10;
+            let mut r = R(3);
+            rng_fill(&mut b[edge - n / 2..edge + n / 2], &mut r);
+            let got = open_bytes(d.path(), &b, None);
+            assert_eq!(got.as_deref(), Some(&want[..]), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn parity_bit_flips_never_change_output_and_are_reported() {
+        let d = crate::test_tmp::scratch("gr-parflip");
+        let (p, want) = pack(d.path(), "a", crate::Mode::Reflection, None, 9);
+        let mut b = std::fs::read(&p).unwrap();
+        let geo = geo_of(&b);
+        let ss = geo.section_start() as usize;
+        let mut r = R(11);
+        for _ in 0..2000 {
+            let i = ss + (r.next() as usize) % (b.len() - ss);
+            b[i] ^= 1 << (r.next() % 8);
+        }
+        assert_eq!(open_bytes(d.path(), &b, None).as_deref(), Some(&want[..]));
+        let x = d.path().join("x.sg1");
+        let src = crate::packhead::FileSrc::open(&x).unwrap();
+        // Every part reads back clean, but the section is damaged: a mend is due.
+        let f = src.group_findings().unwrap();
+        assert!(f.is_some_and(|t| t.contains("cross-chunk repair data")));
+    }
+
+    #[test]
+    fn heavy_data_bit_rot_is_repaired_or_refused_never_wrong() {
+        let d = crate::test_tmp::scratch("gr-rot");
+        let (p, want) = pack(d.path(), "a", crate::Mode::Reflection, None, 13);
+        let bytes = std::fs::read(&p).unwrap();
+        for (rate, must) in [(1000usize, true), (100, true), (20, false)] {
+            let mut b = bytes.clone();
+            let mut r = R(rate as u64);
+            for _ in 0..b.len() / rate {
+                let i = (r.next() as usize) % b.len();
+                b[i] ^= 1 << (r.next() % 8);
+            }
+            let got = open_bytes(d.path(), &b, None);
+            never_wrong(&got, &want, "bit rot");
+            if must {
+                assert!(got.is_some(), "1/{rate} bit rot not repaired");
+            }
+        }
+    }
+
+    /// Damage group 0's data so repair has to use the section.
+    fn hurt_group0(b: &mut [u8], geo: &Geo) {
+        let n = (geo.group_len(0) / 20) as usize;
+        let mut r = R(99);
+        rng_fill(&mut b[4096..4096 + n], &mut r);
+    }
+
+    #[test]
+    fn forged_parity_with_matching_checksums_never_makes_wrong_output() {
+        let d = crate::test_tmp::scratch("gr-forge");
+        let (p, want) = pack(d.path(), "a", crate::Mode::Reflection, None, 17);
+        let mut b = std::fs::read(&p).unwrap();
+        let geo = geo_of(&b);
+        let g = 0u64;
+        let sl = geo.slice(g) as usize;
+        let cells = geo.cells(g);
+        let mut r = R(5);
+        let mut table = b[geo.table_pos(g) as usize..][..geo.table_len(g) as usize].to_vec();
+        for s in geo.d()..geo.d() + geo.q() {
+            let (off, _) = geo.slice_pos(g, s);
+            let off = off as usize;
+            rng_fill(&mut b[off..off + sl], &mut r);
+            for c in 0..cells {
+                let a = off + c as usize * CELL;
+                let crc = cell_crc(&geo.pack_id, g, s, c, &b[a..a + CELL]);
+                let t = (s as u64 * cells + c) as usize * 4;
+                table[t..t + 4].copy_from_slice(&crc.to_le_bytes());
+            }
+        }
+        let (t1, t2) = (geo.table_pos(g) as usize, geo.table_copy_pos(g) as usize);
+        b[t1..t1 + table.len()].copy_from_slice(&table);
+        b[t2..t2 + table.len()].copy_from_slice(&table);
+        // Intact data: still opens (forged parity is never needed).
+        assert_eq!(open_bytes(d.path(), &b, None).as_deref(), Some(&want[..]));
+        // Damaged data: repair from forged parity must be refused, not believed.
+        hurt_group0(&mut b, &geo);
+        let got = open_bytes(d.path(), &b, None);
+        never_wrong(&got, &want, "forged parity");
+        assert!(got.is_none());
+    }
+
+    #[test]
+    fn swapped_replayed_or_reordered_repair_data_is_refused_or_ignored() {
+        let d = crate::test_tmp::scratch("gr-swap");
+        let (p, want) = pack(d.path(), "a", crate::Mode::Reflection, None, 21);
+        let (q, _) = pack(d.path(), "b", crate::Mode::Reflection, None, 21);
+        let a = std::fs::read(&p).unwrap();
+        let other = std::fs::read(&q).unwrap();
+        let geo = geo_of(&a);
+        assert_eq!(a.len(), other.len());
+        let ss = geo.section_start() as usize;
+        let r0 = geo.table_pos(0) as usize;
+        let rl = geo.record_len(0) as usize;
+        let mut cases: Vec<(&str, Vec<u8>)> = Vec::new();
+        // The section of another pack of the same file (other pack id).
+        let mut s1 = a.clone();
+        s1[ss..].copy_from_slice(&other[ss..]);
+        cases.push(("swapped section", s1));
+        // Group 1's record replayed over group 0's.
+        let mut s2 = a.clone();
+        s2.copy_within(r0 + rl..r0 + 2 * rl, r0);
+        cases.push(("replayed record", s2));
+        // Records of groups 0 and 1 exchanged.
+        let mut s3 = a.clone();
+        let g0 = a[r0..r0 + rl].to_vec();
+        s3.copy_within(r0 + rl..r0 + 2 * rl, r0);
+        s3[r0 + rl..r0 + 2 * rl].copy_from_slice(&g0);
+        cases.push(("reordered records", s3));
+        for (what, b) in cases {
+            // Intact data still opens: wrong repair data is not used.
+            assert_eq!(open_bytes(d.path(), &b, None).as_deref(), Some(&want[..]), "{what}");
+            let mut h = b.clone();
+            hurt_group0(&mut h, &geo);
+            let got = open_bytes(d.path(), &h, None);
+            never_wrong(&got, &want, what);
+            assert!(got.is_none(), "{what}: repaired from someone else's parity");
+        }
+        // Mend binds a fresh section to the pack's own id: identical to the original.
+        let mut s1 = a.clone();
+        s1[ss..].copy_from_slice(&other[ss..]);
+        let x = d.path().join("sw.sg1");
+        std::fs::write(&x, &s1).unwrap();
+        let m = d.path().join("sw-m.sg1");
+        crate::work::mend_pack_path(&x, &m, false).unwrap();
+        assert!(std::fs::read(&m).unwrap() == a);
+    }
+
+    #[test]
+    fn forged_lengths_and_head_fields_never_make_wrong_output() {
+        let d = crate::test_tmp::scratch("gr-len");
+        let (p, want) = pack(d.path(), "a", crate::Mode::Reflection, None, 23);
+        let a = std::fs::read(&p).unwrap();
+        let geo = geo_of(&a);
+        // A self-consistent head for a shorter data region, written over every copy.
+        for cut in [512u64, 4096, 300_000] {
+            let fake = Geo::new(geo.mode, geo.pc, geo.data_len - cut, geo.pack_id).unwrap();
+            let h = fake.head_bytes();
+            let mut b = a.clone();
+            let ss = geo.section_start() as usize;
+            b[ss..ss + HEAD_LEN].copy_from_slice(&h);
+            let n = b.len();
+            b[n - HEAD_LEN..].copy_from_slice(&h);
+            b[n - 2 * HEAD_LEN..n - HEAD_LEN].copy_from_slice(&h);
+            let got = open_bytes(d.path(), &b, None);
+            never_wrong(&got, &want, "forged data length");
+            let mut hb = b.clone();
+            hurt_group0(&mut hb, &geo);
+            never_wrong(&open_bytes(d.path(), &hb, None), &want, "forged data length + damage");
+        }
+        // Single fields changed (digest recomputed): every one is refused by the parser.
+        let h = geo.head_bytes();
+        for (at, v) in [(18usize, 51u8), (19, 16), (19, 17), (19, 32), (20, 5), (17, 9), (24, 1), (29, 9), (40, 1), (64, 7)] {
+            let mut x = h.clone();
+            x[at] ^= v;
+            let dg = Sha256::digest(&x[..96]);
+            x[96..128].copy_from_slice(&dg);
+            assert!(Geo::parse_head(&x).is_none(), "field {at} accepted");
+        }
+        let mut x = h.clone();
+        x[100] ^= 1;
+        assert!(Geo::parse_head(&x).is_none(), "bad digest accepted");
+    }
+
+    #[test]
+    fn hostile_heads_and_look_alikes_are_refused_quickly() {
+        let d = crate::test_tmp::scratch("gr-hostile");
+        let t = std::time::Instant::now();
+        // A small file whose end claims a 1 PiB data region.
+        let huge = Geo::new(GroupMode::Seal, 48, MAX_DATA, [7u8; 16]).unwrap();
+        let mut b = b"SGWK\x03".to_vec();
+        b.resize(8192, 0);
+        b.extend_from_slice(&huge.head_bytes());
+        let x = d.path().join("huge.sg1");
+        std::fs::write(&x, &b).unwrap();
+        assert!(GroupView::open(&x).unwrap().is_none());
+        assert!(Geo::new(GroupMode::Seal, 48, MAX_DATA + 1, [0u8; 16]).is_err());
+        // Thousands of magic look-alikes (bad digests) before the end: the scan refuses.
+        let mut b = b"SGWK\x03".to_vec();
+        for _ in 0..(MAX_SCAN_HITS as usize + 10) {
+            let mut h = vec![0u8; HEAD_LEN];
+            h[..16].copy_from_slice(&SECTION_MAGIC);
+            b.extend_from_slice(&h);
+        }
+        let x = d.path().join("magic.sg1");
+        std::fs::write(&x, &b).unwrap();
+        assert!(GroupView::open(&x).is_err());
+        // A section head on a version-2 pack is never trusted.
+        let mut b = b"SGWK\x02".to_vec();
+        b.resize(8192, 0);
+        b.extend_from_slice(&Geo::new(GroupMode::Reflection, 16, 8192, [1u8; 16]).unwrap().head_bytes());
+        let x = d.path().join("v2.sg1");
+        std::fs::write(&x, &b).unwrap();
+        assert!(GroupView::open(&x).unwrap().is_none());
+        assert!(t.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    #[test]
+    fn truncation_and_wrong_ward_fail_closed() {
+        let d = crate::test_tmp::scratch("gr-cut");
+        let (p, want) = pack(d.path(), "a", crate::Mode::Reflection, Some("right horse"), 29);
+        let a = std::fs::read(&p).unwrap();
+        assert_eq!(open_bytes(d.path(), &a, Some("right horse")).as_deref(), Some(&want[..]));
+        assert!(open_bytes(d.path(), &a, Some("wrong horse")).is_none());
+        let mut h = a.clone();
+        hurt_group0(&mut h, &geo_of(&a));
+        assert_eq!(open_bytes(d.path(), &h, Some("right horse")).as_deref(), Some(&want[..]));
+        assert!(open_bytes(d.path(), &h, Some("wrong horse")).is_none());
+        // A tail cut of 10% is repaired; 40% is refused (the section is gone with it).
+        let t = &a[..a.len() * 9 / 10];
+        assert_eq!(open_bytes(d.path(), t, Some("right horse")).as_deref(), Some(&want[..]));
+        let t = &a[..a.len() * 6 / 10];
+        assert!(open_bytes(d.path(), t, Some("right horse")).is_none());
+    }
+
+    #[test]
+    fn budget_fits_parity_to_the_default_bytes() {
+        for (mode, max) in [(GroupMode::Reflection, 16usize), (GroupMode::Seal, 48)] {
+            let len = 10_000_000u64;
+            let full = Geo::new(mode, max, len, [0u8; 16]).unwrap();
+            let need = full.total() - len;
+            assert_eq!(fit_parity(mode, len, need).unwrap(), max);
+            let pc = fit_parity(mode, len, need - 1).unwrap();
+            assert!(pc < max);
+            assert!(Geo::new(mode, pc, len, [0u8; 16]).unwrap().total() - len < need);
+            assert!(fit_parity(mode, len, 100).is_err());
         }
     }
 }
