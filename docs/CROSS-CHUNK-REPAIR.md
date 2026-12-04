@@ -19,8 +19,9 @@ pieces. The same bytes are spent on parity across groups of parts, stored at the
 same `.sg1`:
 
 * the parts, their guards and the part list are cut into slices of up to 256 KiB;
-  Reflection codes 52 data slices with up to 16 parity slices, Seal 50 with up to 48, each
-  code word spread over 4 interleaved columns, so one code word covers slices from many parts;
+  Reflection codes 104 data slices with up to 32 parity slices in each code word (2 code
+  words per group), Seal 50 with up to 48 (4 code words per group); the slices of a group are
+  interleaved across the whole file, so one code word covers slices from every part;
 * every 512-byte block of data and parity has a CRC-32 bound to the pack id, the group, the
   slice and the block, so the decoder knows which blocks are bad (erasures) and treats the rest
   with an errors-and-erasures decoder;

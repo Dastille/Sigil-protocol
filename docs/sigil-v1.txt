@@ -116,14 +116,14 @@ WORK PACK VERSION 3: CROSS-CHUNK REPAIR (opt-in: sigil seal --cross-chunk-repair
   The data region is followed by a group repair section at S = round_up(Ld, 512):
     H | record 0 .. record G-1 | H | H
   H (512 B) = a 128-byte record repeated four times:
-    "SIGIL-GROUP-RPR1" | ver=2 | mode (1 Reflection, 2 Seal) | kc | pc | w |
+    "SIGIL-GROUP-RPR1" | ver=3 | mode (1 Reflection, 2 Seal) | kc | pc | w |
     0 0 0 | cell=512 u32 | slice_full=262144 u32 | Ld u64 | section_len u64 |
     pack_id (16, the guards' pack id) | G u64 | zeros | SHA-256(bytes 0..96)
     at 96. Readers take any record whose digest and every field match the
     geometry derived from (mode, pc, Ld) (kc, w, cell, slice_full,
     section_len and G are never trusted on their own), else the byte-wise
-    majority of the records, checked the same way. pc is 1..=16 (Reflection,
-    kc=52) or 1..=48 (Seal, kc=50); w = 4. The writer picks the largest pc
+    majority of the records, checked the same way. pc is 1..=32 (Reflection,
+    kc=104, w=2) or 1..=48 (Seal, kc=50, w=4). The writer picks the largest pc
     whose section fits in the bytes the default layout would spend on
     per-star repair pieces, so a version-3 pack is never larger than the same
     file sealed the default way.

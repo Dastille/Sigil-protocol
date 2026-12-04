@@ -38,7 +38,7 @@ use std::path::Path;
 /// Magic at the start of every copy of the section head.
 pub(crate) const SECTION_MAGIC: [u8; 16] = *b"SIGIL-GROUP-RPR1";
 /// Section format version.
-const SECTION_VERSION: u8 = 2;
+const SECTION_VERSION: u8 = 3;
 /// Cell size: the unit of checking and of erasure.
 pub(crate) const CELL: usize = 512;
 /// Size of one copy of the section head on disk.
@@ -81,7 +81,7 @@ impl GroupMode {
     /// `(data symbols, parity symbols, code words per column)`.
     fn shape(self) -> (usize, usize, usize) {
         match self {
-            GroupMode::Reflection => (52, 16, 4),
+            GroupMode::Reflection => (104, 32, 2),
             GroupMode::Seal => (50, 48, 4),
         }
     }
@@ -1776,7 +1776,7 @@ mod tests {
 
     #[test]
     fn budget_fits_parity_to_the_default_bytes() {
-        for (mode, max) in [(GroupMode::Reflection, 16usize), (GroupMode::Seal, 48)] {
+        for (mode, max) in [(GroupMode::Reflection, 32usize), (GroupMode::Seal, 48)] {
             let len = 10_000_000u64;
             let full = Geo::new(mode, max, len, [0u8; 16]).unwrap();
             let need = full.total() - len;

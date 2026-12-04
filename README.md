@@ -405,7 +405,7 @@ SIGIL · Reflection                           ✔ label checks out
 lock     none
 
 file     film.mp4 · 10 parts                           38.2 MiB
-repair   cross-chunk · 52 needed · 16 spare per group of slices
+repair   cross-chunk · 104 needed · 32 spare per group of slices
 $ sigil mend torn.sg1        # 10% of the file overwritten
 mended large-file Sigil torn.sg1 → torn.mended.sg1 (cross-chunk repair rebuilt 10398 damaged 512-byte blocks; 10 parts verified, part list ok)
 ```
