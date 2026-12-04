@@ -32,6 +32,8 @@ current `sigil` accepts:
 * An **older `sigil`** does not know about write rights: it reads such a vault without
   checking, and a version it adds is unsigned, so current `sigil` refuses the vault until
   that version is dealt with.
+* The checks run when a vault is opened as a vault. Opening one seal file directly
+  (`sigil unseal notes.sigil/versions/v2.sg1`) reads it as any `.sg1`, without the list.
 * `vault prune`, `vault remove`, light retention, `commit --keep` and `vault recipients`
   are refused in a vault with write rights for now (they would drop signed versions or
   change recipients without a signature). The shared-file layout (`track --shared`) is not
