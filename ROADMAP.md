@@ -18,7 +18,7 @@ new behaviour is opt-in, and every Sigil Archive made so far keeps opening.
 | 10 | Self-extracting Sigil Archive (opens without Sigil installed). | Planned |
 | 11 | Per-key access rights: several keys on one vault with different rights. Write by signature (no `.sg1` change), then optional read separation per folder ([docs/ACCESS-AND-MOUNT-DESIGN.md](docs/ACCESS-AND-MOUNT-DESIGN.md)). | Planned; design written, no code until its open questions are answered |
 | 12 | Read-only mount of a vault or Tome on Windows, as Linux has ([docs/ACCESS-AND-MOUNT-DESIGN.md](docs/ACCESS-AND-MOUNT-DESIGN.md)). | Planned; design written, no code until its open questions are answered |
-| 13 | Repair data that reaches across chunks, for files over 4 MiB: bursts, a lost front and cut tails that RAR or PAR2 recover and Sigil does not ([docs/CHUNK-LOCAL-REPAIR-DESIGN.md](docs/CHUNK-LOCAL-REPAIR-DESIGN.md)). First steps need no `.sg1` change (balanced chunks, a sidecar prototype). | Planned; design written, no code until its open questions are answered |
+| 13 | Repair data that reaches across chunks, for files over 4 MiB: bursts, a lost front and cut tails that RAR or PAR2 recover and Sigil does not ([docs/CHUNK-LOCAL-REPAIR-DESIGN.md](docs/CHUNK-LOCAL-REPAIR-DESIGN.md)). First steps need no `.sg1` change (balanced chunks). | In progress; balanced chunks shipped as the opt-in `seal --even-chunks`; further repair data stays inside the `.sg1` (no sidecar) |
 
 ## Names
 

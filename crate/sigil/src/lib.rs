@@ -233,7 +233,7 @@ pub use vault::{
     DIRTY_NAME as VAULT_DIRTY, VAULT_SUFFIX,
 };
 pub use work::{
-    check_pack_headers, check_pack_label, choose_overture, index_pack, index_pack_keys,
+    check_pack_headers, check_pack_label, choose_overture, even_chunk, index_pack, index_pack_keys,
     inscribe_path, inscribe_path_to, inscribe_stars_dir, inscribe_stars_dir_to,
     is_damaged_work_pack, is_damaged_work_pack_or_limit, is_shifted_work_pack, is_work_pack,
     lost_pack_front, mend_pack_path, overture_report, pack_mend_summary, path_report,

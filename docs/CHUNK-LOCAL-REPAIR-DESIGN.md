@@ -174,8 +174,9 @@ defined below. Success is the share of 400 random damage positions.
 spare. Column D is the conservative model: it counts a damage as recovered when the in-star code alone
 or the global code alone copes, and does not combine them.)
 
-* **0. Balanced chunks, and `--chunk` guidance (no format change).** Section 3.3. A writer
-  option, for example `--balanced`, picking `chunk = ceil(size / ceil(size / 4 MiB))`. Cost: no
+* **0. Balanced chunks, and `--chunk` guidance (no format change).** Section 3.3. Shipped as
+  the opt-in `seal --even-chunks` (single file only; Vault versions keep the default). A writer
+  option picking `chunk = ceil(size / ceil(size / 4 MiB))`. Cost: no
   extra bytes. Effect on a burst or front loss: none. Effect on chunk sharing between versions
   (CHUNK-SHARING.md): a file that grows changes the size of every star instead of only the last,
   so unchanged data would no longer sit in identical stars; not measured, so it should stay opt-in.

@@ -1078,6 +1078,22 @@ See [docs/RELEASE-SIGNING-DESIGN.md](docs/RELEASE-SIGNING-DESIGN.md).
   The facet list itself is still uncoded: if it is damaged too, `mend` refuses, and now
   names framing when the list is intact but the prefixes are not. Reflection packs can still be
   refused when a chunk star is past its 25% repair budget.
+- A cut-off end can only be repaired from the last part of a large-file pack. With the default split
+  that last part is often small (a 4,356,000-byte file is 4 MiB plus 161,696 bytes), so even a short
+  cut removes it. `seal --even-chunks FILE` (single file only, off by default) splits the file into
+  parts of equal size instead, with the same number of parts and the same stored size, and needs no
+  change to the `.sg1` layout. Measured with Reflection, random data, 4 seeds each: a 4,356,000-byte
+  file with 5% or 10% cut off the end came back 0 of 4 with the default split and 4 of 4 with
+  `--even-chunks`; a 38,000,000-byte file with 1% or 2% cut off came back 0 of 4 and 4 of 4; with 5%
+  cut off it came back 0 of 4 both ways. It does not help a burst in the middle or a lost front. It
+  is refused for folders, `--cdc`, `--pieces` and Cauchy `--mds`, and Vault versions keep the
+  default split (equal parts would stop unchanged data from being shared between versions).
+  `--chunk` of at least the file size seals the file as one piece whose repair data covers the whole
+  file: in one measurement on a 38,000,000-byte random file it recovered bursts up to 20%, a 5% lost
+  front and a 5% end cut (4 of 4 each), and on a 400 MB random file a 10% burst (one run; 40 MiB
+  peak memory). Unverified: the cost for `mount` and range reads (the piece is decoded whole) and
+  any upper size limit. Details:
+  [docs/CHUNK-LOCAL-REPAIR-DESIGN.md](docs/CHUNK-LOCAL-REPAIR-DESIGN.md).
 - "is not a Sigil Archive" looks for Sigil markers only in the first and last 1 MiB of a
   file, and only after the normal read and header recovery failed; a heavily damaged
   archive renamed to a non-Sigil name, with its markers only in the middle, would get that
