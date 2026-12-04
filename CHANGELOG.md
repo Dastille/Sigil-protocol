@@ -7,7 +7,7 @@
 - New `sigil selftest` (working name): checks the installed copy with published test vectors
   (SHA-256, AES-256-GCM, Ed25519, X25519), Reed-Solomon parity and every 12-of-16 and
   8-of-16 piece set, a seal / check / open / repair round trip in every mode and three
-  refusals. Writes nothing; exit 1 names any failed check.
+  refusals. Writes nothing; a failed check is named and the exit is non-zero.
 
 - Sealing now refuses, before writing anything, one encrypted piece longer than the AES-GCM
   limit for one key and nonce (2^36 − 32 bytes after compression, about 64 GiB). Only a

@@ -1132,8 +1132,8 @@ See [docs/RELEASE-SIGNING-DESIGN.md](docs/RELEASE-SIGNING-DESIGN.md).
 After installing, `sigil selftest` checks that copy: known answers for SHA-256, AES-256-GCM,
 Ed25519 and X25519 (published test vectors), Reed-Solomon parity and every set of 12 of 16 and
 8 of 16 pieces, then a seal, check, open and repair round trip in every mode and three
-refusals (damage beyond repair, a wrong key, a wrong passphrase). It writes nothing, takes
-well under a second, and exits 1 naming any check that fails. It does not replace the
+refusals (damage beyond repair, a wrong key, a wrong passphrase). It writes nothing and
+names any check that fails, with a non-zero exit. It does not replace the
 signature check above: a swapped binary can also fake its own self-test.
 
 ## Known limitations
