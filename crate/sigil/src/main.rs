@@ -509,6 +509,11 @@ enum Cmd {
         /// pack are then readable without any key; only the warded files' contents are locked.
         #[arg(long = "ward-names-visible")]
         ward_names_visible: bool,
+        /// Folder only: let a key read some files only: --for photos/=bob.pub (repeatable;
+        /// a file or a folder). Needs --to or --pass, which open every file. Each --for key
+        /// sees every file name and size, and opens only the files under its paths
+        #[arg(long = "for", value_name = "PATH=KEY")]
+        for_: Vec<String>,
         /// Folder only: refuse (write nothing, exit 1) when any path would be left out of the
         /// Tome (dotfiles and dot-folders, special files, broken links, empty folders).
         /// Without it those paths are listed on stderr and the Tome is written.
@@ -632,6 +637,10 @@ enum Cmd {
         /// Pull only these paths out of a Tome (repeatable). e.g. --only photos/cat.jpg
         #[arg(long = "only")]
         only: Vec<String>,
+        /// Tome: write the files your key opens and list the rest as locked (exit 7 when
+        /// any is locked). Without it a Tome with a file your key cannot open writes nothing
+        #[arg(long = "mine", conflicts_with_all = ["json", "salvage"])]
+        mine: bool,
         /// Work pack: only this slice number (0-based)
         #[arg(long)]
         star: Option<u32>,
@@ -3004,6 +3013,28 @@ fn load_identities(paths: &[PathBuf]) -> Result<Vec<Identity>, Box<dyn std::erro
     paths.iter().map(|p| Ok(load_identity(p)?)).collect()
 }
 
+/// `--for PATH=KEY` entries: a path inside the folder and one recipient key.
+fn parse_readers_for(
+    v: &[String],
+) -> Result<Vec<(String, sigil::PublicIdentity)>, Box<dyn std::error::Error>> {
+    let mut out = Vec::with_capacity(v.len());
+    for s in v {
+        let Some((path, key)) = s.split_once('=') else {
+            return Err(
+                "--for needs PATH=KEY (a file or folder inside the Tome, then a .pub key)".into(),
+            );
+        };
+        let path = path.trim().trim_start_matches("./").trim_end_matches('/');
+        if path.is_empty() || key.trim().is_empty() {
+            return Err(
+                "--for needs PATH=KEY (a file or folder inside the Tome, then a .pub key)".into(),
+            );
+        }
+        out.push((path.to_string(), resolve_recipient(key.trim())?));
+    }
+    Ok(out)
+}
+
 fn load_recipients(
     specs: &[String],
 ) -> Result<Vec<sigil::PublicIdentity>, Box<dyn std::error::Error>> {
@@ -5210,6 +5241,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             ward,
             ward_file,
             ward_names_visible,
+            for_,
             fail_on_skip,
             old_tome_layout,
             dotfiles,
@@ -5250,6 +5282,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let cov = covenant.as_deref().unwrap_or("");
             let pass = resolve_pass(pass, talisman)?;
             let recipients = load_recipients(&to)?;
+            let readers_for = parse_readers_for(&for_)?;
+            if !readers_for.is_empty() && !input.is_dir() {
+                return Err("--for applies to a folder Inscribe only".into());
+            }
+            if !readers_for.is_empty() && old_tome_layout {
+                return Err("--for cannot be used with --old-tome-layout".into());
+            }
             if fail_on_skip && !input.is_dir() {
                 return Err("--fail-on-skip applies to a folder Inscribe only".into());
             }
@@ -5397,7 +5436,21 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         output.display()
                     );
                 }
-                let (n, orig) = if old_layout {
+                let (n, orig) = if !readers_for.is_empty() {
+                    sigil::inscribe_dir_for(
+                        &input,
+                        &work_out,
+                        mode.into(),
+                        pass.as_deref(),
+                        cov,
+                        &geas,
+                        chunk,
+                        &wards,
+                        &recipients,
+                        &readers_for,
+                        tree_opts,
+                    )?
+                } else if old_layout {
                     sigil::inscribe_dir_old_layout(
                         &input,
                         &work_out,
@@ -5608,6 +5661,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             ward_file,
             bind,
             only,
+            mine,
             star,
             from_mb,
             to_mb,
@@ -5695,6 +5749,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 || is_dir_pack(&input)
                 || is_constellation_input(&input)
                 || lost_head_folder;
+            if mine && !is_dir_pack(&input) {
+                return Err("--mine is for a Tome (a sealed folder); this is not one".into());
+            }
+            let mine_locked = std::cell::Cell::new(0usize);
             let mut outs = sigil::out_guard::Outputs::new(&[&input], force);
             let wrote_folder = std::cell::Cell::new(dir_out);
             let target = if dir_out {
@@ -5797,6 +5855,37 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         "de-scribed {stars} slices ({n} bytes) → {}",
                         output.display()
                     ))
+                } else if is_dir_pack(&input) && mine {
+                    let (n, locked, note) = sigil::unseal_dir_mine(
+                        &input,
+                        &output,
+                        pass,
+                        &companions,
+                        &only,
+                        &wards,
+                        &identities,
+                        sigil::details::RestoreOpts {
+                            exact_modes,
+                            replace: force,
+                        },
+                    )?;
+                    if let Some(note) = note {
+                        eprintln!("note: {note}");
+                    }
+                    for p in &locked {
+                        eprintln!("locked: {} (no key for this file)", sigil::shown::name(p));
+                    }
+                    mine_locked.set(locked.len());
+                    Ok(format!(
+                        "de-scribed {} → {}{}",
+                        sigil::pretty::count(n as u64, "file", "files"),
+                        output.display(),
+                        if locked.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({} locked)", locked.len())
+                        }
+                    ))
                 } else if is_dir_pack(&input) {
                     let (n, note) = sigil::unseal_dir_only_keys_opts(
                         &input,
@@ -5810,7 +5899,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             exact_modes,
                             replace: force,
                         },
-                    )?;
+                    )
+                    .inspect_err(|e| {
+                        if !identities.is_empty() && e.to_string().contains(sigil::WRONG_KEY) {
+                            eprintln!("hint: if your key opens only some files of this Tome, add --mine to write those");
+                        }
+                    })?;
                     if let Some(note) = note {
                         eprintln!("note: {note}");
                     }
@@ -5881,6 +5975,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 outs.place()?;
             }
             say!("{line}");
+            if mine_locked.get() > 0 {
+                eprintln!("note: read access cannot be taken back from copies already opened");
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+                std::process::exit(7);
+            }
         }
         Cmd::Verify {
             input,

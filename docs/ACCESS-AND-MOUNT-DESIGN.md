@@ -1,8 +1,10 @@
 # Per-key access rights and a read-only Windows mount: design options
 
 **Status: the open questions were decided on 2026-12-04 (section 14). Tier A is built as
-`sigil vault access` ([ACCESS-RIGHTS.md](ACCESS-RIGHTS.md)); the rest of this note is still
-design only. The original status line follows.**
+`sigil vault access` ([ACCESS-RIGHTS.md](ACCESS-RIGHTS.md)). Tier B is built for a Tome as
+`seal --for` / `unseal --mine` ([PER-FILE-READERS.md](PER-FILE-READERS.md)): a key that cannot
+open every file is refused as a whole by default, and `--mine` writes the rest and lists the
+locked files. The rest of this note is still design only. The original status line follows.**
 
 **Status (as first written): design only. No code, no format change and no new command is part of this note.
 Everything it proposes is additive and opt-in. Statements about the current code were read in

@@ -19,8 +19,8 @@ current `sigil` accepts:
 ## What it does not do
 
 * **It does not limit reading.** Every key a version is sealed to (`--to`) still reads that
-  version, whether or not it is a writer. Read separation per file is the next part of
-  step 11 (Tier B).
+  version, whether or not it is a writer. Read separation per file exists for a Tome
+  (`seal --for`, [PER-FILE-READERS.md](PER-FILE-READERS.md)), not yet inside a vault.
 * **"Execute" is not a right.** Sigil never runs anything. A key that can read a file can
   copy it and run it elsewhere; no setting in a vault can stop that.
 * **It cannot un-read.** Removing a key stops it adding versions from then on. Versions it
@@ -103,7 +103,8 @@ Write rights in this slice cover a whole vault. The entry format is built to gro
 file: a new kind of entry (for example a writer limited to one folder or file) gets a new
 `op=` name, and the current build refuses an `op=` it does not know, so a vault using a
 newer kind is refused by this build rather than misread. Read separation per file
-(Tier B) is the next slice of step 11.
+inside a Tome is in [PER-FILE-READERS.md](PER-FILE-READERS.md); inside a vault it is a
+later slice of step 11.
 
 ## Review still needed
 

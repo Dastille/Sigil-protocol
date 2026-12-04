@@ -441,7 +441,7 @@ detect reports in `scrub.rs` / `doctor.rs`):
 | 4 | Repair skipped, nothing written | `mend --max-secs` estimate too long; "no" at the `Keep going?` question; unattended repair estimated over 15 minutes |
 | 5 | Damaged, will not open as-is, and `sigil mend` repairs it (checked: the repair ran in memory and passed the full check) | `scry` / `verify` / `unseal` / `open` when `live < need` (e.g. scattered bit rot) |
 | 6 | Damaged, will not open as-is; whether `sigil mend` can repair it was not found out (the repair check ran out of time, was turned off, or the seal is over 32 MiB) | same commands; run `sigil mend` to find out |
-| 7 | Partly saved: some files were written, but at least one was lost, written under another name, or not tried because a limit stopped the run | `unseal --salvage` (see its report file) |
+| 7 | Partly saved: some files were written, but at least one was lost, written under another name, or not tried because a limit stopped the run; or, with `--mine`, at least one file is locked to other keys | `unseal --salvage` (see its report file), `unseal --mine` (locked files listed on stderr) |
 | 130 | Stopped with Ctrl-C, nothing written (`unseal --salvage`: files already saved stay, each one checked) | `mend` stopped safely |
 
 A failed `mend` leaves the damaged file exactly as it was and writes no output file.
@@ -694,6 +694,17 @@ folder 2 files, 4 bytes → secret-album.sg1
 Tomes written before this change still open (and still show their names);
 seal the folder again to hide them. Details: "Tomes" in
 [docs/PRIVATE-LABEL.md](docs/PRIVATE-LABEL.md).
+
+Different keys can read different files of one Tome. `--to` (or `--pass`) opens every
+file; `--for PATH=KEY` gives a key the files under one path only. `unseal --mine` writes
+the files your key opens and lists the rest as locked (exit 7). Without `--mine`, a key
+that cannot open every file writes nothing. Read access cannot be taken back from copies
+already opened. Roles, tests and limits: [docs/PER-FILE-READERS.md](docs/PER-FILE-READERS.md).
+
+```
+$ sigil seal album --to me.pub --for photos/=sam.pub
+$ sigil unseal album.sg1 --identity sam.sgk --mine -o shared
+```
 
 ### Segment log (append-only backups)
 

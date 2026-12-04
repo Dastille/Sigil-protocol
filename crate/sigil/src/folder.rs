@@ -416,6 +416,7 @@ pub fn inscribe_dir_to(
         chunk,
         wards,
         recipients,
+        &[],
         protect,
         TreeOpts::default(),
     )
@@ -479,7 +480,18 @@ pub fn inscribe_dir_protected(
         return Err(crate::Error::Msg(WARD_ONLY_REFUSED.into()));
     }
     inscribe_dir_any(
-        root, output, mode, pass, covenant, geas, chunk, wards, recipients, true, opts,
+        root,
+        output,
+        mode,
+        pass,
+        covenant,
+        geas,
+        chunk,
+        wards,
+        recipients,
+        &[],
+        true,
+        opts,
     )
 }
 
@@ -512,6 +524,7 @@ pub fn inscribe_dir_to_names_visible(
         chunk,
         wards,
         recipients,
+        &[],
         protect,
         TreeOpts::default(),
     )
@@ -540,7 +553,18 @@ pub fn inscribe_dir_old_layout(
         return Err(crate::Error::Msg(WARD_ONLY_REFUSED.into()));
     }
     inscribe_dir_any(
-        root, output, mode, pass, covenant, geas, chunk, wards, recipients, false, opts,
+        root,
+        output,
+        mode,
+        pass,
+        covenant,
+        geas,
+        chunk,
+        wards,
+        recipients,
+        &[],
+        false,
+        opts,
     )
 }
 
@@ -556,11 +580,16 @@ fn inscribe_dir_any(
     chunk: u32,
     wards: &[(String, String)],
     recipients: &[PublicIdentity],
+    readers_for: &[(String, PublicIdentity)],
     protect: bool,
     opts: TreeOpts,
 ) -> Result<(u32, u64)> {
     crate::refuse_empty_seal_pass(pass)?;
     let encrypted = pass.is_some() || !recipients.is_empty();
+    // The folder list is sealed to every key that reads any file, so each reader sees
+    // the tree; each file is sealed only to its own readers (see `write_v1`).
+    let list_to = all_readers(recipients, readers_for);
+    let recipients_list: &[PublicIdentity] = &list_to;
     // File details live inside a body: not in the older layouts (v1, and v2 asked for
     // with the older layout).
     let with_details = protect && opts.details;
@@ -600,6 +629,7 @@ fn inscribe_dir_any(
             chunk,
             wards,
             recipients,
+            readers_for,
         )?;
         crate::work::finish_part(part, writer, output)?;
         return Ok((files.len() as u32, total));
@@ -628,6 +658,7 @@ fn inscribe_dir_any(
             chunk,
             wards,
             recipients,
+            readers_for,
         )?;
         w.flush().map_err(io)?;
         t
@@ -646,7 +677,7 @@ fn inscribe_dir_any(
             geas,
             None,
             DEFAULT_PIECE,
-            recipients,
+            recipients_list,
         )?;
         drop(inner);
         let mut writer = BufWriter::new(File::create(output).map_err(io)?);
@@ -670,7 +701,7 @@ fn inscribe_dir_any(
             DEFAULT_PIECE,
             crate::work::DEFAULT_OVERTURE_MB,
             None,
-            recipients,
+            recipients_list,
         )?;
         drop(inner);
         // Large body: copy the work pack into place a window at a time, never whole.
@@ -756,6 +787,7 @@ fn write_v1<W: Write>(
     chunk: u32,
     wards: &[(String, String)],
     recipients: &[PublicIdentity],
+    readers_for: &[(String, PublicIdentity)],
 ) -> Result<u64> {
     writer.write_all(&DIR_MAGIC).map_err(io)?;
     writer.write_all(&[DIR_VER_PLAIN]).map_err(io)?;
@@ -768,6 +800,8 @@ fn write_v1<W: Write>(
         let size = path.metadata().map(|m| m.len()).unwrap_or(0);
         total += size;
         let file_pass = pass_for(&rel, pass, wards);
+        let member_to = readers_of(&rel, recipients, readers_for);
+        let recipients: &[PublicIdentity] = &member_to;
         let pb = rel.as_bytes();
         let nlen = (pb.len().min(65535)) as u16;
         if size <= chunk as u64 {
@@ -817,6 +851,101 @@ fn write_v1<W: Write>(
         }
     }
     Ok(total)
+}
+
+/// Every distinct key in `recipients` and `readers_for` (the folder list's readers).
+fn all_readers(
+    recipients: &[PublicIdentity],
+    readers_for: &[(String, PublicIdentity)],
+) -> Vec<PublicIdentity> {
+    let mut out: Vec<PublicIdentity> = Vec::with_capacity(recipients.len() + readers_for.len());
+    for k in recipients.iter().chain(readers_for.iter().map(|(_, k)| k)) {
+        if !out.iter().any(|o| o.x25519_pk == k.x25519_pk) {
+            out.push(k.clone());
+        }
+    }
+    out
+}
+
+/// True when `path` (a `--for` path: one file, or a folder with or without a trailing
+/// `/`) covers the member `rel`.
+fn covers(path: &str, rel: &str) -> bool {
+    let p = path.trim().trim_start_matches("./").trim_end_matches('/');
+    !p.is_empty() && (rel == p || rel.starts_with(&format!("{p}/")))
+}
+
+/// The keys one member is sealed to: every `recipients` key, plus each `readers_for`
+/// key whose path covers it (no key twice).
+fn readers_of(
+    rel: &str,
+    recipients: &[PublicIdentity],
+    readers_for: &[(String, PublicIdentity)],
+) -> Vec<PublicIdentity> {
+    let mut out: Vec<PublicIdentity> = recipients.to_vec();
+    for (p, k) in readers_for {
+        if covers(p, rel) && !out.iter().any(|o| o.x25519_pk == k.x25519_pk) {
+            out.push(k.clone());
+        }
+    }
+    out
+}
+
+/// Why `--for` without `--to` or `--pass` is refused.
+pub const FOR_NEEDS_OWNER: &str = "--for needs --to (or --pass) as well: those open every file, and each --for key opens only its own files";
+
+/// A Tome where some keys read only some files (`sigil seal DIR --to OWNER --for PATH=KEY`).
+///
+/// Every `recipients` key (and `pass`) opens every file. Each `readers_for` entry
+/// `(path, key)` adds `key` as a reader of the files under `path` only: those files are
+/// sealed to it, the others are not. The folder list (names, sizes) is sealed to every
+/// key, so every reader sees the whole tree. No new bytes: each file is an ordinary
+/// encrypt-to seal with its own key-wrap list, so older builds read the Tome with any key
+/// that opens every file. Refused before anything is written when there is no
+/// `recipients` key or `pass` ([`FOR_NEEDS_OWNER`]), or when a path matches no file.
+#[allow(clippy::too_many_arguments)]
+pub fn inscribe_dir_for(
+    root: &Path,
+    output: &Path,
+    mode: Mode,
+    pass: Option<&str>,
+    covenant: &str,
+    geas: &[[u8; 32]],
+    chunk: u32,
+    wards: &[(String, String)],
+    recipients: &[PublicIdentity],
+    readers_for: &[(String, PublicIdentity)],
+    opts: TreeOpts,
+) -> Result<(u32, u64)> {
+    if pass.is_none() && recipients.is_empty() {
+        return Err(crate::Error::Msg(FOR_NEEDS_OWNER.into()));
+    }
+    if !readers_for.is_empty() {
+        let mut files = Vec::new();
+        walk_noting(root, root, &mut files, &mut None, &mut None, opts.dotfiles)?;
+        let rels: Vec<String> = files.iter().map(|f| rel(root, f)).collect();
+        for (p, _) in readers_for {
+            if !rels.iter().any(|r| covers(p, r)) {
+                return Err(crate::Error::Msg(format!(
+                    "--for {}: no file in the folder is under that path (nothing was written)",
+                    crate::shown::name(p)
+                )));
+            }
+        }
+    }
+    inscribe_dir_any(
+        root,
+        output,
+        mode,
+        pass,
+        covenant,
+        geas,
+        chunk,
+        wards,
+        recipients,
+        readers_for,
+        true,
+        opts,
+    )
 }
 
 fn encode_sealed(ver: u8, count: u32, body: &[u8]) -> Vec<u8> {
@@ -1381,6 +1510,7 @@ pub fn unseal_lost_head_dir(
         wards,
         identities,
         found.details().map(|d| (d, ropts)),
+        None,
     )?;
     staged.commit()?;
     if note.is_none() {
@@ -1561,6 +1691,111 @@ pub fn unseal_dir_only_keys_opts(
     identities: &[Identity],
     ropts: crate::details::RestoreOpts,
 ) -> Result<(u32, Option<String>)> {
+    unseal_dir_keys_any(
+        input, dest, pass, companions, only, wards, identities, ropts, None,
+    )
+}
+
+/// Open only the files of a Tome that the keys given can open (`sigil unseal --mine`).
+///
+/// Writes every file the keys open and returns the paths of the others ("locked": no
+/// key for that file), in Tome order. A file is only counted as locked when no key
+/// given unwraps it; any other failure (damage, a swapped or edited file) refuses the
+/// whole Tome and writes nothing, as a plain unseal does. When the keys open none of
+/// the files, nothing is written and it is an error. Same checks and all-or-nothing
+/// placement as [`unseal_dir_only_keys_opts`] for the files it writes.
+#[allow(clippy::too_many_arguments)]
+pub fn unseal_dir_mine(
+    input: &Path,
+    dest: &Path,
+    pass: Option<&str>,
+    companions: &[Vec<u8>],
+    only: &[String],
+    wards: &[(String, String)],
+    identities: &[Identity],
+    ropts: crate::details::RestoreOpts,
+) -> Result<(u32, Vec<String>, Option<String>)> {
+    let mut locked = Vec::new();
+    let (n, note) = unseal_dir_keys_any(
+        input,
+        dest,
+        pass,
+        companions,
+        only,
+        wards,
+        identities,
+        ropts,
+        Some(&mut locked),
+    )?;
+    Ok((n, locked, note))
+}
+
+/// Error for a member whose locked name is not its folder-list name.
+fn swapped(rel: &str, inner: &str) -> crate::Error {
+    crate::Error::Msg(format!(
+        "'{}' holds a file sealed as '{}': swapped or edited Tome; nothing was written",
+        crate::shown::name(rel),
+        crate::shown::name(inner)
+    ))
+}
+
+/// Check the name sealed inside a member's lock (`None`: older seal with the name on
+/// the outside, checked by `tome_guard`). A large file's first part is named
+/// `<file name>.0000` (base name only), or `file.0000` for a name that was not UTF-8.
+fn keyed_name_ok(rel: &str, inner: Option<&str>, pack: bool) -> Result<()> {
+    let Some(inner) = inner else {
+        return Ok(());
+    };
+    let ok = if pack {
+        let base = rel.rsplit('/').next().unwrap_or(rel);
+        inner == format!("{base}.0000") || inner == base || inner == "file.0000"
+    } else {
+        inner == rel
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(swapped(rel, inner))
+    }
+}
+
+/// [`keyed_name_ok`] for a large-file member: reads the locked name of its first part.
+fn keyed_pack_name_ok(
+    rel: &str,
+    s: &mut dyn Src,
+    pass: Option<&str>,
+    identities: &[Identity],
+) -> Result<()> {
+    let mut src = DynSrc(s);
+    let l = packhead::layout(&mut src)?;
+    let Some(&(off, len)) = l.stars.first() else {
+        return Ok(());
+    };
+    let mut first =
+        vec![0u8; usize::try_from(len).map_err(|_| crate::Error::Msg("part too large".into()))?];
+    src.read_at(off, &mut first)?;
+    let meta = crate::seal_meta_keys(&first, pass, identities)?;
+    let private = crate::locate_header(&first).map(|(h, _, _)| h.private_label())?;
+    keyed_name_ok(rel, private.then_some(meta.name.as_str()), true)
+}
+
+/// True when `e` says no key given unwraps a seal (as opposed to damage or a bad file).
+fn no_key_for(e: &crate::Error) -> bool {
+    e.to_string().contains(crate::keys::WRONG_KEY)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn unseal_dir_keys_any(
+    input: &Path,
+    dest: &Path,
+    pass: Option<&str>,
+    companions: &[Vec<u8>],
+    only: &[String],
+    wards: &[(String, String)],
+    identities: &[Identity],
+    ropts: crate::details::RestoreOpts,
+    mut locked: Option<&mut Vec<String>>,
+) -> Result<(u32, Option<String>)> {
     crate::refuse_empty_open_pass(pass)?;
     let mut reader = BufReader::new(File::open(input).map_err(io)?);
     let (ver, n) = read_head(&mut reader, "not a Tome (SGDR)")?;
@@ -1602,6 +1837,7 @@ pub fn unseal_dir_only_keys_opts(
                     wards,
                     identities,
                     found.details().map(|d| (d, ropts)),
+                    locked.as_deref_mut(),
                 )
             },
         )?;
@@ -1626,6 +1862,7 @@ pub fn unseal_dir_only_keys_opts(
         wards,
         identities,
         None,
+        locked,
     )?;
     staged.commit()?;
     Ok((got, None))
@@ -1646,6 +1883,7 @@ fn unseal_v1_members(
     wards: &[(String, String)],
     identities: &[Identity],
     details: Option<(&crate::details::Details, crate::details::RestoreOpts)>,
+    mut locked: Option<&mut Vec<String>>,
 ) -> Result<u32> {
     // All-or-nothing: members land as part files and are renamed into place
     // only after every wanted member has unsealed and verified (by the caller).
@@ -1682,12 +1920,31 @@ fn unseal_v1_members(
         match &star {
             StarBytes::Mem(v) => {
                 crate::tome_guard::check_classic(&rel, v)?;
-                let plain = unseal_ex_keys(v, file_pass.as_deref(), companions, identities)?;
-                staged.write_detail(&out_path, &plain, detail)?;
+                let opened = if locked.is_some() {
+                    // --mine: the name sealed inside the lock must be this member's name,
+                    // so a swapped or moved file is refused, not written under a wrong name.
+                    crate::unseal_meta_keys(v, file_pass.as_deref(), companions, identities)
+                        .and_then(|(plain, meta)| {
+                            keyed_name_ok(&rel, meta.as_ref().map(|m| m.name.as_str()), false)
+                                .map(|()| plain)
+                        })
+                } else {
+                    unseal_ex_keys(v, file_pass.as_deref(), companions, identities)
+                };
+                match opened {
+                    Ok(plain) => staged.write_detail(&out_path, &plain, detail)?,
+                    Err(e) => match locked.as_deref_mut() {
+                        Some(l) if no_key_for(&e) => {
+                            l.push(rel);
+                            continue;
+                        }
+                        _ => return Err(e),
+                    },
+                }
             }
             _ => {
                 src.with_src(&mut star, |s| crate::tome_guard::check_pack(&rel, s))?;
-                src.with_src(&mut star, |s| {
+                let r = src.with_src(&mut star, |s| {
                     staged.write_with_detail(&out_path, detail, |w| {
                         crate::work::unseal_src_into(
                             s,
@@ -1697,12 +1954,40 @@ fn unseal_v1_members(
                             identities,
                         )
                     })
-                })?;
+                });
+                let r = r.and_then(|_| {
+                    if locked.is_some() {
+                        src.with_src(&mut star, |s| {
+                            keyed_pack_name_ok(&rel, s, file_pass.as_deref(), identities)
+                        })
+                    } else {
+                        Ok(())
+                    }
+                });
+                if let Err(e) = r {
+                    match locked.as_deref_mut() {
+                        Some(l) if no_key_for(&e) => {
+                            staged.discard(&out_path, dest);
+                            l.push(rel);
+                            continue;
+                        }
+                        _ => return Err(e),
+                    }
+                }
             }
         }
         got += 1;
     }
     src.after_members(n)?;
+    if let Some(l) = locked.as_deref() {
+        if got == 0 && !l.is_empty() {
+            return Err(crate::Error::Msg(format!(
+                "{}: the key given opens none of these files ({} locked); nothing was written",
+                crate::keys::WRONG_KEY,
+                l.len()
+            )));
+        }
+    }
     if !only.is_empty() && got == 0 {
         return Err(crate::Error::Msg(
             "nothing matched --only (run sigil scry on the Tome to see paths)".into(),
@@ -3322,6 +3607,331 @@ mod tests {
         }
     }
 
+    /// Per-file readers (`--for`): a Tome (v2, no details) where owner reads all, bob
+    /// reads `photos/`. Returns (dir, owner, bob, carol, pack).
+    fn for_tome(
+        tag: &str,
+    ) -> (
+        crate::test_tmp::Scratch,
+        Identity,
+        Identity,
+        Identity,
+        PathBuf,
+    ) {
+        let d = scratch(tag);
+        let src = d.join("src");
+        fs::create_dir_all(src.join("photos")).unwrap();
+        fs::write(src.join("photos/a.jpg"), b"aaaa").unwrap();
+        fs::write(src.join("photos/b.jpg"), b"bbbb").unwrap();
+        fs::write(src.join("notes.txt"), b"notes").unwrap();
+        let (o, b, c) = (
+            Identity::generate().unwrap(),
+            Identity::generate().unwrap(),
+            Identity::generate().unwrap(),
+        );
+        let pack = d.join("t.sg1");
+        let opts = TreeOpts {
+            dotfiles: false,
+            details: false,
+        };
+        inscribe_dir_for(
+            &src,
+            &pack,
+            Mode::Seal,
+            None,
+            "",
+            &[],
+            64 * 1024,
+            &[],
+            &[o.public()],
+            &[
+                ("photos".into(), b.public()),
+                ("notes.txt".into(), c.public()),
+            ],
+            opts,
+        )
+        .unwrap();
+        (d, o, b, c, pack)
+    }
+
+    /// Re-seal an edited inner pack as a Tome to the same keys (what anyone holding the
+    /// public keys can do).
+    fn reseal(pack: &Path, inner: &[u8], n: u32, to: &[PublicIdentity]) {
+        let body = seal_kn_to(
+            inner,
+            Mode::Seal,
+            None,
+            "folder.sgdr",
+            false,
+            "",
+            &[],
+            None,
+            DEFAULT_PIECE,
+            to,
+        )
+        .unwrap();
+        fs::write(pack, encode_sealed(DIR_VER_SEALED, n, &body)).unwrap();
+    }
+
+    #[test]
+    fn for_members_sealed_to_their_readers_only() {
+        let (d, o, b, c, pack) = for_tome("for-unit");
+        let inner = open_sealed_inner(&pack, None, &[], std::slice::from_ref(&o)).unwrap();
+        // bob and carol open the folder list too (it is sealed to every reader).
+        assert_eq!(
+            open_sealed_inner(&pack, None, &[], std::slice::from_ref(&b)).unwrap(),
+            inner
+        );
+        for (rel, star) in parse_sgdr_entries(&inner).unwrap() {
+            let opens =
+                |id: &Identity| unseal_ex_keys(&star, None, &[], std::slice::from_ref(id)).is_ok();
+            assert!(opens(&o), "{rel}: owner");
+            assert_eq!(opens(&b), rel.starts_with("photos/"), "{rel}: bob");
+            assert_eq!(opens(&c), rel == "notes.txt", "{rel}: carol");
+        }
+        let out = d.join("bob");
+        let (n, locked, _) = unseal_dir_mine(
+            &pack,
+            &out,
+            None,
+            &[],
+            &[],
+            &[],
+            std::slice::from_ref(&b),
+            crate::details::RestoreOpts::default(),
+        )
+        .unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(locked, vec!["notes.txt".to_string()]);
+        assert_eq!(listing(&out), vec!["photos/a.jpg", "photos/b.jpg"]);
+    }
+
+    /// The 8-byte key hints on one star's key-wrap list, in order (front copy only).
+    fn star_hints(star: &[u8], keys: &[&Identity]) -> Vec<[u8; 8]> {
+        let mut found: Vec<(usize, [u8; 8])> = Vec::new();
+        for k in keys {
+            let h = k.public().hint();
+            if let Some(p) = star.windows(8).position(|w| w == h) {
+                found.push((p, h));
+            }
+        }
+        found.sort();
+        found.into_iter().map(|(_, h)| h).collect()
+    }
+
+    /// `--to o --for <every file>=b` gives every file the same key list as `--to o --to b`.
+    #[test]
+    fn for_covering_everything_matches_to() {
+        let (d, o, b, c, _) = for_tome("for-all");
+        let src = d.join("src");
+        let opts = TreeOpts {
+            dotfiles: false,
+            details: false,
+        };
+        let fa = d.join("fa.sg1");
+        let fb = d.join("fb.sg1");
+        inscribe_dir_for(
+            &src,
+            &fa,
+            Mode::Seal,
+            None,
+            "",
+            &[],
+            64 * 1024,
+            &[],
+            &[o.public()],
+            &[
+                ("photos".into(), b.public()),
+                ("notes.txt".into(), b.public()),
+            ],
+            opts,
+        )
+        .unwrap();
+        inscribe_dir_protected(
+            &src,
+            &fb,
+            Mode::Seal,
+            None,
+            "",
+            &[],
+            64 * 1024,
+            &[],
+            &[o.public(), b.public()],
+            false,
+            opts,
+        )
+        .unwrap();
+        let ea = parse_sgdr_entries(
+            &open_sealed_inner(&fa, None, &[], std::slice::from_ref(&o)).unwrap(),
+        )
+        .unwrap();
+        let eb = parse_sgdr_entries(
+            &open_sealed_inner(&fb, None, &[], std::slice::from_ref(&o)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ea.len(), eb.len());
+        for ((ra, sa), (rb, sb)) in ea.iter().zip(eb.iter()) {
+            assert_eq!(ra, rb);
+            assert_eq!(sa.len(), sb.len(), "{ra}: same size");
+            let keys = [&o, &b, &c];
+            assert_eq!(star_hints(sa, &keys), star_hints(sb, &keys), "{ra}");
+            assert_eq!(star_hints(sa, &keys).len(), 2, "{ra}");
+        }
+        // The folder list itself is sealed to the same keys: both open with b, not c.
+        for p in [&fa, &fb] {
+            assert!(open_sealed_inner(p, None, &[], std::slice::from_ref(&b)).is_ok());
+            assert!(open_sealed_inner(p, None, &[], std::slice::from_ref(&c)).is_err());
+        }
+    }
+
+    /// Swapped files (two members' seals exchanged, names kept): refused as a whole,
+    /// never reported as "locked", nothing written.
+    #[test]
+    fn for_swapped_members_refused() {
+        let (d, o, b, c, pack) = for_tome("for-swap");
+        let inner = open_sealed_inner(&pack, None, &[], std::slice::from_ref(&o)).unwrap();
+        let mut e = parse_sgdr_entries(&inner).unwrap();
+        let ia = e.iter().position(|(r, _)| r == "photos/a.jpg").unwrap();
+        let ib = e.iter().position(|(r, _)| r == "notes.txt").unwrap();
+        let tmp = e[ia].1.clone();
+        e[ia].1 = e[ib].1.clone();
+        e[ib].1 = tmp;
+        reseal(
+            &pack,
+            &encode_sgdr(&e).unwrap(),
+            3,
+            &[o.public(), b.public(), c.public()],
+        );
+        for id in [&o, &b, &c] {
+            let out = d.join("out");
+            let r = unseal_dir_mine(
+                &pack,
+                &out,
+                None,
+                &[],
+                &[],
+                &[],
+                std::slice::from_ref(id),
+                crate::details::RestoreOpts::default(),
+            );
+            assert!(r.is_err(), "swap accepted: {r:?}");
+            assert!(listing(&out).is_empty(), "wrote {:?}", listing(&out));
+        }
+    }
+
+    /// Swapped large files (work packs; parts named after the base name): refused.
+    #[test]
+    fn for_swapped_large_members_refused() {
+        let d = scratch("for-swap-big");
+        let src = d.join("src");
+        fs::create_dir_all(src.join("v")).unwrap();
+        fs::write(src.join("v/x.mov"), vec![1u8; 150_000]).unwrap();
+        fs::write(src.join("v/y.mov"), vec![2u8; 150_000]).unwrap();
+        let (o, b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let pack = d.join("t.sg1");
+        let opts = TreeOpts {
+            dotfiles: false,
+            details: false,
+        };
+        inscribe_dir_for(
+            &src,
+            &pack,
+            Mode::Seal,
+            None,
+            "",
+            &[],
+            64 * 1024,
+            &[],
+            &[o.public()],
+            &[("v".into(), b.public())],
+            opts,
+        )
+        .unwrap();
+        let inner = open_sealed_inner(&pack, None, &[], std::slice::from_ref(&o)).unwrap();
+        let mut e = parse_sgdr_entries(&inner).unwrap();
+        assert!(e
+            .iter()
+            .all(|(_, s)| s.starts_with(&crate::work::WORK_MAGIC)));
+        let first = e[0].1.clone();
+        e[0].1 = e[1].1.clone();
+        e[1].1 = first;
+        reseal(
+            &pack,
+            &encode_sgdr(&e).unwrap(),
+            2,
+            &[o.public(), b.public()],
+        );
+        let out = d.join("out");
+        let r = unseal_dir_mine(
+            &pack,
+            &out,
+            None,
+            &[],
+            &[],
+            &[],
+            std::slice::from_ref(&b),
+            crate::details::RestoreOpts::default(),
+        );
+        assert!(r.is_err(), "swap accepted: {r:?}");
+        assert!(listing(&out).is_empty(), "wrote {:?}", listing(&out));
+    }
+
+    /// An edited recipient list: bob's key-wrap record copied from a photos/ member onto
+    /// notes.txt (his hint and wrap now listed there). bob still cannot read notes.txt:
+    /// the wrap opens the wrong content key, and the Tome is refused with nothing written,
+    /// or notes.txt stays locked; never its bytes.
+    #[test]
+    fn for_edited_recipient_list_never_leaks() {
+        let (d, o, b, c, pack) = for_tome("for-edit");
+        let inner = open_sealed_inner(&pack, None, &[], std::slice::from_ref(&o)).unwrap();
+        let mut e = parse_sgdr_entries(&inner).unwrap();
+        let hint_b = b.public().hint();
+        let hint_c = c.public().hint();
+        let ia = e.iter().position(|(r, _)| r == "photos/a.jpg").unwrap();
+        let ib = e.iter().position(|(r, _)| r == "notes.txt").unwrap();
+        // The 100-byte record after bob's hint in photos/a.jpg, front copy.
+        let pa = e[ia].1.windows(8).position(|w| w == hint_b).unwrap();
+        let rec: Vec<u8> = e[ia].1[pa..pa + 100].to_vec();
+        // Overwrite carol's record(s) in notes.txt (front and spare) with bob's.
+        let star = &mut e[ib].1;
+        let mut i = 0;
+        let mut hits = 0;
+        while i + 100 <= star.len() {
+            if star[i..i + 8] == hint_c {
+                star[i..i + 100].copy_from_slice(&rec);
+                hits += 1;
+                i += 100;
+            } else {
+                i += 1;
+            }
+        }
+        assert!(hits >= 1);
+        reseal(
+            &pack,
+            &encode_sgdr(&e).unwrap(),
+            3,
+            &[o.public(), b.public(), c.public()],
+        );
+        let out = d.join("out");
+        let r = unseal_dir_mine(
+            &pack,
+            &out,
+            None,
+            &[],
+            &[],
+            &[],
+            std::slice::from_ref(&b),
+            crate::details::RestoreOpts::default(),
+        );
+        match r {
+            Ok((_, locked, _)) => {
+                assert!(locked.contains(&"notes.txt".to_string()));
+                assert!(!out.join("notes.txt").exists());
+            }
+            Err(_) => assert!(listing(&out).is_empty(), "wrote {:?}", listing(&out)),
+        }
+    }
+
     /// Every file under `dir`, relative, sorted (directories omitted).
     fn listing(dir: &Path) -> Vec<String> {
         let mut out = Vec::new();
@@ -3531,6 +4141,7 @@ mod tests {
             "",
             &[],
             64 * 1024,
+            &[],
             &[],
             &[],
         )
@@ -3836,6 +4447,7 @@ mod seal_names_tests {
                 "",
                 &[],
                 4 << 20,
+                &[],
                 &[],
                 &[],
             )
