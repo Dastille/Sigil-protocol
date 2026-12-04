@@ -113,7 +113,8 @@ every file for a key, each file lists the same keys as the Tome `--to` that key 
   it. Scopes limit what a reader's key opens, not what a writer can share.
 * **Older builds** refuse a vault whose signed list holds a read scope: they refuse any
   entry kind they do not know.
-* Not yet: per-file write rights, scopes in a single-file vault or the shared-file layout,
+* Write rights per path are in [ACCESS-RIGHTS.md](ACCESS-RIGHTS.md) (`--limit-writer`).
+* Not yet: scopes in a single-file vault or the shared-file layout,
   `--for` with `--old-tome-layout`, `--mine` with `--json` or `--salvage`, and `mount` or
   `vault export` with a key that opens only some files.
 

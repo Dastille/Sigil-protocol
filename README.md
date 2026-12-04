@@ -904,8 +904,10 @@ unchanged. Details and limits: [docs/SHARED-VAULT.md](docs/SHARED-VAULT.md).
 add versions to a vault: `--add-writer KEY.pub` (signed by an admin), then
 `sigil vault commit FOLDER --identity WRITER.sgk`. A key that is not a writer is refused
 before anything is written, and every reader refuses a version not signed by a writer.
+In a folder vault, `--limit-writer PATH=KEY` lets a writer change only the files under
+`PATH`: its commit is refused if anything outside was added, deleted, renamed or changed.
 It does not limit reading, and cutting versions off the end is caught only with
-`--pin HEAD`. Opt-in; whole vault for now. Details and limits:
+`--pin HEAD`. Opt-in. Details and limits:
 [docs/ACCESS-RIGHTS.md](docs/ACCESS-RIGHTS.md).
 
 `sigil --help` lists the rest (pieces/`deluge`/`gather`, `dispatch`, `boot` for
@@ -1011,7 +1013,7 @@ Also with `--json`: `constellation add` (`added`, `linked`, `skipped`, `replaced
 `new_bytes`), `constellation scry` (`report`; not recoverable is `ok:false`, exit 2),
 `constellation atlas` (`files`, `output`), `constellation remove` (`dry_run`, `removed` names,
 `stars_freed`, `remaining`); `vault track` / `commit` / `restore` (`version`, `size`, `sha256`;
-commit adds `skipped`, and `signed_by` / `head` with write rights; restore adds `mended`), `vault access` (`access`: `write_rights`, `writers`, `admins`, `versions`, `entries`, `head`, `pin`), `vault export` (`version`, `size`, `output`), `vault prune` (`kept`, `tip`, `removed`),
+commit adds `skipped`, and `signed_by` / `head` with write rights; restore adds `mended`), `vault access` (`access`: `write_rights`, `writers`, `admins`, `versions`, `entries`, `head`, `pin`, `readers`, `write_limits`), `vault export` (`version`, `size`, `output`), `vault prune` (`kept`, `tip`, `removed`),
 `vault remove` (`removed`, `tip`, `remaining`, `dry_run`), `vault recipients` / `retention`
 (`ok` only; their text goes to stderr); `deluge` (`output`; not with `--watch`); `keygen`
 (`output`, `output_bytes`; never key material); `seal-folder-names` (`output`, `files`,

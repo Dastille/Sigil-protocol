@@ -114,6 +114,12 @@ pub enum Op {
     AddReader(Key, String),
     /// An admin takes that read scope away (for versions saved from now on).
     RemoveReader(Key, String),
+    /// An admin limits this writer (Ed25519) to the files under this path; a writer with
+    /// limits may change only files under one of its paths. A key that is not a writer yet
+    /// becomes one, limited from this entry on.
+    LimitWriter(Key, String),
+    /// An admin takes one path limit away (never the last: that would widen the writer).
+    UnlimitWriter(Key, String),
 }
 
 impl Op {
@@ -127,6 +133,8 @@ impl Op {
             Op::Version(_) => "version",
             Op::AddReader(..) => "add-reader",
             Op::RemoveReader(..) => "remove-reader",
+            Op::LimitWriter(..) => "limit-writer",
+            Op::UnlimitWriter(..) => "unlimit-writer",
         }
     }
 
@@ -147,7 +155,10 @@ impl Op {
                 hex32(&v.file),
                 hex32(&v.to)
             ),
-            Op::AddReader(k, p) | Op::RemoveReader(k, p) => {
+            Op::AddReader(k, p)
+            | Op::RemoveReader(k, p)
+            | Op::LimitWriter(k, p)
+            | Op::UnlimitWriter(k, p) => {
                 format!(" key={} path={}", hex32(k), hex::encode(p.as_bytes()))
             }
         }
@@ -233,6 +244,10 @@ pub struct Rights {
     pub hashes: Vec<Key>,
     /// Read scopes now in force: (path, X25519 key), in the order they were added.
     pub readers: Vec<(String, Key)>,
+    /// Write limits now in force: (path, Ed25519 writer key), in the order they were added.
+    pub limits: Vec<(String, Key)>,
+    /// Every version signed by a writer that had limits then: (version, its paths then).
+    pub limited: Vec<(u32, Vec<String>)>,
 }
 
 impl Rights {
@@ -241,10 +256,30 @@ impl Rights {
         self.hashes.last().copied().unwrap_or([0u8; 32])
     }
 
+    /// The paths `key` is limited to now (empty: not limited).
+    pub fn limits_of(&self, key: &Key) -> Vec<String> {
+        paths_of(&self.limits, key)
+    }
+
+    /// The paths version `n`'s writer was limited to when it signed it (`None`: not limited).
+    pub fn limited_at(&self, n: u32) -> Option<&[String]> {
+        self.limited
+            .iter()
+            .find(|(v, _)| *v == n)
+            .map(|(_, p)| p.as_slice())
+    }
+
     /// The signed record of version `n`.
     pub fn version(&self, n: u32) -> Option<&SignedVersion> {
         self.versions.iter().find(|v| v.n == n)
     }
+}
+
+fn paths_of(list: &[(String, Key)], key: &Key) -> Vec<String> {
+    list.iter()
+        .filter(|(_, k)| k == key)
+        .map(|(p, _)| p.clone())
+        .collect()
 }
 
 fn parse_key(s: &str, what: &str) -> Result<Key> {
@@ -303,14 +338,15 @@ fn parse_entry(line: &str) -> Result<Entry> {
                 to,
             })
         }
-        "add-reader" | "remove-reader" => {
+        "add-reader" | "remove-reader" | "limit-writer" | "unlimit-writer" => {
             let k = parse_key(field("key")?, "key")?;
             let raw = hex::decode(field("path")?).map_err(|_| err("path is not hex"))?;
             let p = String::from_utf8(raw).map_err(|_| err("path is not UTF-8"))?;
-            if opname == "add-reader" {
-                Op::AddReader(k, p)
-            } else {
-                Op::RemoveReader(k, p)
+            match opname.as_str() {
+                "add-reader" => Op::AddReader(k, p),
+                "remove-reader" => Op::RemoveReader(k, p),
+                "limit-writer" => Op::LimitWriter(k, p),
+                _ => Op::UnlimitWriter(k, p),
             }
         }
         other => return Err(err(format!("unknown op {other:?}"))),
@@ -425,6 +461,8 @@ pub fn replay(a: &Access) -> Result<Rights> {
     let mut versions: Vec<SignedVersion> = Vec::new();
     let mut hashes: Vec<Key> = Vec::with_capacity(a.entries.len());
     let mut readers: Vec<(String, Key)> = Vec::new();
+    let mut limits: Vec<(String, Key)> = Vec::new();
+    let mut limited: Vec<(u32, Vec<String>)> = Vec::new();
     let mut prev = [0u8; 32];
     for (i, e) in a.entries.iter().enumerate() {
         let at = format!("ACCESS entry {}", i + 1);
@@ -476,6 +514,10 @@ pub fn replay(a: &Access) -> Result<Rights> {
                         )));
                     }
                 }
+                let mine = paths_of(&limits, &e.by);
+                if !mine.is_empty() {
+                    limited.push((v.n, mine));
+                }
                 versions.push(v.clone());
             }
             (op, _) => {
@@ -503,6 +545,12 @@ pub fn replay(a: &Access) -> Result<Rights> {
                         if set.len() >= MAX_KEYS {
                             return Err(err(format!("{at}: more than {MAX_KEYS} keys")));
                         }
+                        if matches!(op, Op::AddAdmin(_)) && limits.iter().any(|(_, x)| x == k) {
+                            return Err(err(format!(
+                                "{at}: {} is a writer limited to paths; an admin cannot be limited",
+                                short(k)
+                            )));
+                        }
                         set.push(*k);
                     }
                     Op::RemoveWriter(k) | Op::RemoveAdmin(k) => {
@@ -518,6 +566,10 @@ pub fn replay(a: &Access) -> Result<Rights> {
                         }
                         if is_admin && set.is_empty() {
                             return Err(err(format!("{at}: removes the last admin")));
+                        }
+                        if !is_admin {
+                            // Its path limits go with the write right.
+                            limits.retain(|(_, x)| x != k);
                         }
                     }
                     Op::AddReader(k, p) => {
@@ -544,6 +596,55 @@ pub fn replay(a: &Access) -> Result<Rights> {
                             return Err(err(format!("{at}: {} does not read that path", short(k))));
                         }
                     }
+                    Op::LimitWriter(k, p) => {
+                        if !scope_path_ok(p) {
+                            return Err(err(format!(
+                                "{at}: write limit path is not a plain path inside the folder"
+                            )));
+                        }
+                        if admins.contains(k) {
+                            return Err(err(format!(
+                                "{at}: {} is an admin; an admin cannot be limited",
+                                short(k)
+                            )));
+                        }
+                        if limits.iter().any(|(lp, lk)| lp == p && lk == k) {
+                            return Err(err(format!(
+                                "{at}: {} is already limited to that path",
+                                short(k)
+                            )));
+                        }
+                        if limits.len() >= MAX_READERS {
+                            return Err(err(format!("{at}: more than {MAX_READERS} write limits")));
+                        }
+                        // A key that is not yet a writer becomes one, limited from the
+                        // start in this same entry: no shorter list makes it unlimited.
+                        if !writers.contains(k) {
+                            if !key_ok(k) {
+                                return Err(err(format!("{at}: not a usable signing key")));
+                            }
+                            if writers.len() >= MAX_KEYS {
+                                return Err(err(format!("{at}: more than {MAX_KEYS} keys")));
+                            }
+                            writers.push(*k);
+                        }
+                        limits.push((p.clone(), *k));
+                    }
+                    Op::UnlimitWriter(k, p) => {
+                        let before = limits.len();
+                        limits.retain(|(lp, lk)| !(lp == p && lk == k));
+                        if limits.len() == before {
+                            return Err(err(format!(
+                                "{at}: {} is not limited to that path",
+                                short(k)
+                            )));
+                        }
+                        if !limits.iter().any(|(_, lk)| lk == k) {
+                            return Err(err(format!(
+                                "{at}: takes away the last path of a limited writer, which would let it change every file; remove the writer instead"
+                            )));
+                        }
+                    }
                     // Start and Version are handled above.
                     Op::Start | Op::Version(_) => {
                         return Err(err(format!("{at}: unexpected entry")));
@@ -561,6 +662,8 @@ pub fn replay(a: &Access) -> Result<Rights> {
         versions,
         hashes,
         readers,
+        limits,
+        limited,
     })
 }
 
@@ -677,6 +780,8 @@ pub fn start(id: &Identity, adopt: Vec<SignedVersion>) -> Result<(Access, Rights
         versions: Vec::new(),
         hashes: Vec::new(),
         readers: Vec::new(),
+        limits: Vec::new(),
+        limited: Vec::new(),
     };
     let first = signed_entry(&a, &empty, Op::Start, id);
     a.entries.push(first);
@@ -992,6 +1097,77 @@ mod tests {
         for f in ["key", "path", "sig", "by"] {
             assert!(reparse(&flip(&t, last, f)).is_err(), "{f}");
         }
+    }
+
+    #[test]
+    fn write_limits_replay_and_refusals() {
+        let (a, r, alice, bob) = chain();
+        let b = signer_key(&bob);
+        let lim = |p: &str| Op::LimitWriter(b, p.to_string());
+        let (a2, r2) = append(&a, &r, lim("photos"), &alice).expect("limit");
+        let (a2, r2) = append(&a2, &r2, Op::Version(sv(3)), &bob).expect("v3");
+        let back = reparse(&a2.to_text()).expect("replay");
+        assert_eq!(back.limits_of(&b), vec!["photos".to_string()]);
+        assert_eq!(back.limited_at(3), Some(&["photos".to_string()][..]));
+        assert_eq!(back.limited_at(2), None, "v2 was signed before the limit");
+        // only an admin limits; a limited writer cannot widen itself or others
+        assert!(append(&a, &r, lim("docs"), &bob).is_err());
+        assert!(append(&a2, &r2, lim("docs"), &bob).is_err());
+        assert!(append(&a2, &r2, Op::UnlimitWriter(b, "photos".into()), &bob).is_err());
+        let e = signed_entry(&a2, &r2, lim("docs"), &bob);
+        let mut forged = a2.clone();
+        forged.entries.push(e);
+        let msg = replay(&forged).expect_err("refused").to_string();
+        assert!(msg.contains("not an admin"), "{msg}");
+        // the last path cannot be taken away (that would widen it); a second one can
+        let msg = append(&a2, &r2, Op::UnlimitWriter(b, "photos".into()), &alice)
+            .expect_err("last")
+            .to_string();
+        assert!(msg.contains("last path"), "{msg}");
+        let (a3, r3) = append(&a2, &r2, lim("docs"), &alice).expect("second");
+        let (_, r4) = append(&a3, &r3, Op::UnlimitWriter(b, "docs".into()), &alice).expect("rm");
+        assert_eq!(r4.limits_of(&b), vec!["photos".to_string()]);
+        // odd paths, non-writers, admins, duplicates
+        for p in ["", "/x", "a//b", "a/../b", ".", "a\\b", "a\nb"] {
+            assert!(append(&a, &r, lim(p), &alice).is_err(), "{p:?}");
+        }
+        // a key that is not a writer becomes one, limited from the same entry
+        let rita = signer_key(&id());
+        let (_, rr) = append(&a, &r, Op::LimitWriter(rita, "x".into()), &alice).expect("new");
+        assert!(rr.writers.contains(&rita));
+        assert_eq!(rr.limits_of(&rita), vec!["x".to_string()]);
+        assert!(append(&a, &r, Op::LimitWriter([0u8; 32], "x".into()), &alice).is_err());
+        assert!(append(
+            &a,
+            &r,
+            Op::LimitWriter(signer_key(&alice), "x".into()),
+            &alice
+        )
+        .is_err());
+        assert!(append(&a2, &r2, lim("photos"), &alice).is_err());
+        assert!(
+            append(&a2, &r2, Op::AddAdmin(b), &alice).is_err(),
+            "limited writer as admin"
+        );
+        // removing the writer takes its limits with it
+        let (a5, r5) = append(&a2, &r2, Op::RemoveWriter(b), &alice).expect("rm writer");
+        assert!(r5.limits_of(&b).is_empty());
+        let (_, r6) = append(&a5, &r5, Op::AddWriter(b), &alice).expect("re-add");
+        assert!(
+            r6.limits_of(&b).is_empty(),
+            "a new write right starts unlimited"
+        );
+        // a changed digit in the entry; an unknown entry kind
+        let t = a3.to_text();
+        let last = t.lines().count() - 1;
+        for f in ["key", "path", "sig", "by"] {
+            assert!(reparse(&flip(&t, last, f)).is_err(), "{f}");
+        }
+        let renamed = t.replace("op=limit-writer", "op=limit-writers");
+        assert!(reparse(&renamed)
+            .expect_err("unknown")
+            .to_string()
+            .contains("unknown op"));
     }
 
     type Row = (u32, String, Key, u64, u64, Option<Key>);

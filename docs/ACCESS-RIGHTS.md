@@ -2,8 +2,10 @@
 
 **Status: first slice of roadmap step 11 (Tier A in [ACCESS-AND-MOUNT-DESIGN.md](ACCESS-AND-MOUNT-DESIGN.md)).
 Opt-in. No `.sg1` change and no `CHART` change. Everything below is covered by tests in
-`crate/sigil/src/access.rs` and `crate/sigil/tests/cli_access.rs`. The composition of the
-signed list has had a self-review only; it has not had an outside review.**
+`crate/sigil/src/access.rs`, `crate/sigil/tests/cli_access.rs` and, for write limits per
+path, `crate/sigil/tests/cli_vault_writers.rs` and
+`vault::tests::forged_versions_by_a_limited_writer_are_refused_on_read`. The composition of
+the signed list has had a self-review only; it has not had an outside review.**
 
 ## What it does
 
@@ -53,6 +55,7 @@ sigil vault access notes --pin <head shown earlier>          # also check nothin
 sigil vault access notes --remove bob.sgk.pub --identity me.sgk
 sigil vault access notes --add-reader photos=sam.pub --identity me.sgk     # folder vault
 sigil vault restore notes --mine -o shared --identity sam.sgk
+sigil vault access notes --limit-writer photos=bob.sgk.pub --identity me.sgk # bob: photos only
 ```
 
 `--start` signs the versions already in the vault with your key. Rights belong to the
@@ -100,15 +103,65 @@ The list is its own file, not extra `CHART` lines (as the design note first prop
 because an older `sigil` rewrites `CHART` and would silently drop added lines; it leaves
 other files in the Codex alone.
 
-## Per file (planned)
+## Write limits per path (folder vault)
 
-Write rights cover a whole vault. Read rights can be limited per path: an admin-signed
-`op=add-reader` entry (`key=` the reader's encryption key, `path=` the path in hex) makes
-later commits seal the files under that path to that key as well as to the owners;
-`op=remove-reader` ends it. A build that does not know these entries refuses the vault
-rather than misreading it, as it does for any unknown `op=`. Details and limits:
-[PER-FILE-READERS.md](PER-FILE-READERS.md). Write rights per file are the next slice of
-step 11 and will use a new `op=` name the same way.
+An admin can let a writer change only some files:
+
+```
+sigil vault access team --limit-writer photos/=bob.pub --identity me.sgk    # bob: photos/ only
+sigil vault commit team --identity bob.sgk
+sigil vault access team --limit-writer docs=bob.pub --identity me.sgk       # and docs/
+sigil vault access team --unlimit-writer docs=bob.pub --identity me.sgk
+```
+
+* `--limit-writer PATH=KEY` makes `KEY` a writer if it is not one yet, limited from that
+  same signed entry, so no shorter copy of the list ever shows it as an unlimited writer.
+  Repeat it for more paths. `--add-writer KEY` given with it adds no separate entry.
+* A limited writer's commit is refused, with nothing written, when anything outside its
+  paths was added, deleted, renamed (that is a delete and an add), changed, or given other
+  permissions. Changes inside its paths are committed as usual. Admins and writers without
+  limits are not affected, and a vault without limits works exactly as before.
+* Names are compared exactly, byte for byte: `photos` does not cover `photos2/` or
+  `Photos/`, and the same name in another Unicode form is another name. A trailing `/`
+  makes no difference. Links are followed, as for every commit: a link outside the paths
+  that now points somewhere else is a changed file.
+* Only an admin adds or removes a limit. A limited writer cannot widen its own paths, take
+  one away, or make itself an admin; a writer without limits cannot set limits either.
+  The last path of a limited writer cannot be taken away (that would let it change
+  everything); `--remove KEY` takes the write right and its limits away together, and a
+  later `--add-writer KEY` gives an unlimited writer. An admin cannot be limited.
+* A limit must name a plain path that covers a file in the folder now; a single-file vault
+  has no write limits.
+* Roles work as for readers: limit the role key, and its members commit with it.
+
+**What a reader checks.** Before `vault restore` or `vault restore --mine` writes anything,
+it takes every version up to the one asked for that was saved by a limited writer, back
+to the last version saved by a writer without limits, and compares it file by file with
+the version before it, opened with the reader's own keys. A version that changed anything
+outside its writer's paths, as a changed build could sign, is refused, and nothing is
+written; the versions before it still open. A version saved by an admin or an unlimited
+writer is trusted for its whole tree, as before.
+
+**Limits.**
+
+* A limited writer must be able to open every file outside its paths (for example by
+  being one of the vault's `--to` keys): its own commit compares them with the last
+  version, and refuses when it cannot.
+* Limiting a writer who could already change everything can be undone by cutting the list
+  back to before the limit, like any removed right (see "What it does not do"); only a
+  pinned head catches that. A writer added by `--limit-writer` was never unlimited.
+* Empty folders are not compared. `vault export`, `mount --vault`, `status` and `versions`
+  check the signatures but not the limits.
+* Cost: a limited writer's commit opens the last version once more. A restore opens each
+  version since the last one by an unlimited writer once more. Measured on a 40 MB folder
+  (release build): a commit took 6.2-6.8 s instead of 4.2-4.4 s; a restore after three
+  limited versions took 11.7 s instead of 2.9 s. Each limit adds one entry (about 380
+  bytes) to `ACCESS`.
+
+The entries are `op=limit-writer` and `op=unlimit-writer` (`key=` the writer's signing
+key, `path=` the path in hex). Read rights per path are `op=add-reader` /
+`op=remove-reader` ([PER-FILE-READERS.md](PER-FILE-READERS.md)). A build that does not know
+an entry refuses the vault rather than misreading it, as it does for any unknown `op=`.
 
 ## Review still needed
 
