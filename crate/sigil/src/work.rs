@@ -1693,6 +1693,8 @@ fn mend_pack_layout_to<S: Src, W: Write>(
             let seal_len = packhead::seal_part(&star).len();
             star.truncate(seal_len);
         }
+        // A bad-sector map (when given) is in file offsets; this part starts here.
+        crate::badmap::set_base(l.stars[i as usize].0);
         if let Some((healed, used_soft)) = mend_chunk_star(i, n, &star, soft)? {
             star = healed;
             soft_used |= used_soft;

@@ -16,6 +16,7 @@
 pub mod access;
 mod attest;
 mod boot;
+pub mod badmap;
 pub mod card;
 mod cdc;
 mod chaos;

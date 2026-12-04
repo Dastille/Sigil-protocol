@@ -241,15 +241,27 @@ fn grade_shard(shard: Vec<u8>, crc: u32) -> GradedShard {
 
 /// Like [`gather_live_shards`], but keeps CRC-failed shard bodies as Soft for soft-RS salvage.
 pub fn gather_graded_shards(file: &[u8], h: &Header, prefix: usize) -> Vec<GradedShard> {
+    gather_graded_shards_at(file, h, prefix).0
+}
+
+/// [`gather_graded_shards`] plus the byte offset in `file` where each shard body was read
+/// (`None` for a missing shard), so damage known by file position can be placed on shards.
+pub fn gather_graded_shards_at(
+    file: &[u8],
+    h: &Header,
+    prefix: usize,
+) -> (Vec<GradedShard>, Vec<Option<usize>>) {
     let n = h.n as usize;
     let sl = h.shard_len as usize;
     let lead = if h.ember() { HEADER_SIZE } else { 0 } + if h.vow() { VOW_SIZE } else { 0 };
     let stride = shard_stride(h);
     let mut live = vec![GradedShard::Missing; n];
+    let mut offs: Vec<Option<usize>> = vec![None; n];
     if h.ember() {
         struct Hit {
             slot: usize,
             grade: GradedShard,
+            off: usize,
         }
         let mut hits: Vec<Hit> = Vec::new();
         let mut i = 0usize;
@@ -268,6 +280,7 @@ pub fn gather_graded_shards(file: &[u8], h: &Header, prefix: usize) -> Vec<Grade
                         hits.push(Hit {
                             slot,
                             grade: grade_shard(shard, crc),
+                            off,
                         });
                     }
                     i += HEADER_SIZE;
@@ -282,13 +295,14 @@ pub fn gather_graded_shards(file: &[u8], h: &Header, prefix: usize) -> Vec<Grade
             let slot = if use_order { order } else { hit.slot };
             if slot < n && matches!(live[slot], GradedShard::Missing) {
                 live[slot] = hit.grade;
+                offs[slot] = Some(hit.off);
             }
         }
     }
-    let body = if prefix <= file.len() {
-        &file[prefix..]
+    let (body, body_at) = if prefix <= file.len() {
+        (&file[prefix..], prefix)
     } else {
-        file
+        (file, 0)
     };
     for (i, slot) in live.iter_mut().enumerate().take(n) {
         if !matches!(slot, GradedShard::Missing) {
@@ -303,8 +317,9 @@ pub fn gather_graded_shards(file: &[u8], h: &Header, prefix: usize) -> Vec<Grade
             continue;
         };
         *slot = grade_shard(shard, crc);
+        offs[i] = Some(body_at + off);
     }
-    live
+    (live, offs)
 }
 
 /// Walk the file for Ember maps. A deleted byte only kills that piece; later pieces stay findable.

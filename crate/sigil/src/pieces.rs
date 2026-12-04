@@ -529,6 +529,8 @@ pub(crate) struct SoftMendStats {
     pub gate_calls: usize,
     /// What the column repair did, when it ran.
     pub ratchet: Option<crate::soft_ratchet::RatchetReport>,
+    /// What the bad-sector-map pass did, when a map was active.
+    pub map: Option<crate::badmap::MapPass>,
 }
 
 pub(crate) fn mend_bytes_stats(
@@ -542,6 +544,27 @@ pub(crate) fn mend_bytes_stats(
 /// [`mend_bytes_stats`] on at most `threads` CPU threads. The bytes returned (or the
 /// error) are the same for every thread count; tests compare 1 thread with many.
 pub(crate) fn mend_bytes_stats_threads(
+    file: &[u8],
+    soft: bool,
+    stats: &mut SoftMendStats,
+    threads: usize,
+) -> Result<(Vec<u8>, bool)> {
+    if !crate::badmap::active() {
+        return mend_bytes_stats_inner(file, soft, stats, threads);
+    }
+    // A bad-sector map is only a hint: when the map-guided repair changed bytes and still
+    // failed, repair again exactly as plain mend would, so a wrong map cannot cost a repair.
+    crate::badmap::take_touched();
+    let guided = mend_bytes_stats_inner(file, soft, stats, threads);
+    if guided.is_ok() || !crate::badmap::take_touched() {
+        return guided;
+    }
+    crate::repair_ctl::check()?;
+    *stats = SoftMendStats::default();
+    crate::badmap::without(|| mend_bytes_stats_inner(file, soft, stats, threads))
+}
+
+fn mend_bytes_stats_inner(
     file: &[u8],
     soft: bool,
     stats: &mut SoftMendStats,
@@ -617,12 +640,15 @@ pub(crate) fn mend_bytes_stats_threads(
 
     // Soft path: keep CRC-failed bodies; repair column by column, easy first.
     crate::repair_ctl::check()?;
-    let graded = header::gather_graded_shards(file, &h, prefix);
+    let (mut graded, offs) = header::gather_graded_shards_at(file, &h, prefix);
     let present = graded.iter().filter(|g| g.is_present()).count();
     if present < k {
         return Err(crate::Error::Msg(format!(
             "soft mend needs {k} shards with some data, have {present} (hard live {live_count})"
         )));
+    }
+    if let Some(pass) = crate::badmap::guided_pass(&mut graded, &offs, k, h.shard_len as usize) {
+        stats.map = Some(pass);
     }
     let systematic = h.version >= 2;
     let ratchet_parts: Vec<crate::soft_ratchet::RatchetPart<'_>> = graded
