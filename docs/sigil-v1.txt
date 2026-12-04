@@ -116,7 +116,7 @@ WORK PACK VERSION 3: CROSS-CHUNK REPAIR (opt-in: sigil seal --cross-chunk-repair
   The data region is followed by a group repair section at S = round_up(Ld, 512):
     H | record 0 .. record G-1 | H | H
   H (512 B) = a 128-byte record repeated four times:
-    "SIGIL-GROUP-RPR1" | ver=1 | mode (1 Reflection, 2 Seal) | kc | pc | w |
+    "SIGIL-GROUP-RPR1" | ver=2 | mode (1 Reflection, 2 Seal) | kc | pc | w |
     0 0 0 | cell=512 u32 | slice_full=262144 u32 | Ld u64 | section_len u64 |
     pack_id (16, the guards' pack id) | G u64 | zeros | SHA-256(bytes 0..96)
     at 96. Readers take any record whose digest and every field match the
@@ -127,12 +127,15 @@ WORK PACK VERSION 3: CROSS-CHUNK REPAIR (opt-in: sigil seal --cross-chunk-repair
     whose section fits in the bytes the default layout would spend on
     per-star repair pieces, so a version-3 pack is never larger than the same
     file sealed the default way.
-  Groups: the data region is cut into G groups of at most D*262144 bytes
-    (D = kc*w); group g is split into D equal slices of `slice` bytes (a
-    multiple of 512; bytes past Ld read as zero). Slice t belongs to code word
-    t mod w; each code word is the crate's systematic Reed-Solomon code over
-    GF(2^8) (kc data, pc parity symbols, x_i = i + 1) applied byte column by
-    byte column.
+  Groups: D = kc*w, G = ceil(Ld / (D*262144)). The data region is cut into
+    G*D slices of one size, slice = round_up(ceil(Ld / (G*D)), 512) (at most
+    262144; bytes past Ld read as zero). Slices are interleaved: slice s of
+    group g is slice number s*G + g of the data region, at byte
+    (s*G + g)*slice, so one burst takes about the same share of every group.
+    Within a group, slice s belongs to code word s mod w; each code word is
+    the crate's systematic Reed-Solomon code over GF(2^8) (kc data, pc parity
+    symbols, x_i = i + 1) applied byte column by byte column. Every record
+    has the same length, so record g starts at 512 + g * record_len.
   record g = cell table | Q = pc*w parity slices | the same cell table again.
     cell table = CRC-32 (IEEE) of every 512-byte cell of every data and parity
     slice, little endian, slice-major, padded to 512; each CRC covers

@@ -38,7 +38,7 @@ use std::path::Path;
 /// Magic at the start of every copy of the section head.
 pub(crate) const SECTION_MAGIC: [u8; 16] = *b"SIGIL-GROUP-RPR1";
 /// Section format version.
-const SECTION_VERSION: u8 = 1;
+const SECTION_VERSION: u8 = 2;
 /// Cell size: the unit of checking and of erasure.
 pub(crate) const CELL: usize = 512;
 /// Size of one copy of the section head on disk.
@@ -144,18 +144,11 @@ impl Geo {
     pub(crate) fn groups(&self) -> u64 {
         self.data_len.div_ceil(self.group_data())
     }
-    fn group_start(&self, g: u64) -> u64 {
-        g * self.group_data()
-    }
-    fn group_len(&self, g: u64) -> u64 {
-        (self.data_len - self.group_start(g)).min(self.group_data())
-    }
-    /// Slice size of group `g` (a multiple of [`CELL`]).
-    fn slice(&self, g: u64) -> u64 {
-        round_up(
-            self.group_len(g).div_ceil(self.d() as u64).max(1),
-            CELL as u64,
-        )
+    /// Slice size, the same for every group (a multiple of [`CELL`], at most
+    /// [`SLICE_FULL`]): the data region is cut into `groups() * d()` slices.
+    fn slice(&self, _g: u64) -> u64 {
+        let n = self.groups() * self.d() as u64;
+        round_up(self.data_len.div_ceil(n).max(1), CELL as u64)
     }
     fn cells(&self, g: u64) -> u64 {
         self.slice(g) / CELL as u64
@@ -176,10 +169,8 @@ impl Geo {
     }
     /// Offset of record `g` from the section start.
     fn record_off(&self, g: u64) -> u64 {
-        let full = self.record_len(0);
-        let last = self.groups().saturating_sub(1);
-        // Every group but the last is full, so all records before `g` have the same size.
-        HEAD_LEN as u64 + g.min(last) * full + if g > last { self.record_len(last) } else { 0 }
+        // Every record has the same size.
+        HEAD_LEN as u64 + g * self.record_len(0)
     }
     pub(crate) fn section_len(&self) -> u64 {
         self.record_off(self.groups()) + 2 * HEAD_LEN as u64
@@ -257,10 +248,13 @@ impl Geo {
             && h[64..72] == g.groups().to_le_bytes();
         ok.then_some(g)
     }
-    /// File offset (no shift) of slice `s` of group `g`, and whether it is data.
+    /// File offset (no shift) of slice `s` of group `g`, and whether it is data. Data
+    /// slices are interleaved across the whole data region (slice `s` of group `g` is
+    /// slice number `s * groups() + g`), so one burst, however long, takes about the same
+    /// share of every group instead of all of one.
     fn slice_pos(&self, g: u64, s: usize) -> (u64, bool) {
         if s < self.d() {
-            (self.group_start(g) + s as u64 * self.slice(g), true)
+            ((s as u64 * self.groups() + g) * self.slice(g), true)
         } else {
             let base = self.section_start() + self.record_off(g) + self.table_len(g);
             (base + (s - self.d()) as u64 * self.slice(g), false)
@@ -360,9 +354,7 @@ pub(crate) fn append_section(
             let word = geo.word(x);
             for (i, buf) in data.iter_mut().enumerate() {
                 let (off, _) = geo.slice_pos(g, word[i]);
-                let end = geo.group_start(g) + geo.group_len(g);
-                // Bytes of the next group never belong to this one.
-                read_data(&mut f, end.min(data_len), off, buf)?;
+                read_data(&mut f, data_len, off, buf)?;
             }
             {
                 let ins: Vec<&[u8]> = data.iter().map(|v| v.as_slice()).collect();
@@ -1051,7 +1043,7 @@ impl GroupView {
         let geo = self.loc.geo.clone();
         let sl = geo.slice(g) as usize;
         let cells = geo.cells(g);
-        let end = geo.group_start(g) + geo.group_len(g);
+        let end = geo.data_len;
         let mut buf = vec![0u8; sl];
         for s in 0..geo.d() {
             let (off, _) = geo.slice_pos(g, s);
@@ -1093,7 +1085,7 @@ impl GroupView {
         let lo = base + c * CELL as u64;
         out.fill(0);
         let valid = if is_data {
-            let end = geo.group_start(g) + geo.group_len(g);
+            let end = geo.data_len;
             if lo >= end {
                 return GOOD; // virtual zeros
             }
@@ -1248,7 +1240,7 @@ impl GroupView {
                 }
             }
             // Write this code word's data slices into the scratch copy.
-            let end = geo.group_start(g) + geo.group_len(g);
+            let end = geo.data_len;
             for (i, &s) in word.iter().take(geo.kc).enumerate() {
                 let (off, _) = geo.slice_pos(g, s);
                 if off >= end {
@@ -1308,12 +1300,15 @@ impl Src for GroupView {
             .checked_add(buf.len() as u64)
             .filter(|&e| e <= self.loc.geo.data_len)
             .ok_or_else(|| msg("read past the end of the pack"))?;
-        let gd = self.loc.geo.group_data();
+        let sl = self.loc.geo.slice(0);
+        let groups = self.loc.geo.groups();
         let mut pos = off;
         while pos < end {
-            let g = pos / gd;
+            // Slice number `t` of the data region belongs to group `t mod groups`.
+            let t = pos / sl;
+            let g = t % groups;
             self.ensure(g)?;
-            let gend = ((g + 1) * gd).min(end);
+            let gend = ((t + 1) * sl).min(end);
             let a = (pos - off) as usize;
             let b = (gend - off) as usize;
             match self.state[g as usize] {
@@ -1489,7 +1484,8 @@ mod tests {
                 open_bytes(d.path(), &bytes, None).as_deref(),
                 Some(&want[..])
             );
-            // A burst of 10% of the pack straddling the first group edge.
+            // A burst of 10% of the pack straddling the end of the first group's worth of
+            // bytes (groups are interleaved, so it lands in every group).
             let mut b = bytes.clone();
             let edge = geo.group_data() as usize;
             let n = bytes.len() / 10;
@@ -1497,6 +1493,32 @@ mod tests {
             rng_fill(&mut b[edge - n / 2..edge + n / 2], &mut r);
             let got = open_bytes(d.path(), &b, None);
             assert_eq!(got.as_deref(), Some(&want[..]), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_burst_longer_than_several_groups_is_spread_over_all_of_them() {
+        // Groups are interleaved across the data region: one burst of 15% of the pack,
+        // longer than one group's worth of bytes, takes about 15% of each group and is
+        // rebuilt (with contiguous groups it would wipe whole groups and be lost).
+        let d = crate::test_tmp::scratch("gr-longburst");
+        let mut r = R(11);
+        let p: Vec<u8> = (0..8_000_000).map(|_| r.next() as u8).collect();
+        let src = d.path().join("big.bin");
+        std::fs::write(&src, &p).unwrap();
+        for mode in [crate::Mode::Reflection, crate::Mode::Seal] {
+            let out = d.path().join("big.sg1");
+            let _ = std::fs::remove_file(&out);
+            crate::inscribe_path_group_to(&src, &out, mode, None, "", &[], CHUNK, 0, &[]).unwrap();
+            let bytes = std::fs::read(&out).unwrap();
+            let geo = geo_of(&bytes);
+            let n = bytes.len() * 15 / 100;
+            assert!(n as u64 > geo.group_data(), "{mode:?}: burst {n} too short");
+            let mut b = bytes.clone();
+            let at = bytes.len() / 4;
+            rng_fill(&mut b[at..at + n], &mut r);
+            let got = open_bytes(d.path(), &b, None);
+            assert_eq!(got.as_deref(), Some(&p[..]), "{mode:?}");
         }
     }
 
@@ -1542,7 +1564,7 @@ mod tests {
 
     /// Damage group 0's data so repair has to use the section.
     fn hurt_group0(b: &mut [u8], geo: &Geo) {
-        let n = (geo.group_len(0) / 20) as usize;
+        let n = (geo.group_data().min(geo.data_len) / 20) as usize;
         let mut r = R(99);
         rng_fill(&mut b[4096..4096 + n], &mut r);
     }
