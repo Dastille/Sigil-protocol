@@ -7,12 +7,12 @@ use sigil::{
     path_extract_keys, path_walk_keys, place_kit, prepare_boot, resolve_recipient, run_bakeoff,
     run_mount_keys, run_open_keys, run_showing, seal_kn_mds_to_opts, sha256_path, talisman_pass,
     tally_pieces, umount_path, unseal_ex, unseal_ex_mds_keys, unseal_path_keys, unseal_range_keys,
-    vault_commit_ex, vault_commit_from_export_ex, vault_format_recipients, vault_format_retention,
-    vault_format_status, vault_format_status_brief, vault_format_versions, vault_get_recipients,
-    vault_get_retention, vault_list_versions, vault_maybe_prune_after_commit, vault_prune_with,
-    vault_restore_ex, vault_set_recipients, vault_set_retention, vault_status, vault_track_ex,
-    vessel_present, write_vessel, AddOpts, BootOutcome, CdcProfile, Identity, Mode, Pad, SealOpts,
-    VaultRetention, CDC_DEDUP, CDC_MEDIA, DEFAULT_CHUNK, MAX_NEST_DEPTH, OVERTURE, VESSEL,
+    vault_format_recipients, vault_format_retention, vault_format_status,
+    vault_format_status_brief, vault_format_versions, vault_get_recipients, vault_get_retention,
+    vault_list_versions, vault_maybe_prune_after_commit, vault_prune_with, vault_restore_ex,
+    vault_set_recipients, vault_set_retention, vault_status, vault_track_ex, vessel_present,
+    write_vessel, AddOpts, BootOutcome, CdcProfile, Identity, Mode, Pad, SealOpts, VaultRetention,
+    CDC_DEDUP, CDC_MEDIA, DEFAULT_CHUNK, MAX_NEST_DEPTH, OVERTURE, VESSEL,
 };
 use std::fs;
 use std::io::Read;
@@ -370,6 +370,9 @@ fn json_ctx(cmd: &Cmd) -> Option<(&'static str, Option<PathBuf>)> {
         Cmd::Vault {
             cmd: VaultCmd::Retention { json: true, .. },
         } => Some(("vault retention", None)),
+        Cmd::Vault {
+            cmd: VaultCmd::Access { json: true, .. },
+        } => Some(("vault access", None)),
         Cmd::Deluge {
             json: true, output, ..
         } => Some(("deluge", Some(output.clone()))),
@@ -1527,6 +1530,9 @@ enum VaultCmd {
         /// Light auto-prune: discard without --cold
         #[arg(long = "force-drop")]
         force_drop: bool,
+        /// Vault with write rights: your writer key (.sgk), which signs the new version
+        #[arg(long = "identity", value_name = "WRITER.sgk")]
+        identity: Option<PathBuf>,
     },
     /// Write one version (default: tip) as a standalone .sg1 that opens without the vault.
     Export {
@@ -1657,6 +1663,35 @@ enum VaultCmd {
         /// With --light: how many newest versions stay hot (≥ 1)
         #[arg(long)]
         keep: Option<u32>,
+    },
+    /// Show, check or change who may add versions (write rights, signed with each key).
+    /// Without options: checks every version is signed by a writer and shows the head.
+    /// Reading is not limited: every key the versions are sealed to still reads them.
+    Access {
+        /// Machine-readable result on stdout (one JSON line); human lines go to stderr
+        #[arg(long)]
+        json: bool,
+        /// Live file / folder or its Codex (`.sigil`)
+        path: PathBuf,
+        /// Turn write rights on: your key (--identity) becomes the first admin and writer
+        #[arg(long)]
+        start: bool,
+        /// Let this key add versions (.pub / .sgk); repeatable; needs an admin --identity
+        #[arg(long = "add-writer", value_name = "KEY.pub")]
+        add_writer: Vec<String>,
+        /// Let this key change rights (.pub / .sgk); repeatable; needs an admin --identity
+        #[arg(long = "add-admin", value_name = "KEY.pub")]
+        add_admin: Vec<String>,
+        /// Take every right away from this key; repeatable; needs an admin --identity
+        #[arg(long, value_name = "KEY.pub")]
+        remove: Vec<String>,
+        /// Your key (.sgk) that signs the change
+        #[arg(long = "identity", value_name = "YOUR.sgk")]
+        identity: Option<PathBuf>,
+        /// A head shown earlier (64 hex digits): refuse if versions were cut off the end,
+        /// rolled back or the list replaced since
+        #[arg(long, value_name = "HEAD")]
+        pin: Option<String>,
     },
 }
 
@@ -7735,19 +7770,22 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             cold,
             force_drop,
             json,
+            identity,
         } => {
             let pass = pass.or(pass_file);
             let pass = resolve_pass(pass, talisman)?;
             let recipients = load_recipients(&to)?;
             let wards = parse_wards(&ward, &ward_file, true)?;
+            let signer = identity.as_deref().map(load_identity).transpose()?;
             let (report, status_path) = if let Some(export) = from_export {
-                let report = vault_commit_from_export_ex(
+                let report = sigil::vault_commit_from_export_signed(
                     &export,
                     mode.into(),
                     pass.as_deref(),
                     force,
                     &recipients,
                     &wards,
+                    signer.as_ref(),
                 )?;
                 let meta = sigil::VaultDirtyMeta::read(&export)?;
                 let live = meta
@@ -7761,13 +7799,17 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                 {
                     return Err("--keep, --cold and --force-drop are not available for a shared-file vault yet".into());
                 }
-                let report = vault_commit_ex(
+                if keep.is_some() && sigil::vault_access_report(&path, None).is_ok_and(|r| r.on) {
+                    return Err("--keep is not available yet for a vault with write rights (it would drop signed versions); nothing was written".into());
+                }
+                let report = sigil::vault_commit_signed(
                     &path,
                     mode.into(),
                     pass.as_deref(),
                     force,
                     &recipients,
                     &wards,
+                    signer.as_ref(),
                 )?;
                 (report, path)
             };
@@ -7779,6 +7821,16 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                     hex32(&report.digest),
                     report.skipped
                 ));
+                if let (Some(by), Some(head)) = (report.signed_by, report.head) {
+                    json_extra(&format!(
+                        ",\"signed_by\":\"{}\",\"head\":\"{}\"",
+                        hex32(&by),
+                        hex32(&head)
+                    ));
+                }
+            }
+            if let (Some(by), Some(head)) = (report.signed_by, report.head) {
+                say!("signed by {}  head {}", &hex32(&by)[..16], hex32(&head));
             }
             if report.skipped {
                 say!(
@@ -8040,6 +8092,54 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                 say!("vault {}  {}", path.display(), vault_format_retention(p));
             }
             say_raw!("{}", vault_format_versions(&vault_list_versions(&path)?));
+        }
+        VaultCmd::Access {
+            path,
+            start,
+            add_writer,
+            add_admin,
+            remove,
+            identity,
+            pin,
+            json,
+        } => {
+            let changing = !add_writer.is_empty() || !add_admin.is_empty() || !remove.is_empty();
+            if pin.is_some() && (start || changing) {
+                return Err(
+                    "--pin checks only; run it without --start / --add-* / --remove".into(),
+                );
+            }
+            let report = if start || changing {
+                let id = identity
+                    .as_deref()
+                    .ok_or("--identity YOUR.sgk is needed: it signs the change (an admin's key)")?;
+                let id = load_identity(id)?;
+                let mut report = None;
+                if start {
+                    report = Some(sigil::vault_access_start(&path, &id)?);
+                }
+                if changing {
+                    let mut changes = Vec::new();
+                    for k in &add_writer {
+                        changes.push(sigil::VaultAccessChange::AddWriter(resolve_recipient(k)?));
+                    }
+                    for k in &add_admin {
+                        changes.push(sigil::VaultAccessChange::AddAdmin(resolve_recipient(k)?));
+                    }
+                    for k in &remove {
+                        changes.push(sigil::VaultAccessChange::Remove(resolve_recipient(k)?));
+                    }
+                    report = Some(sigil::vault_access_change(&path, &id, &changes)?);
+                }
+                report.ok_or("nothing to change")?
+            } else {
+                sigil::vault_access_report(&path, pin.as_deref())?
+            };
+            if json {
+                json_extra(&format!(",\"access\":{}", report.to_json()));
+            } else {
+                say_raw!("{}", sigil::vault_format_access(&report));
+            }
         }
     }
     Ok(())

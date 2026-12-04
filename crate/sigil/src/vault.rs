@@ -195,6 +195,9 @@ pub struct Chart {
     pub recipients: Vec<PublicIdentity>,
     /// `to=-`: owner explicitly chose plain (non encrypt-to) future versions.
     pub plain_ok: bool,
+    /// The vault has write rights (a signed `ACCESS` list beside the CHART), and the
+    /// CHART matched it when loaded. See [`crate::access`].
+    pub signed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -225,6 +228,10 @@ pub struct CommitReport {
     pub skipped: bool,
     /// Optional human note (e.g. folder live dir left untouched because it had local edits).
     pub note: Option<String>,
+    /// Vault with write rights: the writer key that signed this version.
+    pub signed_by: Option<[u8; 32]>,
+    /// Vault with write rights: the signed list's new head (pin it to check later).
+    pub head: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Debug)]
@@ -586,8 +593,52 @@ fn write_chart(chart: &Chart) -> Result<()> {
     fs::write(chart.vault_dir.join(CHART_NAME), body).map_err(|e| crate::Error::Msg(e.to_string()))
 }
 
-/// Load chart from a vault dir (must contain CHART).
+/// Load chart from a vault dir (must contain CHART). In a vault with write rights the
+/// CHART must match the signed `ACCESS` list (every version signed by a writer, nothing
+/// changed, removed or added); otherwise this refuses and names the version.
 pub fn load_chart(vault_dir: &Path) -> Result<Chart> {
+    let mut chart = load_chart_unchecked(vault_dir)?;
+    if access_rights(&chart)?.is_some() {
+        chart.signed = true;
+    }
+    Ok(chart)
+}
+
+fn chart_versions(chart: &Chart) -> Vec<crate::access::ChartVersion<'_>> {
+    chart
+        .versions
+        .iter()
+        .map(|v| crate::access::ChartVersion {
+            n: v.n,
+            seal: &v.seal,
+            digest: &v.digest,
+            size: v.size,
+            time: v.time,
+            modes: v.modes.as_ref(),
+        })
+        .collect()
+}
+
+/// A vault's signed list and the rights it gives, checked against `chart`. `None` for a
+/// vault without write rights. Any mismatch is an error naming the vault and the version.
+pub fn access_rights(
+    chart: &Chart,
+) -> Result<Option<(crate::access::Access, crate::access::Rights)>> {
+    let named = |e: crate::Error| {
+        crate::Error::Msg(format!(
+            "{}: {e}",
+            crate::shown::name(&chart.vault_dir.to_string_lossy())
+        ))
+    };
+    let Some(a) = crate::access::load(&chart.vault_dir).map_err(named)? else {
+        return Ok(None);
+    };
+    let r = crate::access::replay(&a).map_err(named)?;
+    crate::access::check_chart(&r, &chart_versions(chart), chart.tip).map_err(named)?;
+    Ok(Some((a, r)))
+}
+
+fn load_chart_unchecked(vault_dir: &Path) -> Result<Chart> {
     let text = fs::read_to_string(vault_dir.join(CHART_NAME))
         .map_err(|e| crate::Error::Msg(format!("read CHART: {e}")))?;
     let mut tip = 0u32;
@@ -743,6 +794,7 @@ pub fn load_chart(vault_dir: &Path) -> Result<Chart> {
         kind,
         plain_ok: plain_ok && recipients.is_empty(),
         recipients,
+        signed: false,
     })
 }
 
@@ -848,7 +900,39 @@ pub fn tip_seal_path(path: &Path) -> Result<(PathBuf, u32)> {
             chart.tip
         )));
     }
+    check_signed_seal(&chart, entry, &seal)?;
     Ok((seal, chart.tip))
+}
+
+/// In a vault with write rights, a version's seal file must be the one its writer signed,
+/// or repair to it (repair rebuilds the same bytes). Nothing to check without write rights.
+fn check_signed_seal(chart: &Chart, entry: &VersionEntry, seal: &Path) -> Result<()> {
+    if !chart.signed {
+        return Ok(());
+    }
+    let Some((_, r)) = access_rights(chart)? else {
+        return Err(crate::Error::Msg(
+            "the vault's signed list disappeared while reading; refusing".into(),
+        ));
+    };
+    let want = r
+        .version(entry.n)
+        .map(|v| v.file)
+        .ok_or_else(|| crate::Error::Msg(format!("v{} is not signed; refusing", entry.n)))?;
+    if crate::sha256_path(seal)? == want {
+        return Ok(());
+    }
+    let raw = fs::read(seal).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    if let Ok((healed, _)) = mend_bytes_ex(&raw, true) {
+        if sha256(&healed) == want {
+            return Ok(());
+        }
+    }
+    Err(crate::Error::Msg(format!(
+        "v{}: the seal file is not the one its writer signed (replaced, or damaged beyond \
+         repair); refusing",
+        entry.n
+    )))
 }
 
 fn payload_name(live: &Path) -> String {
@@ -928,6 +1012,7 @@ pub fn track_ex(
         kind: ChartKind::Single,
         recipients: dedup_recipients(recipients),
         plain_ok: false,
+        signed: false,
     };
     write_chart(&chart)?;
     Ok(TrackReport {
@@ -993,6 +1078,7 @@ fn track_dir(
         kind: ChartKind::Folder,
         recipients: dedup_recipients(recipients),
         plain_ok: false,
+        signed: false,
     };
     write_chart(&chart)?;
     Ok(TrackReport {
@@ -1265,6 +1351,20 @@ pub fn commit_ex(
     recipients: &[PublicIdentity],
     wards: &[(String, String)],
 ) -> Result<CommitReport> {
+    commit_signed(path, mode, pass, force, recipients, wards, None)
+}
+
+/// Like [`commit_ex`]; `signer` signs the new version in a vault with write rights (it
+/// must be a writer there, or nothing is written). Ignored in a vault without them.
+pub fn commit_signed(
+    path: &Path,
+    mode: Mode,
+    pass: Option<&str>,
+    force: bool,
+    recipients: &[PublicIdentity],
+    wards: &[(String, String)],
+    signer: Option<&Identity>,
+) -> Result<CommitReport> {
     if crate::shared::detect(path).is_some() {
         shared_options_ok(mode, pass, recipients, wards)?;
         return crate::shared::commit(path, force);
@@ -1284,7 +1384,7 @@ pub fn commit_ex(
             )));
         }
         return commit_tree(
-            &live, &live, &vault_dir, mode, pass, force, recipients, wards,
+            &live, &live, &vault_dir, mode, pass, force, recipients, wards, signer,
         );
     }
     if !live.is_file() {
@@ -1294,9 +1394,13 @@ pub fn commit_ex(
         )));
     }
     let data = fs::read(&live).map_err(|e| crate::Error::Msg(e.to_string()))?;
-    commit_bytes(&live, &vault_dir, &data, mode, pass, force, recipients)
+    commit_bytes(
+        &live, &vault_dir, &data, mode, pass, force, recipients, signer,
+    )
 }
 
+// Justification: as `commit_tree` below; `signer` is the optional writer key.
+#[allow(clippy::too_many_arguments)]
 fn commit_bytes(
     live: &Path,
     vault_dir: &Path,
@@ -1305,9 +1409,11 @@ fn commit_bytes(
     pass: Option<&str>,
     force: bool,
     recipients: &[PublicIdentity],
+    signer: Option<&Identity>,
 ) -> Result<CommitReport> {
     let mut chart = load_chart(vault_dir)?;
     chart.live = live.to_path_buf();
+    let gate = write_gate(&chart, signer, recipients)?;
     let digest = sha256(data);
     if let Ok(tip) = entry_by_n(&chart, chart.tip) {
         if tip.digest == digest && !force {
@@ -1317,6 +1423,8 @@ fn commit_bytes(
                 size: tip.size,
                 skipped: true,
                 note: None,
+                signed_by: None,
+                head: None,
             });
         }
     }
@@ -1329,8 +1437,8 @@ fn commit_bytes(
     }
     chart.recipients = recipients;
     let seal_file = seal_name(next);
-    fs::write(seal_path_in(vault_dir, &seal_file), &sg1)
-        .map_err(|e| crate::Error::Msg(e.to_string()))?;
+    let seal_path = seal_path_in(vault_dir, &seal_file);
+    fs::write(&seal_path, &sg1).map_err(|e| crate::Error::Msg(e.to_string()))?;
     let size = data.len() as u64;
     chart.versions.push(VersionEntry {
         n: next,
@@ -1341,14 +1449,141 @@ fn commit_bytes(
         modes: None,
     });
     chart.tip = next;
-    write_chart(&chart)?;
+    let signed = sign_and_write(&chart, gate, &seal_path, sha256(&sg1))?;
     Ok(CommitReport {
         version: next,
         digest,
         size,
         skipped: false,
         note: None,
+        signed_by: signed.map(|s| s.0),
+        head: signed.map(|s| s.1),
     })
+}
+
+/// True when the Codex holds an `ACCESS` entry of any kind (even a broken one).
+fn access_file_present(vault_dir: &Path) -> bool {
+    fs::symlink_metadata(vault_dir.join(crate::access::ACCESS_NAME)).is_ok()
+}
+
+/// Commands that would drop signed versions are not offered yet for a vault with write
+/// rights (the signed list would then name versions the CHART no longer has).
+fn refuse_if_access(vault_dir: &Path, what: &str) -> Result<()> {
+    if access_file_present(vault_dir) {
+        return Err(crate::Error::Msg(format!(
+            "{what} is not available yet for a vault with write rights (it would drop signed \
+             versions); nothing was changed"
+        )));
+    }
+    Ok(())
+}
+
+/// A commit to a vault with write rights: the checked list, and the writer that signs.
+struct Gate<'a> {
+    access: crate::access::Access,
+    rights: crate::access::Rights,
+    id: &'a Identity,
+}
+
+/// Runs before anything is written. `None` for a vault without write rights. Refuses when
+/// no key is given, when the key is not a writer, or when the remembered recipients were
+/// changed since the last signed version and no `--to` names them again (an unsigned edit
+/// of the CHART `to=` lines must not decide who a writer's next version is sealed to).
+fn write_gate<'a>(
+    chart: &Chart,
+    signer: Option<&'a Identity>,
+    explicit_to: &[PublicIdentity],
+) -> Result<Option<Gate<'a>>> {
+    let Some((access, rights)) = access_rights(chart)? else {
+        return Ok(None);
+    };
+    let name = crate::shown::name(&chart.live.to_string_lossy());
+    let Some(id) = signer else {
+        return Err(crate::Error::Msg(format!(
+            "{name} has write rights: only its writers can add versions. Add --identity with a writer's key (.sgk); nothing was written"
+        )));
+    };
+    let k = crate::access::signer_key(id);
+    if !rights.writers.contains(&k) {
+        return Err(crate::Error::Msg(format!(
+            "key {} is not a writer of {name}; nothing was written. An admin can add it: sigil vault access {name} --add-writer KEY.pub",
+            crate::access::short(&k)
+        )));
+    }
+    if explicit_to.is_empty() {
+        let last = rights.versions.last().map(|v| v.to);
+        if last != Some(crate::access::recipients_digest(&chart.recipients)) {
+            return Err(crate::Error::Msg(format!(
+                "the remembered recipients of {name} (CHART to= lines) differ from the last signed version; nothing was written. Name them again with --to"
+            )));
+        }
+    }
+    Ok(Some(Gate { access, rights, id }))
+}
+
+/// The first of `identities` that is a writer of this vault (for saving unsaved edits).
+fn writer_among<'a>(chart: &Chart, identities: &'a [Identity]) -> Option<&'a Identity> {
+    let (_, r) = access_rights(chart).ok().flatten()?;
+    identities
+        .iter()
+        .find(|id| r.writers.contains(&crate::access::signer_key(id)))
+}
+
+/// Finish a commit: in a vault with write rights, sign the new tip version and write the
+/// list, then the CHART; otherwise just the CHART. If a write fails, the new seal is
+/// removed and the old list put back, so the vault still opens as before. Returns the
+/// signing key and the new head.
+fn sign_and_write(
+    chart: &Chart,
+    gate: Option<Gate<'_>>,
+    seal_path: &Path,
+    file: [u8; 32],
+) -> Result<Option<([u8; 32], [u8; 32])>> {
+    let Some(g) = gate else {
+        write_chart(chart)?;
+        return Ok(None);
+    };
+    let res = (|| -> Result<[u8; 32]> {
+        // Another commit since the gate ran would be overwritten: refuse instead.
+        let now = crate::access::load(&chart.vault_dir)?
+            .map(|a| a.entries.len())
+            .unwrap_or(0);
+        if now != g.access.entries.len() {
+            return Err(crate::Error::Msg(
+                "the vault's signed list changed during this commit; nothing was saved, try again"
+                    .into(),
+            ));
+        }
+        let v = entry_by_n(chart, chart.tip)?;
+        let sv = crate::access::SignedVersion {
+            n: v.n,
+            seal: v.seal.clone(),
+            digest: v.digest,
+            size: v.size,
+            time: v.time,
+            modes: v.modes,
+            file,
+            to: crate::access::recipients_digest(&chart.recipients),
+        };
+        let (a, r) =
+            crate::access::append(&g.access, &g.rights, crate::access::Op::Version(sv), g.id)?;
+        crate::access::check_chart(&r, &chart_versions(chart), chart.tip)?;
+        crate::access::write(&chart.vault_dir, &a)?;
+        Ok(r.head())
+    })();
+    let head = match res {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = fs::remove_file(seal_path);
+            return Err(e);
+        }
+    };
+    if let Err(e) = write_chart(chart) {
+        let _ = crate::access::write(&chart.vault_dir, &g.access);
+        let _ = fs::remove_file(seal_path);
+        return Err(e);
+    }
+    Ok(Some((crate::access::signer_key(g.id), head)))
 }
 
 /// Seal directory `src` as the next folder-vault version (SGDR); tip moves.
@@ -1367,6 +1602,7 @@ fn commit_tree(
     force: bool,
     recipients: &[PublicIdentity],
     wards: &[(String, String)],
+    signer: Option<&Identity>,
 ) -> Result<CommitReport> {
     let mut chart = load_chart(vault_dir)?;
     if chart.kind != ChartKind::Folder {
@@ -1375,6 +1611,7 @@ fn commit_tree(
         ));
     }
     chart.live = live.to_path_buf();
+    let gate = write_gate(&chart, signer, recipients)?;
     let (digest, size, _n) = tree_digest(src)?;
     let modes = version_modes(src)?;
     if let Ok(tip) = entry_by_n(&chart, chart.tip) {
@@ -1389,20 +1626,16 @@ fn commit_tree(
                 size: tip.size,
                 skipped: true,
                 note: None,
+                signed_by: None,
+                head: None,
             });
         }
     }
     let recipients = effective_recipients(&chart, recipients)?;
     let next = chart.versions.iter().map(|v| v.n).max().unwrap_or(0) + 1;
     let seal_file = seal_name(next);
-    seal_tree_version(
-        src,
-        &seal_path_in(vault_dir, &seal_file),
-        mode,
-        pass,
-        &recipients,
-        wards,
-    )?;
+    let seal_path = seal_path_in(vault_dir, &seal_file);
+    seal_tree_version(src, &seal_path, mode, pass, &recipients, wards)?;
     if !recipients.is_empty() {
         chart.plain_ok = false;
     }
@@ -1416,13 +1649,20 @@ fn commit_tree(
         modes,
     });
     chart.tip = next;
-    write_chart(&chart)?;
+    let file = if gate.is_some() {
+        crate::sha256_path(&seal_path)?
+    } else {
+        [0u8; 32]
+    };
+    let signed = sign_and_write(&chart, gate, &seal_path, file)?;
     Ok(CommitReport {
         version: next,
         digest,
         size,
         skipped: false,
         note: None,
+        signed_by: signed.map(|s| s.0),
+        head: signed.map(|s| s.1),
     })
 }
 
@@ -1455,6 +1695,20 @@ pub fn commit_from_export_ex(
     recipients: &[PublicIdentity],
     wards: &[(String, String)],
 ) -> Result<CommitReport> {
+    commit_from_export_signed(export_dir, mode, pass, force, recipients, wards, None)
+}
+
+/// Like [`commit_from_export_ex`]; `signer` signs the new version in a vault with write
+/// rights (it must be a writer there, or nothing is written).
+pub fn commit_from_export_signed(
+    export_dir: &Path,
+    mode: Mode,
+    pass: Option<&str>,
+    force: bool,
+    recipients: &[PublicIdentity],
+    wards: &[(String, String)],
+    signer: Option<&Identity>,
+) -> Result<CommitReport> {
     if !export_dir.is_dir() {
         return Err(crate::Error::Msg(format!(
             "export dir not found: {}",
@@ -1463,7 +1717,9 @@ pub fn commit_from_export_ex(
     }
     let meta = DirtyMeta::read(export_dir)?;
     if meta.kind == "folder" || is_dir_pack(&meta.seal) {
-        return commit_folder_from_export(export_dir, &meta, mode, pass, force, recipients, wards);
+        return commit_folder_from_export(
+            export_dir, &meta, mode, pass, force, recipients, wards, signer,
+        );
     }
     if !meta.vault {
         return Err(crate::Error::Msg(
@@ -1482,7 +1738,9 @@ pub fn commit_from_export_ex(
         )));
     }
     let data = read_export_payload(export_dir)?;
-    let report = commit_bytes(&live, &vault_dir, &data, mode, pass, force, recipients)?;
+    let report = commit_bytes(
+        &live, &vault_dir, &data, mode, pass, force, recipients, signer,
+    )?;
     if !report.skipped {
         if let Some(parent) = live.parent() {
             fs::create_dir_all(parent).map_err(|e| crate::Error::Msg(e.to_string()))?;
@@ -1492,6 +1750,8 @@ pub fn commit_from_export_ex(
     Ok(report)
 }
 
+// Justification: as `commit_tree`; `signer` is the optional writer key.
+#[allow(clippy::too_many_arguments)]
 fn commit_folder_from_export(
     export_dir: &Path,
     meta: &DirtyMeta,
@@ -1500,6 +1760,7 @@ fn commit_folder_from_export(
     force: bool,
     recipients: &[PublicIdentity],
     wards: &[(String, String)],
+    signer: Option<&Identity>,
 ) -> Result<CommitReport> {
     let not_vault = || {
         crate::Error::Msg(
@@ -1538,7 +1799,7 @@ fn commit_folder_from_export(
         !live.exists()
     };
     let mut report = commit_tree(
-        export_dir, &live, &vault_dir, mode, pass, force, recipients, wards,
+        export_dir, &live, &vault_dir, mode, pass, force, recipients, wards, signer,
     )?;
     if !report.skipped {
         if live_clean {
@@ -1687,6 +1948,12 @@ pub fn restore_ex(
     };
     let (plain, meta) = crate::unseal_meta_keys(&seal_bytes, pass, &[], identities)?;
     let digest = sha256(&plain);
+    if digest != entry.digest && chart.signed {
+        // With write rights the signed digest is the only one that counts.
+        return Err(crate::Error::Msg(format!(
+            "v{n}: restored bytes do not match the signed digest (the seal was replaced); nothing was restored"
+        )));
+    }
     if digest != entry.digest {
         // Prefer the seal's own true-name if chart drifted; still refuse a mismatch. A v3
         // encrypted seal keeps it inside the ciphertext (its label holds a keyed fingerprint).
@@ -1701,7 +1968,7 @@ pub fn restore_ex(
     let saved_first = if force {
         None
     } else {
-        save_unsaved_edits(&live, &vault_dir, &chart, pass)?
+        save_unsaved_edits(&live, &vault_dir, &chart, pass, identities)?
     };
     if let Some(parent) = live.parent() {
         fs::create_dir_all(parent).map_err(|e| crate::Error::Msg(e.to_string()))?;
@@ -1774,7 +2041,7 @@ fn restore_tree(
         let saved_first = if force {
             None
         } else {
-            save_unsaved_tree(live, chart, pass, wards)?
+            save_unsaved_tree(live, chart, pass, wards, identities)?
         };
         sync_tree(&stage, live)?;
         Ok((digest, size, mended, saved_first))
@@ -1801,6 +2068,7 @@ fn save_unsaved_tree(
     chart: &Chart,
     pass: Option<&str>,
     wards: &[(String, String)],
+    identities: &[Identity],
 ) -> Result<Option<u32>> {
     if !live.is_dir() {
         return Ok(None);
@@ -1820,6 +2088,7 @@ fn save_unsaved_tree(
         false,
         &[],
         wards,
+        writer_among(chart, identities),
     )
     .map_err(|e| {
         crate::Error::Msg(format!(
@@ -1840,6 +2109,7 @@ fn save_unsaved_edits(
     vault_dir: &Path,
     chart: &Chart,
     pass: Option<&str>,
+    identities: &[Identity],
 ) -> Result<Option<u32>> {
     let Ok(meta) = fs::symlink_metadata(live) else {
         return Ok(None);
@@ -1855,7 +2125,16 @@ fn save_unsaved_edits(
     if chart.versions.iter().any(|v| v.digest == digest) {
         return Ok(None);
     }
-    let r = commit_bytes(live, vault_dir, &data, Mode::Reflection, pass, false, &[])
+    let r = commit_bytes(
+        live,
+        vault_dir,
+        &data,
+        Mode::Reflection,
+        pass,
+        false,
+        &[],
+        writer_among(chart, identities),
+    )
         .map_err(|e| {
             crate::Error::Msg(format!(
                 "{} has unsaved edits and they could not be saved as a new version first ({e}); \
@@ -1906,6 +2185,7 @@ pub fn prune_with(
         return Err(crate::Error::Msg("--keep must be ≥ 1".into()));
     }
     let (_live, vault_dir) = resolve_paths(path)?;
+    refuse_if_access(&vault_dir, "vault prune")?;
     let mut chart = load_chart(&vault_dir)?;
     chart.versions.sort_by_key(|v| v.n);
     let tip = chart.tip;
@@ -2006,6 +2286,7 @@ pub fn remove_version(
 ) -> Result<RemoveVersionReport> {
     crate::shared::refuse_if_shared(path, "vault remove")?;
     let (_live, vault_dir) = resolve_paths(path)?;
+    refuse_if_access(&vault_dir, "vault remove")?;
     let mut chart = load_chart(&vault_dir)?;
     let entry = entry_by_n(&chart, n)?.clone();
     if n == chart.tip {
@@ -2116,6 +2397,9 @@ pub fn set_retention(path: &Path, policy: RetentionPolicy) -> Result<RetentionPo
             vault_dir.display()
         )));
     }
+    if matches!(policy, RetentionPolicy::Light { .. }) {
+        refuse_if_access(&vault_dir, "light retention")?;
+    }
     let mut chart = load_chart(&vault_dir)?;
     chart.retention = policy;
     write_chart(&chart)?;
@@ -2147,6 +2431,13 @@ pub fn set_recipients(path: &Path, recipients: &[PublicIdentity]) -> Result<Vec<
             "not tracked (no {}). Run `sigil vault track` first.",
             vault_dir.display()
         )));
+    }
+    if access_file_present(&vault_dir) {
+        return Err(crate::Error::Msg(
+            "this vault has write rights: choose recipients on a signed commit instead \
+             (sigil vault commit PATH --to KEY.pub --identity WRITER.sgk); nothing was changed"
+                .into(),
+        ));
     }
     let mut chart = load_chart(&vault_dir)?;
     chart.recipients = dedup_recipients(recipients);
@@ -2276,6 +2567,7 @@ pub fn export(
     let chart = load_chart(&vault_dir)?;
     let entry = entry_by_n(&chart, version.unwrap_or(chart.tip))?.clone();
     let seal = seal_path_in(&vault_dir, &entry.seal);
+    check_signed_seal(&chart, &entry, &seal)?;
     if out.exists() {
         return Err(crate::Error::Msg(format!(
             "{} already exists; nothing was written",
@@ -2295,6 +2587,297 @@ pub fn export(
         size: entry.size,
         out: out.to_path_buf(),
     })
+}
+
+/// What `sigil vault access` reports about a vault's write rights.
+#[derive(Clone, Debug)]
+pub struct AccessReport {
+    /// The live file or folder.
+    pub live: PathBuf,
+    /// Write rights are on (the vault has a signed list).
+    pub on: bool,
+    /// Keys that may add versions.
+    pub writers: Vec<[u8; 32]>,
+    /// Keys that may change rights.
+    pub admins: Vec<[u8; 32]>,
+    /// Signed versions.
+    pub versions: usize,
+    /// Entries in the signed list.
+    pub entries: usize,
+    /// Hash of the newest entry; pin it to check for cutting or rollback later.
+    pub head: Option<[u8; 32]>,
+    /// Result of the `--pin` check.
+    pub pin: crate::access::PinCheck,
+}
+
+/// A change to who holds which right (signed by an admin).
+#[derive(Clone, Debug)]
+pub enum AccessChange {
+    /// Let this key add versions.
+    AddWriter(PublicIdentity),
+    /// Let this key change rights.
+    AddAdmin(PublicIdentity),
+    /// Take every right away from this key.
+    Remove(PublicIdentity),
+}
+
+fn checked_chart(path: &Path) -> Result<Chart> {
+    crate::shared::refuse_if_shared(path, "vault access")?;
+    let (_live, vault_dir) = resolve_paths(path)?;
+    if !vault_dir.join(CHART_NAME).is_file() {
+        return Err(crate::Error::Msg(format!(
+            "not tracked (no {}). Run `sigil vault track` first.",
+            vault_dir.display()
+        )));
+    }
+    load_chart(&vault_dir)
+}
+
+fn report_of(
+    chart: &Chart,
+    r: Option<&crate::access::Rights>,
+    entries: usize,
+    pin: crate::access::PinCheck,
+) -> AccessReport {
+    AccessReport {
+        live: chart.live.clone(),
+        on: r.is_some(),
+        writers: r.map(|r| r.writers.clone()).unwrap_or_default(),
+        admins: r.map(|r| r.admins.clone()).unwrap_or_default(),
+        versions: r.map_or(0, |r| r.versions.len()),
+        entries,
+        head: r.map(|r| r.head()),
+        pin,
+    }
+}
+
+/// Check a vault's write rights: every entry of the signed list, every version against the
+/// CHART, and (with `pin`) that the list still holds a head pinned earlier. Errors name the
+/// entry or version. A `pin` on a vault with no signed list is an error (the list is gone).
+pub fn access_report(path: &Path, pin: Option<&str>) -> Result<AccessReport> {
+    let chart = checked_chart(path)?;
+    match access_rights(&chart)? {
+        None => {
+            if pin.is_some() {
+                return Err(crate::Error::Msg(
+                    "the pinned head cannot be found: this vault has no signed list (write \
+                     rights were never on, or the list was removed); refusing"
+                        .into(),
+                ));
+            }
+            Ok(report_of(
+                &chart,
+                None,
+                0,
+                crate::access::PinCheck::NotCheckable,
+            ))
+        }
+        Some((a, r)) => {
+            let p = crate::access::check_pin(&r, pin)?;
+            Ok(report_of(&chart, Some(&r), a.entries.len(), p))
+        }
+    }
+}
+
+/// Turn write rights on: `id` becomes the first admin and writer, and signs every version
+/// already in the vault (vouching for them). Refused for a vault that already has them, a
+/// shared-file vault, light retention, or a version whose seal file is missing.
+pub fn access_start(path: &Path, id: &Identity) -> Result<AccessReport> {
+    let chart = checked_chart(path)?;
+    if access_file_present(&chart.vault_dir) {
+        return Err(crate::Error::Msg(
+            "write rights are already on for this vault; nothing was changed".into(),
+        ));
+    }
+    if matches!(chart.retention, RetentionPolicy::Light { .. }) {
+        return Err(crate::Error::Msg(
+            "write rights need full retention for now (sigil vault retention PATH --full); \
+             nothing was changed"
+                .into(),
+        ));
+    }
+    let to = crate::access::recipients_digest(&chart.recipients);
+    let mut adopt = Vec::with_capacity(chart.versions.len());
+    for v in &chart.versions {
+        let seal = seal_path_in(&chart.vault_dir, &v.seal);
+        if v.seal != seal_name(v.n) || !seal.is_file() {
+            return Err(crate::Error::Msg(format!(
+                "v{}: seal file {} is missing; nothing was changed",
+                v.n, v.seal
+            )));
+        }
+        adopt.push(crate::access::SignedVersion {
+            n: v.n,
+            seal: v.seal.clone(),
+            digest: v.digest,
+            size: v.size,
+            time: v.time,
+            modes: v.modes,
+            file: crate::sha256_path(&seal)?,
+            to,
+        });
+    }
+    let (a, r) = crate::access::start(id, adopt)?;
+    crate::access::check_chart(&r, &chart_versions(&chart), chart.tip)?;
+    crate::access::write(&chart.vault_dir, &a)?;
+    Ok(report_of(
+        &chart,
+        Some(&r),
+        a.entries.len(),
+        crate::access::PinCheck::Same,
+    ))
+}
+
+fn signing_half(p: &PublicIdentity) -> Result<[u8; 32]> {
+    if p.ed25519_pk == [0u8; 32] {
+        return Err(crate::Error::Msg(
+            "that key has no signing half (a bare encryption key): it cannot hold write or \
+             admin rights. Use its .pub or .sgk file; nothing was changed"
+                .into(),
+        ));
+    }
+    if !crate::access::key_ok(&p.ed25519_pk) {
+        return Err(crate::Error::Msg(
+            "that key's signing half is not a usable Ed25519 key; nothing was changed".into(),
+        ));
+    }
+    Ok(p.ed25519_pk)
+}
+
+/// Change who holds which right, signed by `id`, which must be an admin. All changes are
+/// checked first and written together, or none is.
+pub fn access_change(path: &Path, id: &Identity, changes: &[AccessChange]) -> Result<AccessReport> {
+    use crate::access::Op;
+    let chart = checked_chart(path)?;
+    let Some((mut a, mut r)) = access_rights(&chart)? else {
+        return Err(crate::Error::Msg(
+            "this vault has no write rights yet; turn them on first: sigil vault access PATH \
+             --start --identity YOUR.sgk"
+                .into(),
+        ));
+    };
+    let me = crate::access::signer_key(id);
+    if !r.admins.contains(&me) {
+        return Err(crate::Error::Msg(format!(
+            "key {} is not an admin of this vault; nothing was changed",
+            crate::access::short(&me)
+        )));
+    }
+    for c in changes {
+        let ops = match c {
+            AccessChange::AddWriter(p) => vec![Op::AddWriter(signing_half(p)?)],
+            AccessChange::AddAdmin(p) => vec![Op::AddAdmin(signing_half(p)?)],
+            AccessChange::Remove(p) => {
+                let k = signing_half(p)?;
+                let mut v = Vec::new();
+                if r.writers.contains(&k) {
+                    v.push(Op::RemoveWriter(k));
+                }
+                if r.admins.contains(&k) {
+                    v.push(Op::RemoveAdmin(k));
+                }
+                if v.is_empty() {
+                    return Err(crate::Error::Msg(format!(
+                        "key {} holds no right in this vault; nothing was changed",
+                        crate::access::short(&k)
+                    )));
+                }
+                v
+            }
+        };
+        for op in ops {
+            let (na, nr) = crate::access::append(&a, &r, op, id)
+                .map_err(|e| crate::Error::Msg(format!("{e}; nothing was changed")))?;
+            a = na;
+            r = nr;
+        }
+    }
+    crate::access::check_chart(&r, &chart_versions(&chart), chart.tip)?;
+    crate::access::write(&chart.vault_dir, &a)?;
+    Ok(report_of(
+        &chart,
+        Some(&r),
+        a.entries.len(),
+        crate::access::PinCheck::Same,
+    ))
+}
+
+/// The `sigil vault access` view: only facts about this vault.
+pub fn format_access(r: &AccessReport) -> String {
+    let name = crate::shown::name(&r.live.to_string_lossy());
+    if !r.on {
+        return format!(
+            "SIGIL · Codex  {name}\n  write rights  off (anyone who can change the folder can add versions)\n"
+        );
+    }
+    let keys = |ks: &[[u8; 32]]| {
+        ks.iter()
+            .map(crate::access::short)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut s = format!("SIGIL · Codex  {name}\n  write rights  on\n");
+    s.push_str(&format!(
+        "  writers       {}  {}\n",
+        r.writers.len(),
+        keys(&r.writers)
+    ));
+    s.push_str(&format!(
+        "  admins        {}  {}\n",
+        r.admins.len(),
+        keys(&r.admins)
+    ));
+    s.push_str(&format!(
+        "  versions      {} signed by writers, none unsigned\n",
+        r.versions
+    ));
+    if let Some(h) = r.head {
+        s.push_str(&format!("  head          {}\n", hex32(&h)));
+    }
+    s.push_str(
+        match r.pin {
+            crate::access::PinCheck::NotCheckable => {
+                "  cut short     not checkable (keep the head; check with --pin HEAD)\n".to_string()
+            }
+            crate::access::PinCheck::Same => {
+                "  cut short     no (holds the pinned head)\n".to_string()
+            }
+            crate::access::PinCheck::Ahead(n) => format!(
+                "  cut short     no (holds the pinned head, {n} newer entr{})\n",
+                if n == 1 { "y" } else { "ies" }
+            ),
+        }
+        .as_str(),
+    );
+    s
+}
+
+impl AccessReport {
+    /// As JSON for `sigil vault access --json`.
+    pub fn to_json(&self) -> String {
+        let ks = |ks: &[[u8; 32]]| {
+            ks.iter()
+                .map(|k| format!("\"{}\"", hex32(k)))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let pin = match self.pin {
+            crate::access::PinCheck::NotCheckable => "\"not-checkable\"".to_string(),
+            crate::access::PinCheck::Same => "\"same\"".to_string(),
+            crate::access::PinCheck::Ahead(n) => format!("\"ahead\",\"pin_newer\":{n}"),
+        };
+        format!(
+            "{{\"live\":{},\"write_rights\":{},\"writers\":[{}],\"admins\":[{}],\"versions\":{},\"entries\":{},\"head\":{},\"pin\":{}}}",
+            crate::doctor::json_str(&self.live.display().to_string()),
+            self.on,
+            ks(&self.writers),
+            ks(&self.admins),
+            self.versions,
+            self.entries,
+            self.head.map_or("null".to_string(), |h| format!("\"{}\"", hex32(&h))),
+            pin
+        )
+    }
 }
 
 pub fn format_status(s: &StatusReport) -> String {
