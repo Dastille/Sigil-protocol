@@ -158,15 +158,15 @@ pub use constellation::{
 };
 pub use folder::old_layout_requested as folder_old_layout_requested;
 pub use folder::{
-    dir_report, inscribe_dir, inscribe_dir_old_layout, inscribe_dir_protected, inscribe_dir_to,
-    inscribe_dir_to_names_visible, is_dir_pack, is_plain_dir_pack, is_sealed_dir_pack,
-    list_dir_pack, list_dir_pack_keys, list_tome_contents, looks_like_nest_name,
-    lost_head_folder_restorable, mend_plain_dir, mend_sealed_dir, peek_star_tome,
-    read_dir_entry_star, scry_dir, scry_dir_checked, scry_dir_keys, seal_dir_names,
+    dir_report, inscribe_dir, inscribe_dir_for, inscribe_dir_old_layout, inscribe_dir_protected,
+    inscribe_dir_to, inscribe_dir_to_names_visible, is_dir_pack, is_plain_dir_pack,
+    is_sealed_dir_pack, list_dir_pack, list_dir_pack_keys, list_tome_contents,
+    looks_like_nest_name, lost_head_folder_restorable, mend_plain_dir, mend_sealed_dir,
+    peek_star_tome, read_dir_entry_star, scry_dir, scry_dir_checked, scry_dir_keys, seal_dir_names,
     sealed_dir_body, sealed_dir_body_loc, tome_version, tree_skips, tree_skips_opts, unseal_dir,
-    unseal_dir_mend_keys, unseal_dir_mend_keys_opts, unseal_dir_only, unseal_dir_only_keys,
-    unseal_dir_only_keys_opts, unseal_lost_head_dir, DirEntry, SealNamesReport, SkipReason,
-    SkipReport, Skipped, TreeOpts, MAX_SKIPS_LISTED,
+    unseal_dir_mend_keys, unseal_dir_mend_keys_opts, unseal_dir_mine, unseal_dir_only,
+    unseal_dir_only_keys, unseal_dir_only_keys_opts, unseal_lost_head_dir, DirEntry,
+    SealNamesReport, SkipReason, SkipReport, Skipped, TreeOpts, MAX_SKIPS_LISTED,
 };
 pub use fountain::{
     deluge_answer_report, deluge_fountain, deluge_fountain_opts, deluge_fountain_report,
@@ -180,7 +180,7 @@ pub use header::{
 };
 pub use keys::{
     keygen_ecc, keygen_ecc_with_pass, keygen_legacy, resolve_recipient, write_secret_file,
-    Identity, PublicIdentity, ID_MAGIC, PUB_MAGIC, SGTO_MAGIC,
+    Identity, PublicIdentity, ID_MAGIC, PUB_MAGIC, SGTO_MAGIC, WRONG_KEY,
 };
 pub use kit::{
     is_kit_dir, mend as mend_kit, place as place_kit, PlaceReport, DEFAULT_DRIVES, KIT_MANIFEST,

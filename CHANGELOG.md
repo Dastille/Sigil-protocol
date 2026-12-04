@@ -4,6 +4,13 @@
 
 ### Commands
 
+- New opt-in per-file readers in a Tome: `sigil seal DIR --to OWNER --for PATH=KEY` gives
+  `KEY` the files under `PATH` only (a file or a folder; repeatable), and
+  `sigil unseal --mine` writes the files the key opens and lists the rest as locked
+  (exit 7). Without `--mine` such a key writes nothing, as before. Roles work as named
+  groups (a role key sealed to its members). No `.sg1` or Tome layout change. See
+  `docs/PER-FILE-READERS.md`.
+
 - New `sigil selftest` (working name): checks the installed copy with published test vectors
   (SHA-256, AES-256-GCM, Ed25519, X25519), Reed-Solomon parity and every 12-of-16 and
   8-of-16 piece set, a seal / check / open / repair round trip in every mode and three

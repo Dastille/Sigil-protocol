@@ -334,6 +334,26 @@ impl Staging {
         Ok(v)
     }
 
+    /// Drop the part file for `out` (a file that could not be opened and is skipped), and
+    /// any folder made for it that is now empty, except `keep` (the restore folder).
+    pub(crate) fn discard(&mut self, out: &Path, keep: &Path) {
+        self.parts.retain(|(part, dest)| {
+            let hit = dest == out;
+            if hit {
+                let _ = fs::remove_file(part);
+            }
+            !hit
+        });
+        let mut i = self.made.len();
+        while i > 0 {
+            i -= 1;
+            let d = &self.made[i];
+            if d != keep && fs::remove_dir(d).is_ok() {
+                self.made.remove(i);
+            }
+        }
+    }
+
     /// Write `bytes` as the file that will become `out`.
     pub(crate) fn write(&mut self, out: &Path, bytes: &[u8]) -> Result<()> {
         self.write_with(out, |w| w.write_all(bytes).map_err(io))
