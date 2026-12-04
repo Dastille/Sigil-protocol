@@ -1041,6 +1041,10 @@ enum Cmd {
         #[arg(long)]
         keep: bool,
     },
+    /// Check this copy of Sigil: known answers for its ciphers and repair code, then a seal,
+    /// check, open and repair round trip in every mode and three refusals. Writes nothing.
+    /// Exit 0 when every check passes, 1 otherwise.
+    Selftest,
     /// Split a key file into shares: any NEED of them rebuild it, fewer reveal nothing.
     /// Works on any key file (an identity .sgk, a passphrase file, a raw key). Each share is a
     /// small private text file; give each one to a different person or place.
@@ -6841,6 +6845,44 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let wards = parse_wards(&ward, &ward_file, false)?;
             run_open_keys(&input, pass.as_deref(), &wards, &only, keep, &identities)
                 .map_err(|e| open_failure(&input, e.into()))?;
+        }
+        Cmd::Selftest => {
+            let r = sigil::selftest::run();
+            say!("SIGIL · Self-test");
+            let mut groups: Vec<&str> = Vec::new();
+            for c in &r.checks {
+                if !groups.contains(&c.group) {
+                    groups.push(c.group);
+                }
+            }
+            for g in groups {
+                let of: Vec<&sigil::selftest::Check> =
+                    r.checks.iter().filter(|c| c.group == g).collect();
+                let bad: Vec<&&sigil::selftest::Check> =
+                    of.iter().filter(|c| c.failure.is_some()).collect();
+                let names: Vec<&str> = of.iter().map(|c| c.name).collect();
+                if bad.is_empty() {
+                    say!("  {g:<12} ok      {}", names.join(", "));
+                } else {
+                    for c in bad {
+                        say!(
+                            "  {g:<12} FAILED  {}: {}",
+                            c.name,
+                            c.failure.as_deref().unwrap_or("")
+                        );
+                    }
+                }
+            }
+            let failed = r.checks.iter().filter(|c| c.failure.is_some()).count();
+            if failed == 0 {
+                say!("All {} checks passed ({:.1} s).", r.checks.len(), r.secs);
+            } else {
+                return Err(format!(
+                    "{failed} of {} self-test checks FAILED: do not trust this copy of sigil; reinstall it from the official release",
+                    r.checks.len()
+                )
+                .into());
+            }
         }
         Cmd::Keysplit {
             key,

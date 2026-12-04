@@ -57,6 +57,8 @@ pub(crate) fn human_line(s: &str) {
     }
 }
 #[cfg(test)]
+mod any_k_tests;
+#[cfg(test)]
 mod chunk_share_measure;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz_api;
@@ -69,6 +71,8 @@ pub mod mend_out;
 mod mend_soft_tests;
 pub mod names;
 mod nest;
+#[cfg(test)]
+mod nonce_audit_tests;
 mod open;
 pub mod out_guard;
 mod packhead;
@@ -87,6 +91,7 @@ mod rs;
 mod rs_ref;
 pub mod scrub;
 pub mod seglog;
+pub mod selftest;
 pub mod shown;
 pub mod status;
 #[cfg(test)]
@@ -273,6 +278,23 @@ pub fn rain_lane() -> Result<u8> {
 /// never change for existing seals: used only to *read* legacy Ward / KIND_PASS wraps.
 /// New seals use Argon2id with stored parameters (`keys::ARGON2_*`).
 pub const PBKDF2_ITERS: u32 = 80_000;
+
+/// Most bytes AES-256-GCM may encrypt under one key and nonce: 2^32 - 2 counter blocks of 16
+/// bytes, i.e. 2^39 - 256 bits (NIST SP 800-38D, section 5.2.1.1). Past it the 32-bit block
+/// counter would wrap onto the block that masks the tag. Every Sigil encryption draws a fresh
+/// random content key, so this is a per-message limit.
+pub const GCM_MAX_PLAINTEXT: u64 = (1 << 36) - 32;
+
+/// Refuse, before anything is encrypted or written, a message longer than
+/// [`GCM_MAX_PLAINTEXT`].
+pub(crate) fn gcm_len_ok(len: u64) -> Result<()> {
+    if len > GCM_MAX_PLAINTEXT {
+        return Err(Error::Msg(format!(
+            "too large to encrypt as one piece ({len} bytes after compression; AES-GCM allows at most {GCM_MAX_PLAINTEXT} under one key): use the default large-file layout, which encrypts each part under its own key. Nothing was written"
+        )));
+    }
+    Ok(())
+}
 
 /// Pick how many parts. Repair ratio stays the same (Seal = half, Reflection = quarter).
 /// Bigger file → more, smaller parts (cap 254). `--shards` wins if set.
@@ -781,6 +803,7 @@ pub fn seal_kn_mds_to_opts(
         name: String::new(),
         merkle: [0u8; 32],
     };
+    gcm_len_ok(inner.len() as u64)?;
     let aad = privacy::label_aad(&write_header(&h))?;
     let cipher = Aes256Gcm::new_from_slice(&cek[..]).map_err(|e| Error::Msg(e.to_string()))?;
     let mut packed = cipher
