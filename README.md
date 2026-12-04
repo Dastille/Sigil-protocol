@@ -419,7 +419,7 @@ On a 1.5 GB random file (Reflection), a 5% and a 20% burst were repaired exactly
 back the sealed file byte for byte, with peak memory under 50 MiB (memory does not grow with
 the file); after a burst, repair needs free space in the temporary folder about the size of the
 file.
-It is off by default and the default layout is unchanged. Builds without it (such as v0.9.0)
+It is off by default and the default layout is unchanged. Builds without it (such as the v0.9.0 release)
 refuse these files and write nothing. Limits: Reflection mode cannot rebuild one loss larger
 than about a quarter of the file (Seal mode, at its larger size, can); folders and files of one
 part are refused. Method, all tables and limits:
