@@ -312,9 +312,8 @@ impl Share {
             }
             f[i] = Some(value.trim());
         }
-        let get = |i: usize| {
-            f[i].ok_or_else(|| err(format!("key share is missing '{}'", NAMES[i])))
-        };
+        let get =
+            |i: usize| f[i].ok_or_else(|| err(format!("key share is missing '{}'", NAMES[i])));
         if get(0)? != FORMAT {
             return Err(err(
                 "this key share was made by a newer sigil (unknown format); update sigil",
@@ -364,7 +363,9 @@ impl Share {
         }
         check_shape(need, of)?;
         if number == 0 || number > of {
-            return Err(err(format!("key share {number} is damaged (number out of range)")));
+            return Err(err(format!(
+                "key share {number} is damaged (number out of range)"
+            )));
         }
         if usize::from(secret_len) == 0 || usize::from(secret_len) > MAX_SECRET {
             return Err(err("key share field 'length' is damaged"));
@@ -411,7 +412,10 @@ pub fn write_new_private(path: &std::path::Path, buf: &[u8]) -> Result<()> {
     }
     let mut f = opts.open(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
-            err(format!("{} already exists; nothing was written", path.display()))
+            err(format!(
+                "{} already exists; nothing was written",
+                path.display()
+            ))
         } else {
             err(format!("cannot write {}: {e}", path.display()))
         }

@@ -76,7 +76,10 @@ fn secret_lengths_round_trip() {
 #[test]
 fn shapes_refused() {
     let s = [7u8; 32];
-    assert!(split(&s, 1, 3).unwrap_err().to_string().contains("at least 2"));
+    assert!(split(&s, 1, 3)
+        .unwrap_err()
+        .to_string()
+        .contains("at least 2"));
     assert!(split(&s, 4, 3).is_err());
     assert!(split(&s, 2, 17).is_err());
     assert!(split(&s, 16, 16).is_ok());
@@ -100,7 +103,10 @@ fn k_minus_one_shares_fit_every_secret_exactly_once() {
             for (s, &wj) in known.iter().zip(&w[1..]) {
                 y ^= gf::mul(wj, s.data[0]);
             }
-            assert!(!seen[usize::from(y)], "k={k}: two secrets gave the same completion");
+            assert!(
+                !seen[usize::from(y)],
+                "k={k}: two secrets gave the same completion"
+            );
             seen[usize::from(y)] = true;
         }
     }
@@ -167,29 +173,42 @@ fn refusals_by_name() {
     let b = split(&secret, 3, 5).unwrap();
     // too few
     let e = join(&a[..2]).unwrap_err().to_string();
-    assert!(e.contains("need 3 different shares") && e.contains("have 2"), "{e}");
+    assert!(
+        e.contains("need 3 different shares") && e.contains("have 2"),
+        "{e}"
+    );
     // duplicate
-    let e = join(&[a[0].clone(), a[0].clone(), a[1].clone()]).unwrap_err().to_string();
+    let e = join(&[a[0].clone(), a[0].clone(), a[1].clone()])
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("share 1 was given twice"), "{e}");
     // mixed splits
-    let e = join(&[a[0].clone(), a[1].clone(), b[2].clone()]).unwrap_err().to_string();
+    let e = join(&[a[0].clone(), a[1].clone(), b[2].clone()])
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("different split"), "{e}");
     // mixed header
     let mut h = a[2].clone();
     h.of = 6;
-    let e = join(&[a[0].clone(), a[1].clone(), h]).unwrap_err().to_string();
+    let e = join(&[a[0].clone(), a[1].clone(), h])
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("does not match the others"), "{e}");
     // forged data (as if the checksum had been recomputed): exactly k shares
     for byte in [0usize, 31, 39] {
         let mut f = a[2].clone();
         f.data[byte] ^= 0x01;
-        let e = join(&[a[0].clone(), a[1].clone(), f]).unwrap_err().to_string();
+        let e = join(&[a[0].clone(), a[1].clone(), f])
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("do not rebuild"), "{e}");
     }
     // forged extra share
     let mut f = a[4].clone();
     f.data[5] ^= 0x80;
-    let e = join(&[a[0].clone(), a[1].clone(), a[2].clone(), f]).unwrap_err().to_string();
+    let e = join(&[a[0].clone(), a[1].clone(), a[2].clone(), f])
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("do not agree"), "{e}");
     assert!(join(&[]).is_err());
 }
@@ -205,21 +224,32 @@ fn share_text_checksum_catches_edits() {
         let mut s = t.to_string().into_bytes();
         let c = s[data_at + off];
         s[data_at + off] = if c == b'0' { b'1' } else { b'0' };
-        let e = Share::parse(std::str::from_utf8(&s).unwrap()).unwrap_err().to_string();
+        let e = Share::parse(std::str::from_utf8(&s).unwrap())
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("checksum") || e.contains("damaged"), "{e}");
     }
-    for (from, to) in [("share: 2", "share: 3"), ("need: 2", "need: 3"), ("of: 3", "of: 4")] {
+    for (from, to) in [
+        ("share: 2", "share: 3"),
+        ("need: 2", "need: 3"),
+        ("of: 3", "of: 4"),
+    ] {
         let e = Share::parse(&t.replace(from, to)).unwrap_err().to_string();
         assert!(e.contains("damaged"), "{from}: {e}");
     }
-    let e = Share::parse(&t.replace(FORMAT, "sigil-share-9")).unwrap_err().to_string();
+    let e = Share::parse(&t.replace(FORMAT, "sigil-share-9"))
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("newer sigil"), "{e}");
     // truncated, garbage, oversized, repeated field
     assert!(Share::parse(&t[..t.len() / 2]).is_err());
     assert!(Share::parse("hello").is_err());
     assert!(Share::parse(&"x".repeat(MAX_SHARE_TEXT + 1)).is_err());
     let twice = format!("{}set: 00\n", t.as_str());
-    assert!(Share::parse(&twice).unwrap_err().to_string().contains("twice"));
+    assert!(Share::parse(&twice)
+        .unwrap_err()
+        .to_string()
+        .contains("twice"));
 }
 
 #[test]
