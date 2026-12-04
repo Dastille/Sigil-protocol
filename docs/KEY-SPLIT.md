@@ -74,7 +74,8 @@ mistyped share is refused by name before any arithmetic.
 
 ## Limits
 
-- A share is as sensitive as `1/K` of the key: keep each one private and in a different place.
+- One share alone reveals nothing, but any `K` of them give the key: keep each one private and
+  in a different place.
 - Shares are not encrypted; anyone holding `K` of them has the key.
 - Sharing does not protect a key that is still on disk: delete the original if the point of
   the split is that no single place holds it.
