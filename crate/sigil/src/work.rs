@@ -14,12 +14,24 @@ pub const DEFAULT_CHUNK: u32 = 4 * 1024 * 1024;
 pub const OVERTURE: &str = "OVERTURE";
 pub const DEFAULT_OVERTURE_MB: u32 = 64;
 
+/// Magics of other Sigil files (seals, Tomes, lists, keys, pieces) none of which is within one
+/// byte of [`WORK_MAGIC`].
+const OTHER_MAGICS: [[u8; 4]; 12] = [
+    *b"SGIL", *b"SGDR", *b"SIGG", *b"ATLS", *b"SGAT", *b"SGMT", *b"SGPC", *b"SGFT", *b"SGIP",
+    *b"SGTO", *b"SGKP", *b"SGKW",
+];
+
 pub fn is_work_pack(path: &Path) -> bool {
     let mut mag = [0u8; 4];
     match File::open(path).and_then(|mut f| f.read_exact(&mut mag)) {
         // A version-3 pack whose first bytes are damaged is still one when its group repair
         // section rebuilds them.
-        Ok(()) => mag == WORK_MAGIC || crate::group_repair::repaired_is_pack(path),
+        // Another Sigil file's own magic is two or more bytes away from the pack magic, so
+        // it is that file, not a pack with a damaged head: skip the section lookup.
+        Ok(()) => {
+            mag == WORK_MAGIC
+                || (!OTHER_MAGICS.contains(&mag) && crate::group_repair::repaired_is_pack(path))
+        }
         Err(_) => false,
     }
 }
@@ -2683,6 +2695,14 @@ pub fn overture_report(input: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_sigil_magics_are_two_bytes_from_the_pack_magic() {
+        for m in OTHER_MAGICS {
+            let diff = m.iter().zip(WORK_MAGIC).filter(|(a, b)| **a != *b).count();
+            assert!(diff >= 2, "{m:?}");
+        }
+    }
 
     fn tmp(tag: &str) -> crate::test_tmp::Scratch {
         crate::test_tmp::scratch(tag)
