@@ -86,10 +86,17 @@ impl BadMap {
             if !status_seen {
                 // current_pos current_status [current_pass]
                 let status_ok = f.get(1).is_some_and(|c| {
-                    c.len() == 1 && matches!(c.as_bytes()[0], b'?' | b'*' | b'%' | b'/' | b'-' | b'F' | b'G' | b'+')
+                    c.len() == 1
+                        && matches!(
+                            c.as_bytes()[0],
+                            b'?' | b'*' | b'%' | b'/' | b'-' | b'F' | b'G' | b'+'
+                        )
                 });
                 if !(2..=3).contains(&f.len()) || num(f[0]).is_none() || !status_ok {
-                    return Err(err(format!("line {} is not a ddrescue status line", no + 1)));
+                    return Err(err(format!(
+                        "line {} is not a ddrescue status line",
+                        no + 1
+                    )));
                 }
                 status_seen = true;
                 continue;
@@ -296,7 +303,11 @@ pub(crate) fn guided_pass(
         if crate::repair_ctl::check().is_err() {
             break;
         }
-        let keep: Vec<usize> = rows.iter().copied().filter(|i| !erased.contains(i)).collect();
+        let keep: Vec<usize> = rows
+            .iter()
+            .copied()
+            .filter(|i| !erased.contains(i))
+            .collect();
         rep.mapped_columns += to - from;
         if keep.len() < k {
             continue;
@@ -387,10 +398,16 @@ mod tests {
         ];
         for (t, want) in cases {
             let e = BadMap::parse(t, 0x1000).unwrap_err().to_string();
-            assert!(e.contains(want) && e.contains("nothing was written"), "{t:?}: {e}");
+            assert!(
+                e.contains(want) && e.contains("nothing was written"),
+                "{t:?}: {e}"
+            );
         }
         let big = "0 +\n".to_string() + &"0 0 +\n".repeat(MAX_MAP_LINES + 1);
-        assert!(BadMap::parse(&big, 10).unwrap_err().to_string().contains("1,000,000"));
+        assert!(BadMap::parse(&big, 10)
+            .unwrap_err()
+            .to_string()
+            .contains("1,000,000"));
         let huge = " ".repeat(MAX_MAP_BYTES as usize + 1);
         assert!(BadMap::parse(&huge, 10).is_err());
         // Rescued ranges past the end are fine (a map of a larger copy whose tail read well).
@@ -474,12 +491,22 @@ mod tests {
         let good = sealed();
         // Damage plain mend can repair (two errors per column).
         let mut torn = good.clone();
-        zero_sectors(&mut torn, &[(0, 0), (1, 0), (2, 9000), (3, 9000), (4, 300)], 512);
+        zero_sectors(
+            &mut torn,
+            &[(0, 0), (1, 0), (2, 9000), (3, 9000), (4, 300)],
+            512,
+        );
         let plain = mend(&torn).expect("plain");
         let len = torn.len() as u64;
         let maps = [
             // marks the wrong bytes
-            format!("0 +\n0 {} +\n{} 4096 -\n{} {} +\n", 100_000, 100_000, 104_096, len - 104_096),
+            format!(
+                "0 +\n0 {} +\n{} 4096 -\n{} {} +\n",
+                100_000,
+                100_000,
+                104_096,
+                len - 104_096
+            ),
             // marks everything
             format!("0 +\n0 {len} -\n"),
             // marks nothing

@@ -15,8 +15,8 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 pub mod access;
 mod attest;
-mod boot;
 pub mod badmap;
+mod boot;
 pub mod card;
 mod cdc;
 mod chaos;

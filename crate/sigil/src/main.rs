@@ -5298,13 +5298,21 @@ fn run_with_bad_map(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let file_len = fs::metadata(&input)?.len();
-    let meta = fs::metadata(&map_path)
-        .map_err(|e| format!("could not read the bad-sector map {}: {e}", map_path.display()))?;
+    let meta = fs::metadata(&map_path).map_err(|e| {
+        format!(
+            "could not read the bad-sector map {}: {e}",
+            map_path.display()
+        )
+    })?;
     if meta.len() > sigil::badmap::MAX_MAP_BYTES {
         return Err("bad-sector map: the map is over 64 MiB; nothing was written".into());
     }
-    let text = fs::read_to_string(&map_path)
-        .map_err(|e| format!("could not read the bad-sector map {}: {e}", map_path.display()))?;
+    let text = fs::read_to_string(&map_path).map_err(|e| {
+        format!(
+            "could not read the bad-sector map {}: {e}",
+            map_path.display()
+        )
+    })?;
     let map = sigil::badmap::BadMap::parse(&text, file_len)?;
     say!(
         "bad-sector map: {} not read in {}",
@@ -5315,7 +5323,13 @@ fn run_with_bad_map(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
-    if matches!(&cli.cmd, Cmd::Mend { bad_map: Some(_), .. }) {
+    if matches!(
+        &cli.cmd,
+        Cmd::Mend {
+            bad_map: Some(_),
+            ..
+        }
+    ) {
         return run_with_bad_map(cli);
     }
     match cli.cmd {
