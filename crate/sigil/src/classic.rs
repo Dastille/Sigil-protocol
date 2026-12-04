@@ -1522,6 +1522,7 @@ pub(crate) fn seal(
     meta.pad_len = privacy::padded_len(unpadded, opts.pad) - unpadded;
     let inner = privacy::write_inner(&meta);
     let total = inner.len() as u64 + body_len + meta.pad_len;
+    crate::gcm_len_ok(total)?;
     usize::try_from(meta.pad_len).map_err(|_| msg("padding too large"))?;
     let (k, n) = crate::choose_kn_extra(mode, total, piece_bytes, shards, opts.extra_repair);
     let mut flags = mode.flag() | 2;
@@ -2020,6 +2021,48 @@ fn reencodes_exactly(src: &mut FileSrc, l: &Layout) -> Result<()> {
 mod tests {
     use super::*;
     use crate::header::KEYSTONE_TRAILER_SIZE;
+
+    /// Streamed AES-GCM near the NIST limit. Block b of the payload uses counter word
+    /// (2 + b) mod 2^32. The last block NIST allows (b = 2^32 - 3) uses 0xFFFF_FFFF. The `ctr`
+    /// crate on its own allows one block more, whose counter word wraps to 0. That block is
+    /// not J0 (word 1, the tag mask), so nothing is reused, but it is past the limit, which is
+    /// why sealing refuses longer messages up front (`gcm_len_ok`, tested in
+    /// nonce_audit_tests). After that one block the crate refuses; it never reaches J0.
+    #[test]
+    fn streamed_gcm_counter_near_the_limit() {
+        let g = Gcm {
+            key: zeroize::Zeroizing::new([7u8; 32]),
+            nonce: [9u8; 12],
+        };
+        let block_at = |word: u32| {
+            let mut b = [0u8; 16];
+            b[..12].copy_from_slice(&g.nonce);
+            b[12..].copy_from_slice(&word.to_be_bytes());
+            g.block(&mut b);
+            b
+        };
+        let max = crate::GCM_MAX_PLAINTEXT;
+        let mut c = g.ctr(max - 16).unwrap();
+        let mut last = [0u8; 16];
+        c.try_apply_keystream(&mut last).unwrap();
+        assert_eq!(last, block_at(u32::MAX));
+        let mut extra = [0u8; 16];
+        c.try_apply_keystream(&mut extra).unwrap();
+        assert_eq!(extra, block_at(0));
+        assert_ne!(extra, block_at(1));
+        let mut one = [0u8; 1];
+        assert!(c.try_apply_keystream(&mut one).is_err());
+        assert!(g.ctr(max + 32).is_err());
+        // In-range positions agree with a straight run from the start (same keystream).
+        let mut a = g.ctr(0).unwrap();
+        let mut long = [0u8; 64];
+        a.try_apply_keystream(&mut long).unwrap();
+        assert_eq!(long[..16], block_at(2));
+        let mut b = g.ctr(32).unwrap();
+        let mut tail = [0u8; 32];
+        b.try_apply_keystream(&mut tail).unwrap();
+        assert_eq!(&long[32..], &tail);
+    }
     use crate::privacy::{Pad, SealOpts};
 
     fn dir(tag: &str) -> crate::test_tmp::Scratch {

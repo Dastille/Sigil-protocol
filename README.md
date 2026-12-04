@@ -1129,6 +1129,13 @@ sha256sum -c SHA256SUMS --ignore-missing
 (`minisign -Vm SHA256SUMS -p keys/sigil-release.pub` is the same check with the key file.)
 See [docs/RELEASE-SIGNING-DESIGN.md](docs/RELEASE-SIGNING-DESIGN.md).
 
+After installing, `sigil selftest` checks that copy: known answers for SHA-256, AES-256-GCM,
+Ed25519 and X25519 (published test vectors), Reed-Solomon parity and every set of 12 of 16 and
+8 of 16 pieces, then a seal, check, open and repair round trip in every mode and three
+refusals (damage beyond repair, a wrong key, a wrong passphrase). It writes nothing, takes
+well under a second, and exits 1 naming any check that fails. It does not replace the
+signature check above: a swapped binary can also fake its own self-test.
+
 ## Known limitations
 
 - In a large-file pack (SGWK, a big file sealed as a row of chunk stars), the length field in front of each chunk
@@ -1156,8 +1163,10 @@ See [docs/RELEASE-SIGNING-DESIGN.md](docs/RELEASE-SIGNING-DESIGN.md).
   `--chunk` of at least the file size seals the file as one piece whose repair data covers the whole
   file: in one measurement on a 38,000,000-byte random file it recovered bursts up to 20%, a 5% lost
   front and a 5% end cut (4 of 4 each), and on a 400 MB random file a 10% burst (one run; 40 MiB
-  peak memory). Unverified: the cost for `mount` and range reads (the piece is decoded whole) and
-  any upper size limit. Details:
+  peak memory). An encrypted single piece is refused, before anything is written, above
+  2^36 − 32 bytes after compression (about 64 GiB, the AES-GCM limit for one key and nonce;
+  [docs/research/GCM-LIMITS.md](docs/research/GCM-LIMITS.md)). Unverified: the cost for `mount`
+  and range reads (the piece is decoded whole) and any other upper size limit. Details:
   [docs/CHUNK-LOCAL-REPAIR-DESIGN.md](docs/CHUNK-LOCAL-REPAIR-DESIGN.md).
 - "is not a Sigil Archive" looks for Sigil markers only in the first and last 1 MiB of a
   file, and only after the normal read and header recovery failed; a heavily damaged

@@ -4,6 +4,18 @@
 
 ### Commands
 
+- New `sigil selftest` (working name): checks the installed copy with published test vectors
+  (SHA-256, AES-256-GCM, Ed25519, X25519), Reed-Solomon parity and every 12-of-16 and
+  8-of-16 piece set, a seal / check / open / repair round trip in every mode and three
+  refusals. Writes nothing; exit 1 names any failed check.
+
+- Sealing now refuses, before writing anything, one encrypted piece longer than the AES-GCM
+  limit for one key and nonce (2^36 − 32 bytes after compression, about 64 GiB). Only a
+  single file sealed with `--chunk` at least its size could reach it; the default
+  large-file layout encrypts each part under its own key. Audit of every encryption path
+  and nonce in `docs/research/GCM-LIMITS.md`; "any k of n" shard proof in
+  `docs/research/ANY-K-PROOF.md`.
+
 - New `sigil keysplit` / `sigil keyjoin` (working names): split any key file (identity,
   passphrase file, raw key; up to 4096 bytes) into up to 16 shares so that any `--need` of
   them rebuild it and fewer reveal nothing (Shamir secret sharing over GF(256), with a
