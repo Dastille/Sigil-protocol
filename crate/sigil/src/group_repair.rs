@@ -43,6 +43,8 @@ const SECTION_VERSION: u8 = 1;
 pub(crate) const CELL: usize = 512;
 /// Size of one copy of the section head on disk.
 pub(crate) const HEAD_LEN: usize = 512;
+/// One head record (fields and digest); a head copy holds it four times.
+const HEAD_REC: usize = 128;
 /// Slice size of a full group.
 #[cfg(not(test))]
 pub(crate) const SLICE_FULL: u32 = 256 * 1024;
@@ -194,7 +196,36 @@ impl Geo {
         h[64..72].copy_from_slice(&self.groups().to_le_bytes());
         let d = Sha256::digest(&h[..96]);
         h[96..128].copy_from_slice(&d);
+        // The 128-byte record four times over, so heavy bit rot still leaves a readable
+        // (or byte-wise majority) copy.
+        for k in 1..HEAD_LEN / HEAD_REC {
+            h.copy_within(..HEAD_REC, k * HEAD_REC);
+        }
         h
+    }
+    /// Parse a run of head blocks: any intact record, else the byte-wise majority of all
+    /// records (still checked by its digest and every field).
+    pub(crate) fn parse_blocks(blocks: &[&[u8]]) -> Option<Geo> {
+        let recs: Vec<&[u8]> = blocks
+            .iter()
+            .flat_map(|b| b.chunks_exact(HEAD_REC))
+            .collect();
+        if let Some(g) = recs.iter().find_map(|r| Geo::parse_head(r)) {
+            return Some(g);
+        }
+        if recs.len() < 3 {
+            return None;
+        }
+        let mut maj = [0u8; HEAD_REC];
+        for (i, m) in maj.iter_mut().enumerate() {
+            let mut count = [0u16; 256];
+            for r in &recs {
+                count[usize::from(r[i])] += 1;
+            }
+            let (v, _) = count.iter().enumerate().max_by_key(|(_, c)| **c)?;
+            *m = v as u8;
+        }
+        Geo::parse_head(&maj)
     }
     /// Parse one copy of the section head; every field is checked against the geometry
     /// this build would write, so nothing in it can make a count larger than the file.
@@ -575,16 +606,26 @@ const MAX_SCAN_HITS: u32 = 4096;
 /// the file first, then (bounded by the file size, one pass) the first copy anywhere.
 /// `head_v3` says the pack head at offset 0 announces version 3, which is the only time
 /// the scan runs, so ordinary files never pay for it.
-pub(crate) fn locate(f: &mut File, len: u64, head_v3: bool) -> Result<Option<Located>> {
-    let mut h = vec![0u8; HEAD_LEN];
-    for back in [HEAD_LEN as u64, 2 * HEAD_LEN as u64] {
-        if len >= back && read_exact_at(f, len - back, &mut h) {
-            if let Some(geo) = Geo::parse_head(&h) {
-                // Both end copies sit at a fixed distance from the end as written.
-                let shift = len as i64 - geo.total() as i64;
-                return Ok(Some(Located { geo, shift }));
-            }
+/// The section head from the two copies at the end of the file.
+fn end_head(f: &mut File, len: u64) -> Option<Geo> {
+    let two = 2 * HEAD_LEN as u64;
+    if len >= two {
+        let mut b = vec![0u8; 2 * HEAD_LEN];
+        if read_exact_at(f, len - two, &mut b) {
+            return Geo::parse_blocks(&[&b]);
         }
+    }
+    let mut b = vec![0u8; HEAD_LEN];
+    (len >= HEAD_LEN as u64 && read_exact_at(f, len - HEAD_LEN as u64, &mut b))
+        .then(|| Geo::parse_blocks(&[&b]))
+        .flatten()
+}
+
+pub(crate) fn locate(f: &mut File, len: u64, head_v3: bool) -> Result<Option<Located>> {
+    if let Some(geo) = end_head(f, len) {
+        // Both end copies sit at a fixed distance from the end as written.
+        let shift = len as i64 - geo.total() as i64;
+        return Ok(Some(Located { geo, shift }));
     }
     if !head_v3 {
         return Ok(None);
@@ -616,7 +657,7 @@ pub(crate) fn locate(f: &mut File, len: u64, head_v3: bool) -> Result<Option<Loc
                         "group repair: too many look-alike section heads; refusing this copy",
                     ));
                 }
-                if let Some(geo) = Geo::parse_head(&block[i..i + HEAD_LEN]) {
+                if let Some(geo) = Geo::parse_blocks(&[&block[i..i + HEAD_LEN]]) {
                     let at = start + i as u64;
                     let shift = at as i64 - geo.section_start() as i64;
                     return Ok(Some(Located { geo, shift }));
@@ -676,6 +717,28 @@ pub(crate) fn shared_view(path: &Path, f: &File) -> Result<Option<SharedView>> {
     Ok(Some(v))
 }
 
+/// A file whose own first bytes are not a pack head, but whose group repair section (found
+/// at its end) rebuilds a version-3 pack head there.
+pub(crate) fn repaired_is_pack(path: &Path) -> bool {
+    let Ok(mut f) = File::open(path) else {
+        return false;
+    };
+    let Ok(len) = f.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if end_head(&mut f, len).is_none() {
+        return false;
+    }
+    let Ok(Some(v)) = shared_view(path, &f) else {
+        return false;
+    };
+    let Ok(mut v) = v.lock() else {
+        return false;
+    };
+    let mut m = [0u8; 5];
+    v.read_at(0, &mut m).is_ok() && m == *b"SGWK\x03"
+}
+
 /// The cross-chunk repair of the pack at `path`, read from the section head copies at its
 /// end (no scan), for the summary card. `None` when the pack head is not version 3 or
 /// neither end copy is readable.
@@ -686,22 +749,15 @@ pub(crate) fn peek(path: &Path) -> Option<crate::identify::CrossChunk> {
     if !read_exact_at(&mut f, 0, &mut first) || first != *b"SGWK\x03" {
         return None;
     }
-    let mut h = vec![0u8; HEAD_LEN];
-    for back in [HEAD_LEN as u64, 2 * HEAD_LEN as u64] {
-        if len >= back && read_exact_at(&mut f, len - back, &mut h) {
-            if let Some(g) = Geo::parse_head(&h) {
-                return Some(crate::identify::CrossChunk {
-                    mode: match g.mode {
-                        GroupMode::Reflection => crate::Mode::Reflection,
-                        GroupMode::Seal => crate::Mode::Seal,
-                    },
-                    data: g.kc as u32,
-                    parity: g.pc as u32,
-                });
-            }
-        }
-    }
-    None
+    let g = end_head(&mut f, len)?;
+    Some(crate::identify::CrossChunk {
+        mode: match g.mode {
+            GroupMode::Reflection => crate::Mode::Reflection,
+            GroupMode::Seal => crate::Mode::Seal,
+        },
+        data: g.kc as u32,
+        parity: g.pc as u32,
+    })
 }
 
 // ---------------------------------------------------------------------------------------
@@ -845,8 +901,7 @@ impl GroupView {
                     let mut h = vec![0u8; HEAD_LEN];
                     read_exact_at(&mut self.f, p, &mut h).then_some(h)
                 })
-                .and_then(|h| Geo::parse_head(&h))
-                .is_some_and(|h| h == geo);
+                .is_some_and(|h| h == geo.head_bytes());
             section_bad += u64::from(!ok);
         }
         for g in 0..geo.groups() {

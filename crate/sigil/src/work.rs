@@ -17,7 +17,9 @@ pub const DEFAULT_OVERTURE_MB: u32 = 64;
 pub fn is_work_pack(path: &Path) -> bool {
     let mut mag = [0u8; 4];
     match File::open(path).and_then(|mut f| f.read_exact(&mut mag)) {
-        Ok(()) => mag == WORK_MAGIC,
+        // A version-3 pack whose first bytes are damaged is still one when its group repair
+        // section rebuilds them.
+        Ok(()) => mag == WORK_MAGIC || crate::group_repair::repaired_is_pack(path),
         Err(_) => false,
     }
 }

@@ -106,6 +106,42 @@ Shard CRC covers payload only, so the binding is independent of Ember bytes.
 The Vow is copied after each Ember so Geas still applies if the prefix is gone.
 
 Work packs (magic SGWK) concatenate sequential .sg1 stars for large payloads.
+
+WORK PACK VERSION 3: CROSS-CHUNK REPAIR (opt-in: sigil seal --cross-chunk-repair)
+  Head byte 4 (version) = 3; otherwise the head, the length-framed stars, their
+  guards and the SGFC part list are laid out exactly as version 2 (the "data
+  region", length Ld). Stars are sealed with no repair pieces of their own
+  (k = n = 16). Builds that know only versions 1 and 2 refuse the file before
+  writing anything ("unknown work version 3"). Version 2 packs are unchanged.
+  The data region is followed by a group repair section at S = round_up(Ld, 512):
+    H | record 0 .. record G-1 | H | H
+  H (512 B) = a 128-byte record repeated four times:
+    "SIGIL-GROUP-RPR1" | ver=1 | mode (1 Reflection, 2 Seal) | kc | pc | w |
+    0 0 0 | cell=512 u32 | slice_full=262144 u32 | Ld u64 | section_len u64 |
+    pack_id (16, the guards' pack id) | G u64 | zeros | SHA-256(bytes 0..96)
+    at 96. Readers take any record whose digest and every field match the
+    geometry derived from (mode, pc, Ld) (kc, w, cell, slice_full,
+    section_len and G are never trusted on their own), else the byte-wise
+    majority of the records, checked the same way. pc is 1..=16 (Reflection,
+    kc=52) or 1..=48 (Seal, kc=50); w = 4. The writer picks the largest pc
+    whose section fits in the bytes the default layout would spend on
+    per-star repair pieces, so a version-3 pack is never larger than the same
+    file sealed the default way.
+  Groups: the data region is cut into G groups of at most D*262144 bytes
+    (D = kc*w); group g is split into D equal slices of `slice` bytes (a
+    multiple of 512; bytes past Ld read as zero). Slice t belongs to code word
+    t mod w; each code word is the crate's systematic Reed-Solomon code over
+    GF(2^8) (kc data, pc parity symbols, x_i = i + 1) applied byte column by
+    byte column.
+  record g = cell table | Q = pc*w parity slices | the same cell table again.
+    cell table = CRC-32 (IEEE) of every 512-byte cell of every data and parity
+    slice, little endian, slice-major, padded to 512; each CRC covers
+    pack_id | g u64 | slice u64 | cell u64 | the 512 bytes, so a cell, record
+    or section from another place or another pack does not check out.
+  Repair is decoder-only and fail-closed: rebuilt bytes are only ever offered
+  to the normal readers, which still check every star against its own header
+  and the SGFC list before writing anything; a cell that cannot be rebuilt is
+  served as found. A section head after a version-1/2 head is ignored.
 The browser lab remains size-capped; the Rust CLI is not.
 
 IDENTITY KEY FILES (.sgk; outside the .sg1)
