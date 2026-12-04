@@ -1136,6 +1136,17 @@ fn check_write_limits(
     identities: &[Identity],
     wards: &[(String, String)],
 ) -> Result<()> {
+    check_write_limits_then(chart, n, pass, identities, wards, "; nothing was restored")
+}
+
+fn check_write_limits_then(
+    chart: &Chart,
+    n: u32,
+    pass: Option<&str>,
+    identities: &[Identity],
+    wards: &[(String, String)],
+    then: &str,
+) -> Result<()> {
     let Some((_, rights)) = access_rights(chart)? else {
         return Ok(());
     };
@@ -1158,20 +1169,20 @@ fn check_write_limits(
         return Ok(());
     }
     let mut before = held_in_version(chart, ns[start], pass, identities, wards)
-        .map_err(|e| unchecked(ns[start + 1], &e))?;
+        .map_err(|e| unchecked(ns[start + 1], &e, then))?;
     for &m in &ns[start + 1..] {
-        let after =
-            held_in_version(chart, m, pass, identities, wards).map_err(|e| unchecked(m, &e))?;
+        let after = held_in_version(chart, m, pass, identities, wards)
+            .map_err(|e| unchecked(m, &e, then))?;
         let paths = rights.limited_at(m).unwrap_or(&[]);
         if let Some((rel, what)) = outside_change(&before, &after, paths) {
             let rel = crate::shown::name(&rel);
             return Err(crate::Error::Msg(if what == "unknown" {
                 format!(
-                    "v{m} was saved by a writer limited to paths, and this key cannot check {rel} in it; nothing was restored"
+                    "v{m} was saved by a writer limited to paths, and this key cannot check {rel} in it{then}"
                 )
             } else {
                 format!(
-                    "v{m} was saved by a writer limited to paths but {rel} was {what}, outside them; nothing was restored"
+                    "v{m} was saved by a writer limited to paths but {rel} was {what}, outside them{then}"
                 )
             }));
         }
@@ -1180,10 +1191,72 @@ fn check_write_limits(
     Ok(())
 }
 
-fn unchecked(m: u32, e: &crate::Error) -> crate::Error {
+fn unchecked(m: u32, e: &crate::Error, then: &str) -> crate::Error {
     crate::Error::Msg(format!(
-        "v{m} was saved by a writer limited to paths, and it cannot be checked with this key ({e}); nothing was restored"
+        "v{m} was saved by a writer limited to paths, and it cannot be checked with the keys given ({e}); add --identity with a key that reads the vault{then}"
     ))
+}
+
+/// Which versions [`check_limits`] covers.
+#[derive(Clone, Copy, Debug)]
+pub enum LimitScope {
+    /// Version `n`, or the tip (what export, mount and status hand out or describe).
+    Upto(Option<u32>),
+    /// Every version (what `vault versions` lists).
+    All,
+}
+
+/// The write-limit check of `vault restore`, for other commands (`vault export`, `mount
+/// --vault`, `status`, `versions`): every version in `scope` saved by a writer limited to
+/// paths must change nothing outside them, opened with the keys given. `then` ends the
+/// refusal ("; nothing was written"). Nothing to do for a vault without write limits.
+pub fn check_limits(
+    path: &Path,
+    scope: LimitScope,
+    pass: Option<&str>,
+    identities: &[Identity],
+    wards: &[(String, String)],
+    then: &str,
+) -> Result<()> {
+    if crate::shared::detect(path).is_some() {
+        return Ok(());
+    }
+    let (_live, vault_dir) = resolve_paths(path)?;
+    if !vault_dir.join(CHART_NAME).is_file() {
+        return Ok(());
+    }
+    let chart = load_chart(&vault_dir)?;
+    if chart.kind != ChartKind::Folder {
+        return Ok(());
+    }
+    let Some((_, rights)) = access_rights(&chart)? else {
+        return Ok(());
+    };
+    if rights.limited.is_empty() {
+        return Ok(());
+    }
+    let mut ns: Vec<u32> = chart.versions.iter().map(|v| v.n).collect();
+    ns.sort_unstable();
+    let ends: Vec<u32> = match scope {
+        LimitScope::Upto(v) => vec![v.unwrap_or(chart.tip)],
+        // the last version of every run of versions by limited writers
+        LimitScope::All => ns
+            .iter()
+            .enumerate()
+            .filter(|(i, n)| {
+                rights.limited_at(**n).is_some()
+                    && ns
+                        .get(i + 1)
+                        .is_none_or(|m| rights.limited_at(*m).is_none())
+            })
+            .map(|(_, n)| *n)
+            .collect(),
+    };
+    for n in ends {
+        entry_by_n(&chart, n)?;
+        check_write_limits_then(&chart, n, pass, identities, wards, then)?;
+    }
+    Ok(())
 }
 
 /// Open only the files of a folder vault version that `identities` (or `pass`) can open
@@ -1793,13 +1866,16 @@ fn access_file_present(vault_dir: &Path) -> bool {
     fs::symlink_metadata(vault_dir.join(crate::access::ACCESS_NAME)).is_ok()
 }
 
-/// Commands that would drop signed versions are not offered yet for a vault with write
-/// rights (the signed list would then name versions the CHART no longer has).
+/// Commands that would drop signed versions are refused in a vault with write rights: the
+/// signed list names every version, and the write-limit check opens the version before
+/// each one saved by a limited writer, so a dropped version would make the vault
+/// unreadable or unverifiable.
 fn refuse_if_access(vault_dir: &Path, what: &str) -> Result<()> {
     if access_file_present(vault_dir) {
         return Err(crate::Error::Msg(format!(
-            "{what} is not available yet for a vault with write rights (it would drop signed \
-             versions); nothing was changed"
+            "{what} is not available for a vault with write rights: readers check every \
+             signed version, so none can be dropped; nothing was changed. To start smaller, \
+             export the tip (sigil vault export) and keep it in a new vault"
         )));
     }
     Ok(())
@@ -4152,6 +4228,27 @@ mod tests {
             .to_string();
             assert!(e.contains("limited"), "{e}");
             assert!(!out.exists());
+            // export (that version), status and mount (the tip: it is n now), versions (all)
+            let a1 = std::slice::from_ref(&alice);
+            for scope in [
+                LimitScope::Upto(Some(n)),
+                LimitScope::Upto(None),
+                LimitScope::All,
+            ] {
+                let e = check_limits(&live, scope, None, a1, &[], "; nothing was written")
+                    .unwrap_err()
+                    .to_string();
+                // `All` names the first forged version of the vault
+                let named = matches!(scope, LimitScope::All) || e.contains(want);
+                assert!(
+                    named && e.ends_with("; nothing was written"),
+                    "{e:?} want {want:?}"
+                );
+            }
+            match crate::mount::VaultFs::open_keys(&live, None, &[], true, a1) {
+                Ok(_) => panic!("mount opened a forged tip"),
+                Err(e) => assert!(e.to_string().contains("nothing was mounted"), "{e}"),
+            }
             // An admin's next version is trusted for its whole tree again.
             restore_ex(
                 &live,
@@ -4177,6 +4274,12 @@ mod tests {
                 true
             )
             .is_err());
+            let a1 = std::slice::from_ref(&alice);
+            check_limits(&live, LimitScope::Upto(None), None, a1, &[], "").unwrap();
+            assert!(crate::mount::VaultFs::open_keys(&live, None, &[], true, a1).is_ok());
+            assert!(check_limits(&live, LimitScope::All, None, a1, &[], "").is_err());
+            assert!(check_limits(&live, LimitScope::Upto(Some(n)), None, a1, &[], "").is_err());
+            check_limits(&live, LimitScope::Upto(Some(n - 1)), None, a1, &[], "").unwrap();
         }
         // A reader of docs only: a forged change to docs is refused for it too.
         restore_ex(
