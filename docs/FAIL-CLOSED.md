@@ -134,6 +134,13 @@ written:
   `scry` exit 1 ("unknown work version 3").
 - When a pack cannot be repaired, `unseal` and `scry` exit 2 and `mend` exits 1 (as
   for any pack it cannot rebuild), with nothing written.
+- `unseal -o -` streams one part at a time, each checked before it is written, as for a
+  version-2 pack: parts before the first one that cannot be rebuilt may already have
+  reached stdout when it stops with a non-zero exit. Use a file output to get all or
+  nothing.
+- `detect --scrub` leaves large-file packs (versions 2 and 3) alone and says to run
+  `sigil mend`; plain `detect`, `scry` and `verify` report a version-3 pack whose
+  repair data was used as "needs repair" with the `mend` command to run.
 
 Tests: `group_repair::tests` (forged parity with recomputed checksums, swapped /
 replayed / reordered records, forged lengths and head fields, parity bit flips,
