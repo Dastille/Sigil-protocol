@@ -22,12 +22,12 @@
   (`unseal` exits 2, `mend` and `scry` exit 1).
 - Measured against the default layout, RAR 7.12 recovery records and PAR2 0.8.1 at the
   same stored bytes (38 MB random file, 4.4 MB MP3, 39 MB MP4, Reflection and Seal,
-  up to 4 seeds; `docs/CROSS-CHUNK-REPAIR.md`): repaired exactly in 562 of 576 trials
+  up to 4 seeds; `docs/CROSS-CHUNK-REPAIR.md`): repaired exactly in 570 of 576 trials
   (default layout 406, PAR2 best of three block counts 473, RAR 316), with no wrong
   output from any tool. In a heavier sweep (bit rot 2–5% of bytes, bursts of 25–30%)
-  72 of 120 (default 7, PAR2 36, RAR 25). Not covered: a Reflection pack with more
-  than about a quarter of its bytes lost in one place, or 10% of its 512-byte sectors
-  wiped (none of the tools recovered those either).
+  84 of 120 (default 7, PAR2 36, RAR 25). Not covered: a Reflection pack with more
+  than about a quarter of its bytes lost in one place (a 25% end cut: none of the tools
+  recovered it either), or 5% of its bytes bit-flipped.
 
 - New opt-in `sigil seal --even-chunks` for a single file: the parts of a large-file
   pack are all the same size (at most `--chunk`) instead of full parts plus a small

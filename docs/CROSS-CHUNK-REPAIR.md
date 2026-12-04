@@ -62,10 +62,10 @@ Totals over the main grid (3 files × 2 modes × 48 damage cases):
 
 | | default layout | cross-chunk | RAR 7.12 | PAR2 0.8.1 (best of 3) |
 |---|---|---|---|---|
-| exact repairs | 406 / 576 | **562 / 576** | 316 / 576 | 473 / 576 |
+| exact repairs | 406 / 576 | **570 / 576** | 316 / 576 | 473 / 576 |
 
 Heavier sweep (bit rot of 2%, 3%, 5% of bytes; one burst of 25% or 30%; same files and modes,
-4 seeds): default 7 / 120, **cross-chunk 72 / 120**, RAR 25 / 120, PAR2 36 / 120.
+4 seeds): default 7 / 120, **cross-chunk 84 / 120**, RAR 25 / 120, PAR2 36 / 120.
 
 No tool produced a wrong output in any trial: every failure was a refusal.
 
@@ -73,11 +73,11 @@ By damage class (both grids together; trials repaired exactly):
 
 | Damage | Mode | default | cross-chunk | RAR | PAR2 |
 |---|---|---|---|---|---|
-| bit rot 1e-5 to 5e-2 per byte | Reflection | 35/84 | 60/84 | 4/84 | 12/84 |
+| bit rot 1e-5 to 5e-2 per byte | Reflection | 35/84 | 72/84 | 4/84 | 12/84 |
 | bit rot 1e-5 to 5e-2 per byte | Seal | 38/84 | 84/84 | 5/84 | 43/84 |
 | one burst 0.5% to 30% | Reflection | 46/96 | 72/96 | 73/96 | 68/96 |
 | one burst 0.5% to 30% | Seal | 59/96 | 96/96 | 96/96 | 96/96 |
-| 512-byte sectors wiped, 2/5/10% | Reflection | 1/36 | 28/36 | 0/36 | 4/36 |
+| 512-byte sectors wiped, 2/5/10% | Reflection | 1/36 | 36/36 | 0/36 | 4/36 |
 | 512-byte sectors wiped, 2/5/10% | Seal | 27/36 | 36/36 | 0/36 | 28/36 |
 | end cut or zeroed, 1–25% | Reflection | 4/24 | 18/24 | 0/24 | 18/24 |
 | end cut or zeroed, 1–25% | Seal | 4/24 | 24/24 | 0/24 | 24/24 |
@@ -92,11 +92,16 @@ Points worth naming:
   PAR2 0/4.
 * **Bit rot**: at 1e-2 per byte the default layout repaired 4 of 24 trials and cross-chunk 24 of
   24. In Seal mode cross-chunk repaired all 36 trials up to 5e-2 per byte; in Reflection mode
-  it repaired 2e-2 (12/12) and none at 3e-2 or 5e-2.
-* **Where it does not help:** a Reflection pack loses when a single loss is larger than its
-  spare share (16 of 68 slices, about 23.5%): a 25% end cut (0 of 3 files) and bursts of 25% or
-  30% (0 of 24; RAR repaired 1 of 4 at 25% on the MP3). Reflection with 10% of sectors wiped
-  repaired 4 of 12. Use Seal mode, or `--chunk` at least the file size, for more.
+  it repaired 2e-2 and 3e-2 (24/24) and none at 5e-2.
+* **Dense sector loss**: with 10% of the 512-byte sectors wiped at random, cross-chunk repaired
+  all 24 trials in both modes; the default layout 3, PAR2 0, RAR 0.
+* **Where it does not help:** a Reflection pack cannot rebuild a loss larger than its spare
+  share (32 of 136 slices, about 23.5%, the same bytes the default layout spends): a 25% end
+  cut or zeroed end (0 of 6; PAR2 and RAR 0 of 6 too) and bursts of 25% or 30% (0 of 24; RAR
+  repaired 1 of 4 at 25% on the MP3, the only row where another tool did better). At equal
+  bytes this is an information limit, not a decoder limit. Seal mode (about 1.5 times the
+  size) repaired all of these. Reflection also fails at 5e-2 bit rot (0 of 12; every other tool
+  0 too).
 * The full per-row tables are in the measurement receipts (`tables-final.md`); the damage
   script and harness are listed there too.
 
@@ -142,7 +147,11 @@ stored data without its repair section (about 1.5 GB for the 1.5 GB file, about 
 16 GiB file): **the temporary folder needs that much free space** (counted from the layout, not
 measured).
 
-Before groups were interleaved, a 5% burst on the 1.5 GB Reflection pack was refused, because
+Two layout changes were made during measurement, before release, and everything was measured
+again on the final layout: Reflection code words went from 52 + 16 to 104 + 32 symbols (same
+bytes; longer words even out where random damage lands, which took 10% sector loss from 4 of 12
+to 12 of 12 and 3e-2 bit rot from 0 of 12 to 12 of 12, with no row getting worse), and groups
+were interleaved. Before groups were interleaved, a 5% burst on the 1.5 GB Reflection pack was refused, because
 one group (about 52 MiB) was wiped whole; the 38–40 MB files of the head-to-head have one or two
 groups and did not show it. The layout was changed before release and re-measured (the 38–40 MB
 results were identical).

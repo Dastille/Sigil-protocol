@@ -412,9 +412,9 @@ mended large-file Sigil torn.sg1 → torn.mended.sg1 (cross-chunk repair rebuilt
 
 Measured on a 38 MB random file, a 4.4 MB MP3 and a 39 MB MP4 in both modes, against RAR 7.12
 recovery records and PAR2 0.8.1 using the same number of stored bytes (up to 4 seeds per
-damage): exact repairs in 562 of 576 trials, against 406 for the default layout, 473 for PAR2
+damage): exact repairs in 570 of 576 trials, against 406 for the default layout, 473 for PAR2
 (best of three block counts) and 316 for RAR, with no wrong output from any tool. Heavier damage
-(2–5% of bytes flipped, one 25–30% burst): 72 of 120, against 7, 36 and 25.
+(2–5% of bytes flipped, one 25–30% burst): 84 of 120, against 7, 36 and 25.
 {BIG_README}
 It is off by default and the default layout is unchanged. Builds without it (such as v0.9.0)
 refuse these files and write nothing. Limits: Reflection mode cannot rebuild one loss larger
