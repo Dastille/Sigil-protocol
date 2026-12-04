@@ -11,6 +11,24 @@
 
 ### Large-file packs
 
+- New opt-in `sigil seal --cross-chunk-repair` for a single file larger than one part
+  (`--mode reflection` or `seal`). The parts keep their own checks but carry no repair
+  pieces; the same bytes go into Reed–Solomon parity across groups of parts, stored at
+  the end of the same `.sg1` (pack head version 3, specified in `docs/sigil-v1.txt`).
+  The stored size is never larger than the default seal of the same file. `unseal`,
+  `mend`, `scry`, `verify`, `detect` and streaming to stdout read through the repair;
+  `mend` writes the pack back byte for byte as it was sealed. The default seal is
+  unchanged (version 2), and older builds refuse a version-3 file with nothing written
+  (`unseal` exits 2, `mend` and `scry` exit 1).
+- Measured against the default layout, RAR 7.12 recovery records and PAR2 0.8.1 at the
+  same stored bytes (38 MB random file, 4.4 MB MP3, 39 MB MP4, Reflection and Seal,
+  up to 4 seeds; `docs/CROSS-CHUNK-REPAIR.md`): repaired exactly in 570 of 576 trials
+  (default layout 406, PAR2 best of three block counts 473, RAR 316), with no wrong
+  output from any tool. In a heavier sweep (bit rot 2–5% of bytes, bursts of 25–30%)
+  84 of 120 (default 7, PAR2 36, RAR 25). Not covered: a Reflection pack with more
+  than about a quarter of its bytes lost in one place (a 25% end cut: none of the tools
+  recovered it either), or 5% of its bytes bit-flipped.
+
 - New opt-in `sigil seal --even-chunks` for a single file: the parts of a large-file
   pack are all the same size (at most `--chunk`) instead of full parts plus a small
   last part. Same number of parts, same stored size, no `.sg1` layout change, and the

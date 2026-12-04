@@ -473,7 +473,12 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         }
         if !matches!(a.what, What::Constellation | What::Piece) {
             let line = repair_text(l);
+            let line = match (a.what, a.cross_chunk) {
+                (What::LargeFile, Some(cc)) => cross_chunk_text(cc),
+                _ => line,
+            };
             let line = match a.what {
+                What::LargeFile if a.cross_chunk.is_some() => line,
                 What::LargeFile => format!("each part {line}"),
                 What::Tome if a.large.is_some() => format!("each part {line}"),
                 What::Tome if a.tome_version == Some(1) => format!("each file {line}"),
@@ -2432,11 +2437,15 @@ fn minimal_at(
                     add_key(&mut out, st, "parts", &parts);
                 }
             }
-            if let Some(l) = l {
-                let cap = repair_caption(l, "");
-                pieces_block(
-                    &mut out, st, y, l, "pieces", &cap, None, tone, None, false, w, &mut used,
-                );
+            match (a.cross_chunk, l) {
+                (Some(cc), _) => add_key(&mut out, st, "repair", &cross_chunk_caption(cc)),
+                (None, Some(l)) => {
+                    let cap = repair_caption(l, "");
+                    pieces_block(
+                        &mut out, st, y, l, "pieces", &cap, None, tone, None, false, w, &mut used,
+                    );
+                }
+                (None, None) => {}
             }
         }
         What::Piece => {
@@ -2772,6 +2781,24 @@ fn status_fact(tone: Tone, text: &str, missing: Option<u32>) -> Option<String> {
     }
 }
 
+/// Default view: the cross-chunk repair of a large file, in the pieces caption's words.
+fn cross_chunk_caption(cc: crate::identify::CrossChunk) -> String {
+    format!(
+        "cross-chunk · {} needed · {} spare per group of slices",
+        cc.data, cc.parity
+    )
+}
+
+/// Details view: the cross-chunk repair of a large file.
+fn cross_chunk_text(cc: crate::identify::CrossChunk) -> String {
+    format!(
+        "cross-chunk ({}): {} repair slices for every {} data slices, spread across all parts",
+        crate::identify::style_name(cc.mode),
+        cc.parity,
+        cc.data
+    )
+}
+
 fn repair_caption(l: &Label, _what: &str) -> String {
     let spare = l.total.saturating_sub(l.need);
     if spare == 0 {
@@ -3096,6 +3123,7 @@ mod tests {
             tome_empty: Vec::new(),
             sky: None,
             mana_beside: None,
+            cross_chunk: None,
         }
     }
 

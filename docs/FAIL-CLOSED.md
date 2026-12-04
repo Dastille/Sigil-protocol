@@ -109,6 +109,44 @@ range all-or-nothing), `folder::tests::failed_folder_restore_writes_nothing_and_
 `constellation::tests::failed_constellation_restore_writes_nothing_and_keeps_existing_files`,
 `staging::tests`, and `tests/cli_salvage.rs` plus `salvage::tests` for salvage.
 
+## Cross-chunk repair (pack version 3, `seal --cross-chunk-repair`)
+
+The group repair section only ever *offers* rebuilt bytes; it never decides what is
+written:
+
+- Every star is still checked against its own header and the SGFC part list before
+  `unseal` writes a byte or `mend` renames its output into place. Parity that was
+  flipped, forged (with matching cell checksums), copied from another pack, replayed
+  from another group or put in another order can make repair fail; it cannot make
+  wrong output. A cell that cannot be rebuilt is served exactly as it was found, so
+  bad repair data never makes a readable pack unreadable by itself.
+- Cell checksums are bound to the pack id, group, slice and cell. The section head is
+  checked field by field against the geometry derived from its mode, parity count and
+  data length, and by its SHA-256; a head with a forged field is ignored. A section
+  after a version-1/2 head is ignored.
+- Limits that refuse when hit: the section's whole size must be at most 4 x the file
+  plus 1 MiB (else it is ignored); the backward search for a lost head covers at most
+  the last three quarters of the file plus 1 MiB and refuses after 4,096 look-alike
+  magic matches; every count comes from the checked head; repair loops call the usual
+  stop / time checks.
+- Builds that know only pack versions 1 and 2 refuse a version-3 file and write
+  nothing: `unseal` exits 2 ("NOT recoverable (unknown work version 3)"), `mend` and
+  `scry` exit 1 ("unknown work version 3").
+- When a pack cannot be repaired, `unseal` and `scry` exit 2 and `mend` exits 1 (as
+  for any pack it cannot rebuild), with nothing written.
+- `unseal -o -` streams one part at a time, each checked before it is written, as for a
+  version-2 pack: parts before the first one that cannot be rebuilt may already have
+  reached stdout when it stops with a non-zero exit. Use a file output to get all or
+  nothing.
+- `detect --scrub` leaves large-file packs (versions 2 and 3) alone and says to run
+  `sigil mend`; plain `detect`, `scry` and `verify` report a version-3 pack whose
+  repair data was used as "needs repair" with the `mend` command to run.
+
+Tests: `group_repair::tests` (forged parity with recomputed checksums, swapped /
+replayed / reordered records, forged lengths and head fields, parity bit flips,
+heavy bit rot, hostile heads and look-alike magic, truncation, wrong Ward) and
+`tests/cli_cross_chunk.rs`.
+
 ## Private label (v3)
 
 New encrypted Sigils authenticate their label as AES-GCM associated data. A rewritten name, size, fingerprint, salt, nonce, version or binding, a swapped label, or an outer entropy score makes unseal refuse. See docs/PRIVATE-LABEL.md.

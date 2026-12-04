@@ -349,7 +349,18 @@ fn health_window(path: &Path, off: u64, len: u64) -> Health {
 
 fn health_work_pack(path: &Path) -> Health {
     match crate::packhead::FileSrc::open(path) {
-        Ok(mut src) => health_pack_src(&mut src),
+        Ok(mut src) => {
+            let h = health_pack_src(&mut src);
+            // A version-3 pack: damage the cross-chunk repair data covered, or damage to
+            // that data itself, still needs a mend even when every part reads back clean.
+            match (h, src.group_findings()) {
+                (Health::Damaged(m), _) => Health::Damaged(m),
+                (_, Err(e)) => Health::Damaged(e.to_string()),
+                (Health::Ok, Ok(Some(f))) => Health::Mendable(f),
+                (Health::Mendable(m), Ok(Some(f))) => Health::Mendable(format!("{m}; {f}")),
+                (h, Ok(None)) => h,
+            }
+        }
         Err(e) => Health::Damaged(e.to_string()),
     }
 }

@@ -1,4 +1,10 @@
-# Repair data that crosses chunks: design options (decision pending)
+# Repair data that crosses chunks: design options
+
+> **Status (December 2026): built as the opt-in `sigil seal --cross-chunk-repair` (pack head
+> version 3, same stored size as the default seal). The format, limits and measurements are in
+> [CROSS-CHUNK-REPAIR.md](CROSS-CHUNK-REPAIR.md) and `docs/sigil-v1.txt`. The text below is the
+> design note as written before the code; where the two differ, the code and CROSS-CHUNK-REPAIR.md
+> are right.**
 
 **Status: design only. No code and no format change is part of this note. Everything it
 proposes is additive and opt-in, and the first two steps need no format change at all.
