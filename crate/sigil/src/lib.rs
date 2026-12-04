@@ -290,7 +290,7 @@ pub const GCM_MAX_PLAINTEXT: u64 = (1 << 36) - 32;
 pub(crate) fn gcm_len_ok(len: u64) -> Result<()> {
     if len > GCM_MAX_PLAINTEXT {
         return Err(Error::Msg(format!(
-            "too large for one encrypted Sigil ({len} bytes after compression; AES-GCM allows at most {GCM_MAX_PLAINTEXT} under one key): use the default large-file layout, which encrypts each part under its own key. Nothing was written"
+            "too large to encrypt as one piece ({len} bytes after compression; AES-GCM allows at most {GCM_MAX_PLAINTEXT} under one key): use the default large-file layout, which encrypts each part under its own key. Nothing was written"
         )));
     }
     Ok(())
