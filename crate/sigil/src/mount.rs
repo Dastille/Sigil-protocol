@@ -318,7 +318,21 @@ impl VaultFs {
         let seal = match &sky {
             Some(d) => crate::constellation::find_card(d)
                 .ok_or_else(|| crate::Error::Msg("no constellation card".into()))?,
-            None => resolve_seal(input, prefer_vault)?,
+            None => {
+                let seal = resolve_seal(input, prefer_vault)?;
+                if seal.as_path() != input {
+                    // A vault tip: the same write-limit check as `vault restore`.
+                    vault::check_limits(
+                        input,
+                        vault::LimitScope::Upto(None),
+                        pass,
+                        identities,
+                        wards,
+                        "; nothing was mounted",
+                    )?;
+                }
+                seal
+            }
         };
         let mut fs = VaultFs {
             seal: seal.clone(),

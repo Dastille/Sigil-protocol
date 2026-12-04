@@ -3,7 +3,7 @@
 **Status: first slice of roadmap step 11 (Tier A in [ACCESS-AND-MOUNT-DESIGN.md](ACCESS-AND-MOUNT-DESIGN.md)).
 Opt-in. No `.sg1` change and no `CHART` change. Everything below is covered by tests in
 `crate/sigil/src/access.rs`, `crate/sigil/tests/cli_access.rs` and, for write limits per
-path, `crate/sigil/tests/cli_vault_writers.rs` and
+path, `crate/sigil/tests/cli_vault_writers.rs`, `crate/sigil/tests/cli_vault_gaps.rs` and
 `vault::tests::forged_versions_by_a_limited_writer_are_refused_on_read`. The composition of
 the signed list has had a self-review only; it has not had an outside review.**
 
@@ -37,10 +37,13 @@ current `sigil` accepts:
   that version is dealt with.
 * The checks run when a vault is opened as a vault. Opening one seal file directly
   (`sigil unseal notes.sigil/versions/v2.sg1`) reads it as any `.sg1`, without the list.
-* `vault prune`, `vault remove`, light retention, `commit --keep` and `vault recipients`
-  are refused in a vault with write rights for now (they would drop signed versions or
-  change recipients without a signature). The shared-file layout (`track --shared`) is not
-  covered.
+* `vault prune`, `vault remove`, light retention and `commit --keep` (also with
+  `--from-export`) are refused in a vault with write rights, before anything is written:
+  readers check every signed version, and the write-limit check opens the version before
+  each one by a limited writer, so a dropped version would leave the vault unverifiable.
+  To start smaller, export the tip and keep it in a new vault. `vault recipients` is
+  refused too (it would change recipients without a signature). The shared-file layout
+  (`track --shared`) is not covered.
 * If the computer stops between the two writes of a commit (the signed list, then the
   `CHART`), the vault refuses to open until the `CHART` line for that version is put back.
 
@@ -150,8 +153,15 @@ writer is trusted for its whole tree, as before.
 * Limiting a writer who could already change everything can be undone by cutting the list
   back to before the limit, like any removed right (see "What it does not do"); only a
   pinned head catches that. A writer added by `--limit-writer` was never unlimited.
-* Empty folders are not compared. `vault export`, `mount --vault`, `status` and `versions`
-  check the signatures but not the limits.
+* Empty folders are not compared.
+* `vault export`, `mount --vault`, `vault status` and `vault versions` run the same check
+  (`versions` for every version, the others up to the version they use), with the same
+  cost. In a vault holding versions by limited writers they need `--identity` with a key
+  that reads the vault (`--pass-file` for a passphrase); without one they refuse and write
+  nothing. A key that opens only some files is enough to check and export: the export is
+  the sealed version as it is, and `sigil unseal COPY --mine` opens that key's files.
+  `mount --vault` needs a key that opens every file; for some files use
+  `vault restore --mine -o DIR`. Vaults without write limits need no key, as before.
 * Cost: a limited writer's commit opens the last version once more. A restore opens each
   version since the last one by an unlimited writer once more. Measured on a 40 MB folder
   (release build): a commit took 6.2-6.8 s instead of 4.2-4.4 s; a restore after three

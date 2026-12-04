@@ -224,6 +224,7 @@ pub use vault::{
     commit_signed as vault_commit_signed, format_access as vault_format_access,
     AccessChange as VaultAccessChange, AccessReport as VaultAccessReport,
 };
+pub use vault::{check_limits as vault_check_limits, LimitScope as VaultLimitScope};
 pub use vault::{
     cold_here as vault_cold_here, commit_ex as vault_commit_ex,
     commit_from_export_ex as vault_commit_from_export_ex, export as vault_export,

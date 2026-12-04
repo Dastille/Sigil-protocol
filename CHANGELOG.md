@@ -28,6 +28,13 @@
   anything outside. Admins, unlimited writers and vaults without limits are unchanged. No
   `.sg1` change. See `docs/ACCESS-RIGHTS.md`.
 
+- `vault export`, `mount --vault`, `vault status` and `vault versions` now run the same
+  write-limit check as `vault restore`. In a vault with versions by limited writers they
+  take `--identity` (or `--pass-file`) and refuse, writing nothing, without a key that can
+  check. Export works with a key that opens only some files. `vault prune`, `remove`,
+  light retention and `commit --keep` (now also with `--from-export`) stay refused in a
+  vault with write rights, with a plainer message.
+
 - New `sigil selftest` (working name): checks the installed copy with published test vectors
   (SHA-256, AES-256-GCM, Ed25519, X25519), Reed-Solomon parity and every 12-of-16 and
   8-of-16 piece set, a seal / check / open / repair round trip in every mode and three

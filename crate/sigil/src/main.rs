@@ -1523,6 +1523,13 @@ enum VaultCmd {
         /// Also print the live path and short digests
         #[arg(long)]
         details: bool,
+        /// Vault with write limits: key(s) that read the vault, to check versions saved by
+        /// limited writers (repeatable; a key that reads only some files is enough for those)
+        #[arg(long = "identity", value_name = "KEY.sgk")]
+        identity: Vec<PathBuf>,
+        /// Vault with write limits sealed with a passphrase: read it from this file
+        #[arg(long = "pass-file", value_name = "PATH", value_parser = parse_pass_file)]
+        pass_file: Option<String>,
     },
     /// Re-seal live (or a dirty --from-export tree) into the next version; tip moves.
     /// Skips when already matching unless --force.
@@ -1586,6 +1593,13 @@ enum VaultCmd {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
+        /// Vault with write limits: key(s) that read the vault, to check versions saved by
+        /// limited writers (repeatable; a key that reads only some files is enough for those)
+        #[arg(long = "identity", value_name = "KEY.sgk")]
+        identity: Vec<PathBuf>,
+        /// Vault with write limits sealed with a passphrase: read it from this file
+        #[arg(long = "pass-file", value_name = "PATH", value_parser = parse_pass_file)]
+        pass_file: Option<String>,
     },
     /// List version stack (v1…tip) from the chart.
     Versions {
@@ -1593,6 +1607,13 @@ enum VaultCmd {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
+        /// Vault with write limits: key(s) that read the vault, to check versions saved by
+        /// limited writers (repeatable; a key that reads only some files is enough for those)
+        #[arg(long = "identity", value_name = "KEY.sgk")]
+        identity: Vec<PathBuf>,
+        /// Vault with write limits sealed with a passphrase: read it from this file
+        #[arg(long = "pass-file", value_name = "PATH", value_parser = parse_pass_file)]
+        pass_file: Option<String>,
     },
     /// Restore tip (or --version N) over the live path. Unsaved edits in a single file are
     /// saved as a new version first (--force discards them). Mends a torn seal if needed.
@@ -4474,6 +4495,8 @@ fn try_parse_cli() -> Result<Cli, clap::Error> {
     let matches = cli_command().try_get_matches()?;
     Cli::from_arg_matches(&matches)
 }
+
+const KEEP_REFUSED: &str = "--keep is not available for a vault with write rights: readers check every signed version, so none can be dropped; nothing was written";
 
 fn main() {
     show_brand_banner();
@@ -7996,7 +8019,17 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             path,
             json,
             details,
+            identity,
+            pass_file,
         } => {
+            sigil::vault_check_limits(
+                &path,
+                sigil::VaultLimitScope::Upto(None),
+                pass_file.as_deref(),
+                &load_identities(&identity)?,
+                &[],
+                "",
+            )?;
             let st = vault_status(&path)?;
             if json {
                 json_extra(&format!(",\"status\":{}", st.to_json()));
@@ -8040,6 +8073,13 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             let wards = parse_wards(&ward, &ward_file, true)?;
             let signer = identity.as_deref().map(load_identity).transpose()?;
             let (report, status_path) = if let Some(export) = from_export {
+                if keep.is_some() {
+                    if let Some(live) = sigil::VaultDirtyMeta::read(&export)?.live {
+                        if sigil::vault_access_report(&live, None).is_ok_and(|r| r.on) {
+                            return Err(KEEP_REFUSED.into());
+                        }
+                    }
+                }
                 let report = sigil::vault_commit_from_export_signed(
                     &export,
                     mode.into(),
@@ -8062,7 +8102,7 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                     return Err("--keep, --cold and --force-drop are not available for a shared-file vault yet".into());
                 }
                 if keep.is_some() && sigil::vault_access_report(&path, None).is_ok_and(|r| r.on) {
-                    return Err("--keep is not available yet for a vault with write rights (it would drop signed versions); nothing was written".into());
+                    return Err(KEEP_REFUSED.into());
                 }
                 let report = sigil::vault_commit_signed(
                     &path,
@@ -8157,7 +8197,17 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             version,
             output,
             json,
+            identity,
+            pass_file,
         } => {
+            sigil::vault_check_limits(
+                &path,
+                sigil::VaultLimitScope::Upto(version),
+                pass_file.as_deref(),
+                &load_identities(&identity)?,
+                &[],
+                "; nothing was written",
+            )?;
             let r = sigil::vault_export(&path, version, &output)?;
             if json {
                 json_extra(&format!(
@@ -8174,7 +8224,20 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                 r.size
             );
         }
-        VaultCmd::Versions { path, json } => {
+        VaultCmd::Versions {
+            path,
+            json,
+            identity,
+            pass_file,
+        } => {
+            sigil::vault_check_limits(
+                &path,
+                sigil::VaultLimitScope::All,
+                pass_file.as_deref(),
+                &load_identities(&identity)?,
+                &[],
+                "",
+            )?;
             let c = vault_list_versions(&path)?;
             if json {
                 json_extra(&format!(",\"chart\":{}", c.to_json()));
