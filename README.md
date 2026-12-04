@@ -415,7 +415,10 @@ recovery records and PAR2 0.8.1 using the same number of stored bytes (up to 4 s
 damage): exact repairs in 570 of 576 trials, against 406 for the default layout, 473 for PAR2
 (best of three block counts) and 316 for RAR, with no wrong output from any tool. Heavier damage
 (2–5% of bytes flipped, one 25–30% burst): 84 of 120, against 7, 36 and 25.
-{BIG_README}
+On a 1.5 GB random file (Reflection), a 5% and a 20% burst were repaired exactly and `mend` gave
+back the sealed file byte for byte, with peak memory under 50 MiB (memory does not grow with
+the file); after a burst, repair needs free space in the temporary folder about the size of the
+file.
 It is off by default and the default layout is unchanged. Builds without it (such as v0.9.0)
 refuse these files and write nothing. Limits: Reflection mode cannot rebuild one loss larger
 than about a quarter of the file (Seal mode, at its larger size, can); folders and files of one

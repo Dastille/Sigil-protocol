@@ -108,44 +108,54 @@ Points worth naming:
 ## Time and memory
 
 Peak memory is the peak resident set of the `sigil` process (from `wait4`). Times are wall
-clock on an 8-core Linux box (one thread per command); rows marked *loaded* ran while a
-four-worker head-to-head job used the same machine, so they are slower than an idle box.
+clock on an 8-core Linux box with the machine otherwise idle unless a row says *loaded*
+(another four-worker job was running). One run each.
 
 38,000,000-byte random file:
 
 | Step | Reflection | Seal |
 |---|---|---|
-| seal, default layout | 2.85 s, 32.1 MiB | 2.07 s, 43.6 MiB |
-| seal `--cross-chunk-repair` | 2.42 s, 35.4 MiB | 2.29 s, 35.4 MiB |
-| unseal, undamaged | 0.93 s, 36.3 MiB | 0.83 s, 36.2 MiB |
-| unseal with 1% of bytes bit-flipped (1e-2 per byte), exact | 4.44 s, 36.6 MiB | 18.9 s, 36.5 MiB |
+| seal, default layout | 1.95 s, 31.7 MiB | 2.00 s, 43.6 MiB |
+| seal `--cross-chunk-repair` | 2.21 s, 36.0 MiB | 2.03 s, 35.4 MiB |
+| unseal undamaged, default layout | 0.96 s, 39.7 MiB | 0.99 s, 43.8 MiB |
+| unseal undamaged, cross-chunk | 0.80 s, 36.2 MiB | 0.90 s, 36.0 MiB |
+| unseal after 1e-2 per byte bit rot, cross-chunk, exact | 7.46 s, 36.2 MiB | 16.39 s, 36.2 MiB |
 
-(all 38 MB rows *loaded*.)
+1,500,000,000-byte random file (a burst overwrites a contiguous stretch of the stored file
+starting a quarter of the way in):
 
-1,500,000,000-byte random file (one run each; a burst overwrites a contiguous stretch of the
-stored file):
+| Step | Reflection |
+|---|---|
+| seal, default layout | 110.0 s, 32.0 MiB |
+| seal `--cross-chunk-repair` | 106.6 s, 46.2 MiB |
+| unseal undamaged, default layout | 38.0 s, 40.2 MiB |
+| unseal undamaged, cross-chunk | 45.6 s, 36.2 MiB |
+| unseal after a 5% burst (about 100 MB), exact | 151.8 s, 47.7 MiB |
+| `mend` after the 5% burst; output byte-identical to the sealed pack | 110.0 s, 48.0 MiB |
+| unseal after a 20% burst (about 400 MB), exact | 116.2 s, 48.2 MiB |
+| `mend` after the 20% burst; output byte-identical | 96.5 s, 48.1 MiB |
 
-| Step | Reflection | Seal |
-|---|---|---|
-| seal, default layout | 110.0 s, 32.0 MiB | 82.2 s, 43.8 MiB |
-| seal `--cross-chunk-repair` | 85.2 s, 35.7 MiB | 83.2 s, 37.0 MiB |
-| unseal undamaged, default layout | 38.0 s, 40.2 MiB | 42.9 s, 43.9 MiB |
-| unseal undamaged, cross-chunk | 32.8 s, 36.3 MiB | 30.5 s, 35.8 MiB *(loaded)* |
-| unseal after a 5% burst (about 100 / 150 MB), exact | 61.6 s, 36.2 MiB | 224.9 s, 39.6 MiB *(loaded)* |
-| `mend` after the 5% burst, then `verify` passes | 41.3 s, 31.7 MiB | 45.3 s, 39.7 MiB *(loaded)* |
-| unseal after a 15% burst (about 300 / 450 MB), exact | 59.9 s, 36.5 MiB | 63.6 s, 39.8 MiB *(loaded)* |
+Seal mode at 1.5 GB was measured on the build just before the Reflection code-word change
+(Seal geometry is the same in both): seal 83.2 s / 37.0 MiB (default 82.2 s / 43.8 MiB),
+3,001,283,471 B by default against 2,989,827,072 B; undamaged unseal 30.5 s / 35.8 MiB; a 5%
+burst unsealed exactly in 224.9 s / 39.6 MiB and was mended in 45.3 s / 39.7 MiB; a 15% burst
+unsealed exactly in 63.6 s / 39.8 MiB (all *loaded*).
 
 Memory does not grow with the file: the writer and the repair hold one code word of one group
-at a time (at most 68 or 98 slices of at most 256 KiB), and the peak was 32–44 MiB at both
+at a time (at most 136 or 98 slices of at most 256 KiB), and the peak was 32–48 MiB at both
 38 MB and 1.5 GB. **Extrapolated, not measured:** a 16 GiB file (4,096 parts of 4 MiB) should
 seal and repair in about the same memory (the only state that grows is a few bytes per group,
-about 320 groups), and take roughly 11 times the 1.5 GB times (about 15 minutes to seal and
-11 to 12 minutes to unseal after a burst on this machine). Repair writes rebuilt groups to a
-private scratch file in the temporary folder, unlinked as soon as it is opened; after a burst,
-groups are interleaved so every group is rebuilt, and that file can grow to the size of the
-stored data without its repair section (about 1.5 GB for the 1.5 GB file, about 16 GiB for a
-16 GiB file): **the temporary folder needs that much free space** (counted from the layout, not
-measured).
+about 320 groups) and take roughly 11.5 times the 1.5 GB times on this machine: about 20
+minutes to seal and 20 to 30 minutes to unseal or mend after a burst. Repair writes rebuilt
+groups to a private scratch file in the temporary folder, unlinked as soon as it is opened.
+After a burst every group is rebuilt (groups are interleaved), so that file can grow to the
+size of the stored data without its repair section (about 1.5 GB for the 1.5 GB file, about
+16 GiB for a 16 GiB file): **the temporary folder needs that much free space** (counted from
+the layout, not measured).
+
+Decoding cost is bounded by the code: per byte column, at most one errors-and-erasures decode
+of a 136-symbol (Reflection) or 98-symbol (Seal) word, and only for groups whose block
+checksums do not all match; nothing loops on attacker-chosen counts.
 
 Two layout changes were made during measurement, before release, and everything was measured
 again on the final layout: Reflection code words went from 52 + 16 to 104 + 32 symbols (same
