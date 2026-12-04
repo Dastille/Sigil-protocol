@@ -19,6 +19,15 @@
   non-admin, or an edited entry is refused. Vaults without scopes are unchanged. No `.sg1`
   change. See `docs/PER-FILE-READERS.md`.
 
+- Write rights per path in a folder vault: `sigil vault access DIR --limit-writer PATH=KEY`
+  (signed by an admin; adds `KEY` as a writer limited from the start if it is not one;
+  `--unlimit-writer` takes a path away, never the last). A limited writer's commit is
+  refused, with nothing written, when anything outside its paths was added, deleted,
+  renamed, changed or given other permissions. `vault restore` and `restore --mine` check
+  every version saved by a limited writer file by file and refuse one that changed
+  anything outside. Admins, unlimited writers and vaults without limits are unchanged. No
+  `.sg1` change. See `docs/ACCESS-RIGHTS.md`.
+
 - New `sigil selftest` (working name): checks the installed copy with published test vectors
   (SHA-256, AES-256-GCM, Ed25519, X25519), Reed-Solomon parity and every 12-of-16 and
   8-of-16 piece set, a seal / check / open / repair round trip in every mode and three

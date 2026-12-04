@@ -1738,6 +1738,14 @@ enum VaultCmd {
         /// Take a read scope away (for versions saved from now on); repeatable; admin
         #[arg(long = "remove-reader", value_name = "PATH=KEY")]
         remove_reader: Vec<String>,
+        /// Folder vault: let KEY add versions that change only the files under PATH (it
+        /// becomes a writer if it is not one; repeat for more paths; KEY may be a role
+        /// key); needs an admin --identity
+        #[arg(long = "limit-writer", value_name = "PATH=KEY")]
+        limit_writer: Vec<String>,
+        /// Take one path away from a limited writer (not its last); repeatable; admin
+        #[arg(long = "unlimit-writer", value_name = "PATH=KEY")]
+        unlimit_writer: Vec<String>,
         /// Your key (.sgk) that signs the change
         #[arg(long = "identity", value_name = "YOUR.sgk")]
         identity: Option<PathBuf>,
@@ -8388,6 +8396,8 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             remove,
             add_reader,
             remove_reader,
+            limit_writer,
+            unlimit_writer,
             identity,
             pin,
             json,
@@ -8396,7 +8406,9 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                 || !add_admin.is_empty()
                 || !remove.is_empty()
                 || !add_reader.is_empty()
-                || !remove_reader.is_empty();
+                || !remove_reader.is_empty()
+                || !limit_writer.is_empty()
+                || !unlimit_writer.is_empty();
             if pin.is_some() && (start || changing) {
                 return Err(
                     "--pin checks only; run it without --start / --add-* / --remove".into(),
@@ -8427,6 +8439,12 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     for (p, k) in parse_readers_for(&remove_reader)? {
                         changes.push(sigil::VaultAccessChange::RemoveReader(p, k));
+                    }
+                    for (p, k) in parse_readers_for(&limit_writer)? {
+                        changes.push(sigil::VaultAccessChange::LimitWriter(p, k));
+                    }
+                    for (p, k) in parse_readers_for(&unlimit_writer)? {
+                        changes.push(sigil::VaultAccessChange::UnlimitWriter(p, k));
                     }
                     report = Some(sigil::vault_access_change(&path, &id, &changes)?);
                 }

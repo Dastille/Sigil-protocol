@@ -978,6 +978,214 @@ fn read_scopes(chart: &Chart) -> Result<Vec<(String, PublicIdentity)>> {
         .unwrap_or_default())
 }
 
+/// What one side of a write-limit check holds: path -> (contents hash, mode) when the
+/// key opened it, `None` when the file is there but locked for this key.
+type Held = std::collections::BTreeMap<String, Option<([u8; 32], u32)>>;
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: commit without the write-limit check, as a changed build could.
+    pub(crate) static SKIP_LIMIT_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn skip_limit_check() -> bool {
+    #[cfg(test)]
+    {
+        SKIP_LIMIT_CHECK.with(|c| c.get())
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+fn held_in_dir(dir: &Path, into: &mut Held) -> Result<()> {
+    for (rel, path) in tree_files(dir)? {
+        let meta = fs::metadata(&path).map_err(|e| crate::Error::Msg(e.to_string()))?;
+        let mode = crate::details::FileDetail::of(&meta).mode;
+        into.insert(rel, Some((sha256_path(&path)?, mode)));
+    }
+    Ok(())
+}
+
+/// Open version `n` with the keys given into a scratch folder beside the live folder
+/// (where a restore stages its files too; removed again) and list what it holds.
+fn held_in_version(
+    chart: &Chart,
+    n: u32,
+    pass: Option<&str>,
+    identities: &[Identity],
+    wards: &[(String, String)],
+) -> Result<Held> {
+    let entry = entry_by_n(chart, n)?;
+    let seal = seal_path_in(&chart.vault_dir, &entry.seal);
+    check_signed_seal(chart, entry, &seal)?;
+    let parent = chart.live.parent().unwrap_or_else(|| Path::new("."));
+    let scratch = parent.join(format!(
+        ".{}.sigil-check-v{n}-{}-{}",
+        chart
+            .live
+            .file_name()
+            .and_then(|f| f.to_str())
+            .unwrap_or("live"),
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let res = (|| {
+        let (_, locked, _) = crate::folder::unseal_dir_mine(
+            &seal,
+            &scratch,
+            pass,
+            &[],
+            &[],
+            wards,
+            identities,
+            crate::details::RestoreOpts {
+                exact_modes: true,
+                replace: false,
+            },
+        )?;
+        let mut h = Held::new();
+        if scratch.is_dir() {
+            held_in_dir(&scratch, &mut h)?;
+        }
+        for l in locked {
+            h.insert(l, None);
+        }
+        Ok(h)
+    })();
+    let _ = fs::remove_dir_all(&scratch);
+    res
+}
+
+/// The first file outside `paths` that differs between `before` and `after`: (path,
+/// what happened). "unknown" when this key cannot open it on one side.
+fn outside_change(before: &Held, after: &Held, paths: &[String]) -> Option<(String, &'static str)> {
+    let mut names: Vec<&String> = before.keys().chain(after.keys()).collect();
+    names.sort();
+    names.dedup();
+    for rel in names {
+        if paths.iter().any(|p| crate::folder::covers(p, rel)) {
+            continue;
+        }
+        let what = match (before.get(rel), after.get(rel)) {
+            (None, Some(_)) => "added",
+            (Some(_), None) => "deleted",
+            (Some(Some(a)), Some(Some(b))) if a.0 != b.0 => "changed",
+            (Some(Some(a)), Some(Some(b))) if a.1 != b.1 => "given other permissions",
+            (Some(Some(_)), Some(Some(_))) | (Some(None), Some(None)) => continue,
+            _ => "unknown",
+        };
+        return Some((rel.clone(), what));
+    }
+    None
+}
+
+/// A writer limited to `paths` may commit only when every file outside them is exactly
+/// as in the tip (none added, deleted, renamed, changed or given other permissions).
+/// The tip is opened with the writer's key; a file outside its paths that the key cannot
+/// open cannot be checked, so the commit is refused.
+fn check_commit_within(
+    chart: &Chart,
+    src: &Path,
+    paths: &[String],
+    pass: Option<&str>,
+    wards: &[(String, String)],
+    id: &Identity,
+) -> Result<()> {
+    let tip = held_in_version(chart, chart.tip, pass, std::slice::from_ref(id), wards)
+        .map_err(|e| {
+            crate::Error::Msg(format!(
+                "your key is limited to paths and could not open v{} to check what changed ({e}); nothing was written",
+                chart.tip
+            ))
+        })?;
+    let mut now = Held::new();
+    held_in_dir(src, &mut now)?;
+    let only = paths
+        .iter()
+        .map(|p| crate::shown::name(p))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match outside_change(&tip, &now, paths) {
+        None => Ok(()),
+        Some((rel, "unknown")) => Err(crate::Error::Msg(format!(
+            "{} is outside your paths ({only}) and your key cannot open it in v{} to check it; nothing was written",
+            crate::shown::name(&rel),
+            chart.tip
+        ))),
+        Some((rel, what)) => Err(crate::Error::Msg(format!(
+            "{} {what}: outside your paths ({only}); nothing was written",
+            crate::shown::name(&rel)
+        ))),
+    }
+}
+
+/// Before version `n` is read: every version up to it signed by a writer limited to
+/// paths, back to the last version signed by an unlimited writer, must change nothing
+/// outside those paths compared with the version before it. Checked on the files
+/// themselves, opened with the reader's keys. A version that changed a file outside,
+/// or a file this key cannot check, refuses the read.
+fn check_write_limits(
+    chart: &Chart,
+    n: u32,
+    pass: Option<&str>,
+    identities: &[Identity],
+    wards: &[(String, String)],
+) -> Result<()> {
+    let Some((_, rights)) = access_rights(chart)? else {
+        return Ok(());
+    };
+    if rights.limited.is_empty() {
+        return Ok(());
+    }
+    let mut ns: Vec<u32> = chart
+        .versions
+        .iter()
+        .map(|v| v.n)
+        .filter(|v| *v <= n)
+        .collect();
+    ns.sort_unstable();
+    let Some(start) = ns.iter().rposition(|v| rights.limited_at(*v).is_none()) else {
+        return Err(crate::Error::Msg(format!(
+            "v{n} has no earlier version by an unlimited writer to check against"
+        )));
+    };
+    if start + 1 == ns.len() {
+        return Ok(());
+    }
+    let mut before = held_in_version(chart, ns[start], pass, identities, wards)
+        .map_err(|e| unchecked(ns[start + 1], &e))?;
+    for &m in &ns[start + 1..] {
+        let after =
+            held_in_version(chart, m, pass, identities, wards).map_err(|e| unchecked(m, &e))?;
+        let paths = rights.limited_at(m).unwrap_or(&[]);
+        if let Some((rel, what)) = outside_change(&before, &after, paths) {
+            let rel = crate::shown::name(&rel);
+            return Err(crate::Error::Msg(if what == "unknown" {
+                format!(
+                    "v{m} was saved by a writer limited to paths, and this key cannot check {rel} in it; nothing was restored"
+                )
+            } else {
+                format!(
+                    "v{m} was saved by a writer limited to paths but {rel} was {what}, outside them; nothing was restored"
+                )
+            }));
+        }
+        before = after;
+    }
+    Ok(())
+}
+
+fn unchecked(m: u32, e: &crate::Error) -> crate::Error {
+    crate::Error::Msg(format!(
+        "v{m} was saved by a writer limited to paths, and it cannot be checked with this key ({e}); nothing was restored"
+    ))
+}
+
 /// Open only the files of a folder vault version that `identities` (or `pass`) can open
 /// (`sigil vault restore --mine -o DIR`). Writes them into `out` (a new folder; the live
 /// folder is not touched) and returns the version and the paths left locked. The vault's
@@ -1015,6 +1223,7 @@ pub fn restore_mine(
         )));
     }
     check_signed_seal(&chart, &entry, &seal_path)?;
+    check_write_limits(&chart, n, pass, identities, wards)?;
     let (got, locked, _note) = crate::folder::unseal_dir_mine(
         &seal_path,
         out,
@@ -1628,6 +1837,12 @@ fn write_gate<'a>(
             crate::access::short(&k)
         )));
     }
+    if chart.kind != ChartKind::Folder && !rights.limits_of(&k).is_empty() {
+        return Err(crate::Error::Msg(format!(
+            "key {} is limited to paths, which only a folder vault has; nothing was written",
+            crate::access::short(&k)
+        )));
+    }
     if explicit_to.is_empty() {
         let last = rights.versions.last().map(|v| v.to);
         if last != Some(crate::access::recipients_digest(&chart.recipients)) {
@@ -1747,6 +1962,12 @@ fn commit_tree(
                 signed_by: None,
                 head: None,
             });
+        }
+    }
+    if let Some(g) = &gate {
+        let paths = g.rights.limits_of(&crate::access::signer_key(g.id));
+        if !paths.is_empty() && !skip_limit_check() {
+            check_commit_within(&chart, src, &paths, pass, wards, g.id)?;
         }
     }
     let recipients = effective_recipients(&chart, recipients)?;
@@ -2127,6 +2348,7 @@ fn restore_tree(
             live.display()
         )));
     }
+    check_write_limits(chart, entry.n, pass, identities, wards)?;
     let parent = live.parent().unwrap_or_else(|| Path::new("."));
     let stage = parent.join(format!(
         ".{}.sigil-restore-{}-{}",
@@ -2729,6 +2951,8 @@ pub struct AccessReport {
     pub pin: crate::access::PinCheck,
     /// Read scopes in force: (path, X25519 key).
     pub readers: Vec<(String, [u8; 32])>,
+    /// Write limits in force: (path, Ed25519 writer key).
+    pub limits: Vec<(String, [u8; 32])>,
 }
 
 /// A change to who holds which right (signed by an admin).
@@ -2744,6 +2968,23 @@ pub enum AccessChange {
     AddReader(String, PublicIdentity),
     /// Take that read scope away (for versions saved from now on).
     RemoveReader(String, PublicIdentity),
+    /// Limit this writer to the files under this path (repeat for more paths).
+    LimitWriter(String, PublicIdentity),
+    /// Take one path limit away (not the last one).
+    UnlimitWriter(String, PublicIdentity),
+}
+
+fn scopes_json(list: &[(String, [u8; 32])]) -> String {
+    list.iter()
+        .map(|(p, k)| {
+            format!(
+                "{{\"path\":{},\"key\":\"{}\"}}",
+                crate::doctor::json_str(p),
+                hex32(k)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn checked_chart(path: &Path) -> Result<Chart> {
@@ -2774,6 +3015,7 @@ fn report_of(
         head: r.map(|r| r.head()),
         pin,
         readers: r.map(|r| r.readers.clone()).unwrap_or_default(),
+        limits: r.map(|r| r.limits.clone()).unwrap_or_default(),
     }
 }
 
@@ -2891,6 +3133,15 @@ pub fn access_change(path: &Path, id: &Identity, changes: &[AccessChange]) -> Re
     }
     for c in changes {
         let ops = match c {
+            // `--add-writer K` with `--limit-writer P=K` for a key that is not a writer:
+            // the limit entry adds it, so the list never holds it unlimited.
+            AccessChange::AddWriter(p)
+                if changes.iter().any(|c| {
+                    matches!(c, AccessChange::LimitWriter(_, l) if l.ed25519_pk == p.ed25519_pk)
+                }) && !r.writers.contains(&signing_half(p)?) =>
+            {
+                Vec::new()
+            }
             AccessChange::AddWriter(p) => vec![Op::AddWriter(signing_half(p)?)],
             AccessChange::AddAdmin(p) => vec![Op::AddAdmin(signing_half(p)?)],
             AccessChange::Remove(p) => {
@@ -2945,6 +3196,35 @@ pub fn access_change(path: &Path, id: &Identity, changes: &[AccessChange]) -> Re
                 let p = p.trim().trim_start_matches("./").trim_end_matches('/');
                 vec![Op::RemoveReader(k.x25519_pk, p.to_string())]
             }
+            AccessChange::LimitWriter(p, k) => {
+                let p = p.trim().trim_start_matches("./").trim_end_matches('/');
+                if chart.kind != ChartKind::Folder {
+                    return Err(crate::Error::Msg(
+                        "write limits are for a folder vault; nothing was changed".into(),
+                    ));
+                }
+                if !crate::access::scope_path_ok(p) {
+                    return Err(crate::Error::Msg(format!(
+                        "--limit-writer {}: not a plain path inside the folder; nothing was changed",
+                        crate::shown::name(p)
+                    )));
+                }
+                let rels: Vec<String> = tree_files(&chart.live)?
+                    .into_iter()
+                    .map(|(r, _)| r)
+                    .collect();
+                if !rels.iter().any(|r| crate::folder::covers(p, r)) {
+                    return Err(crate::Error::Msg(format!(
+                        "--limit-writer {}: no file in the folder is under that path; nothing was changed",
+                        crate::shown::name(p)
+                    )));
+                }
+                vec![Op::LimitWriter(signing_half(k)?, p.to_string())]
+            }
+            AccessChange::UnlimitWriter(p, k) => {
+                let p = p.trim().trim_start_matches("./").trim_end_matches('/');
+                vec![Op::UnlimitWriter(signing_half(k)?, p.to_string())]
+            }
         };
         for op in ops {
             let (na, nr) = crate::access::append(&a, &r, op, id)
@@ -2992,6 +3272,13 @@ pub fn format_access(r: &AccessReport) -> String {
         "  versions      {} signed by writers, none unsigned\n",
         r.versions
     ));
+    for (p, k) in &r.limits {
+        s.push_str(&format!(
+            "  writer only   {}  {}\n",
+            crate::access::short(k),
+            crate::shown::name(p)
+        ));
+    }
     for (p, k) in &r.readers {
         s.push_str(&format!(
             "  reader        {}  {}\n",
@@ -3035,7 +3322,7 @@ impl AccessReport {
             crate::access::PinCheck::Ahead(n) => format!("\"ahead\",\"pin_newer\":{n}"),
         };
         format!(
-            "{{\"live\":{},\"write_rights\":{},\"writers\":[{}],\"admins\":[{}],\"versions\":{},\"entries\":{},\"head\":{},\"pin\":{},\"readers\":[{}]}}",
+            "{{\"live\":{},\"write_rights\":{},\"writers\":[{}],\"admins\":[{}],\"versions\":{},\"entries\":{},\"head\":{},\"pin\":{},\"readers\":[{}],\"write_limits\":[{}]}}",
             crate::doctor::json_str(&self.live.display().to_string()),
             self.on,
             ks(&self.writers),
@@ -3044,15 +3331,8 @@ impl AccessReport {
             self.entries,
             self.head.map_or("null".to_string(), |h| format!("\"{}\"", hex32(&h))),
             pin,
-            self.readers
-                .iter()
-                .map(|(p, k)| format!(
-                    "{{\"path\":{},\"key\":\"{}\"}}",
-                    crate::doctor::json_str(p),
-                    hex32(k)
-                ))
-                .collect::<Vec<_>>()
-                .join(",")
+            scopes_json(&self.readers),
+            scopes_json(&self.limits)
         )
     }
 }
@@ -3759,6 +4039,165 @@ mod tests {
         let err = commit_from_export(&export, Mode::Glyph, None, false, &[]).unwrap_err();
         assert!(err.to_string().contains("not from a folder vault"), "{err}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A changed build lets a writer limited to `photos` sign versions that change other
+    /// files: every reader that can check refuses them, before writing anything.
+    #[test]
+    fn forged_versions_by_a_limited_writer_are_refused_on_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmpdir("limits-forged");
+        let live = dir.join("team");
+        write_tree(
+            &live,
+            &[
+                ("photos/a.jpg", b"a"),
+                ("docs/plan.md", b"plan"),
+                ("notes.txt", b"n"),
+            ],
+        );
+        let alice = Identity::generate().unwrap();
+        let bob = Identity::generate().unwrap();
+        let kim = Identity::generate().unwrap();
+        track(&live, Mode::Glyph, None, &[alice.public(), bob.public()]).unwrap();
+        access_start(&live, &alice).unwrap();
+        access_change(
+            &live,
+            &alice,
+            &[
+                AccessChange::AddWriter(bob.public()),
+                AccessChange::LimitWriter("photos".into(), bob.public()),
+                AccessChange::AddReader("docs".into(), kim.public()),
+            ],
+        )
+        .unwrap();
+        fs::write(live.join("notes.txt"), b"n2").unwrap();
+        commit_signed(&live, Mode::Glyph, None, false, &[], &[], Some(&alice)).unwrap(); // v2
+        let commit_bob = || commit_signed(&live, Mode::Glyph, None, false, &[], &[], Some(&bob));
+        // In scope: allowed, and reads fine.
+        fs::write(live.join("photos/a.jpg"), b"a2").unwrap();
+        assert_eq!(commit_bob().unwrap().version, 3);
+        restore_ex(&live, None, None, std::slice::from_ref(&alice), &[], true).unwrap();
+        type Edit = Box<dyn Fn(&Path)>;
+        let edits: Vec<(&str, Edit)> = vec![
+            (
+                "was changed",
+                Box::new(|l| fs::write(l.join("docs/plan.md"), b"evil").unwrap()),
+            ),
+            (
+                "was added",
+                Box::new(|l| fs::write(l.join("docs/new.md"), b"x").unwrap()),
+            ),
+            (
+                "was deleted",
+                Box::new(|l| fs::remove_file(l.join("notes.txt")).unwrap()),
+            ),
+            (
+                "notes.txt was deleted",
+                Box::new(|l| fs::rename(l.join("notes.txt"), l.join("photos/notes.txt")).unwrap()),
+            ),
+            (
+                "other permissions",
+                Box::new(|l| {
+                    fs::set_permissions(l.join("notes.txt"), fs::Permissions::from_mode(0o755))
+                        .unwrap()
+                }),
+            ),
+        ];
+        let mut last_good = 3;
+        for (want, edit) in edits {
+            restore_ex(
+                &live,
+                Some(last_good),
+                None,
+                std::slice::from_ref(&alice),
+                &[],
+                true,
+            )
+            .unwrap();
+            edit(&live);
+            // The honest build refuses the commit...
+            let e = commit_bob().unwrap_err().to_string();
+            assert!(e.contains("outside your paths"), "{e}");
+            // ...a changed one signs it.
+            SKIP_LIMIT_CHECK.with(|c| c.set(true));
+            let n = commit_bob().unwrap().version;
+            SKIP_LIMIT_CHECK.with(|c| c.set(false));
+            let before = fs::read(live.join("photos/a.jpg")).unwrap();
+            let out = dir.join(format!("mine-{n}"));
+            let e = restore_ex(
+                &live,
+                Some(n),
+                None,
+                std::slice::from_ref(&alice),
+                &[],
+                true,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                e.contains(&format!("v{n} was saved by a writer limited")) && e.contains(want),
+                "{e}"
+            );
+            assert_eq!(fs::read(live.join("photos/a.jpg")).unwrap(), before);
+            let e = restore_mine(
+                &live,
+                Some(n),
+                None,
+                std::slice::from_ref(&alice),
+                &[],
+                &out,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(e.contains("limited"), "{e}");
+            assert!(!out.exists());
+            // An admin's next version is trusted for its whole tree again.
+            restore_ex(
+                &live,
+                Some(last_good),
+                None,
+                std::slice::from_ref(&alice),
+                &[],
+                true,
+            )
+            .unwrap();
+            fs::write(live.join("notes.txt"), format!("fixed {n}")).unwrap();
+            last_good = commit_signed(&live, Mode::Glyph, None, true, &[], &[], Some(&alice))
+                .unwrap()
+                .version;
+            restore_ex(&live, None, None, std::slice::from_ref(&alice), &[], true).unwrap();
+            // the forged version stays refused
+            assert!(restore_ex(
+                &live,
+                Some(n),
+                None,
+                std::slice::from_ref(&alice),
+                &[],
+                true
+            )
+            .is_err());
+        }
+        // A reader of docs only: a forged change to docs is refused for it too.
+        restore_ex(
+            &live,
+            Some(last_good),
+            None,
+            std::slice::from_ref(&alice),
+            &[],
+            true,
+        )
+        .unwrap();
+        fs::write(live.join("docs/plan.md"), b"evil").unwrap();
+        SKIP_LIMIT_CHECK.with(|c| c.set(true));
+        let n = commit_bob().unwrap().version;
+        SKIP_LIMIT_CHECK.with(|c| c.set(false));
+        let out = dir.join("kim");
+        let e = restore_mine(&live, Some(n), None, std::slice::from_ref(&kim), &[], &out)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("docs/plan.md was changed"), "{e}");
+        assert!(!out.exists());
     }
 
     fn write_tree(root: &Path, files: &[(&str, &[u8])]) {
