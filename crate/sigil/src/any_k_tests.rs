@@ -51,12 +51,22 @@ fn every_k_subset_rebuilds_default_shapes() {
         for be in &backends {
             let shards = be.encode(&data, k, n).unwrap();
             let mut bad = Vec::new();
-            let count = each_subset(n, k, &mut |m| match be.decode(&keep(&shards, m), k, data.len()) {
-                Ok(out) if out == data => {}
-                _ => bad.push(m),
-            });
+            let count = each_subset(
+                n,
+                k,
+                &mut |m| match be.decode(&keep(&shards, m), k, data.len()) {
+                    Ok(out) if out == data => {}
+                    _ => bad.push(m),
+                },
+            );
             assert_eq!(count, expect);
-            assert!(bad.is_empty(), "{} {mode:?}: {} bad subsets, first {:#x}", be.name(), bad.len(), bad[0]);
+            assert!(
+                bad.is_empty(),
+                "{} {mode:?}: {} bad subsets, first {:#x}",
+                be.name(),
+                bad.len(),
+                bad[0]
+            );
             // k - 1 shards never "decode": every (k-1)-subset is refused.
             let mut wrongly_ok = 0;
             each_subset(n, k - 1, &mut |m| {
@@ -70,7 +80,11 @@ fn every_k_subset_rebuilds_default_shapes() {
         let v1 = rs::encode_shards_v1(&data, k, n).unwrap();
         let mut bad = 0;
         each_subset(n, k, &mut |m| {
-            if rs::decode_shards(&keep(&v1, m), k, data.len(), false).ok().as_deref() != Some(&data[..]) {
+            if rs::decode_shards(&keep(&v1, m), k, data.len(), false)
+                .ok()
+                .as_deref()
+                != Some(&data[..])
+            {
                 bad += 1;
             }
         });
@@ -89,7 +103,10 @@ fn glyph_needs_all_sixteen() {
     for gone in 0..n {
         let mut s = all.clone();
         s[gone] = None;
-        assert!(rs::unstripe(&s, data.len()).is_err(), "glyph opened without shard {gone}");
+        assert!(
+            rs::unstripe(&s, data.len()).is_err(),
+            "glyph opened without shard {gone}"
+        );
     }
 }
 
@@ -108,7 +125,14 @@ fn sampled_k_subsets_rebuild_large_shapes() {
         let data = payload(k * 3 + 1, k as u64);
         let shards = rs::encode_shards(&data, k, n).unwrap();
         let mut sets: Vec<Vec<usize>> = vec![(0..k).collect(), (n - k..n).collect()];
-        sets.push((0..n).step_by(2).take(k).chain((1..n).step_by(2)).take(k).collect());
+        sets.push(
+            (0..n)
+                .step_by(2)
+                .take(k)
+                .chain((1..n).step_by(2))
+                .take(k)
+                .collect(),
+        );
         for _ in 0..2_000 {
             let mut idx: Vec<usize> = (0..n).collect();
             for i in (1..n).rev() {
@@ -118,7 +142,8 @@ fn sampled_k_subsets_rebuild_large_shapes() {
             sets.push(idx);
         }
         for idx in sets {
-            let parts: Vec<(usize, Vec<u8>)> = idx.iter().map(|&i| (i, shards[i].clone())).collect();
+            let parts: Vec<(usize, Vec<u8>)> =
+                idx.iter().map(|&i| (i, shards[i].clone())).collect();
             let out = rs::decode_indexed(&parts, k, data.len(), true).unwrap();
             assert_eq!(out, data, "k={k} n={n}");
         }
@@ -151,7 +176,11 @@ fn whole_seal_opens_from_any_sampled_k_shards() {
                     f[o] ^= 0xff;
                 }
             }
-            assert_eq!(crate::unseal(&f, None).unwrap(), data, "{mode:?} mask {m:#x}");
+            assert_eq!(
+                crate::unseal(&f, None).unwrap(),
+                data,
+                "{mode:?} mask {m:#x}"
+            );
             tried += 1;
         });
         assert!(tried > 250, "{tried}");

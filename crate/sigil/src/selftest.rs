@@ -98,7 +98,13 @@ fn gcm_kat() -> Result<(), String> {
     let aad = hex::decode("feedfacedeadbeeffeedfacedeadbeefabaddad2").map_err(|e| e.to_string())?;
     let c = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
     let ct = c
-        .encrypt(Nonce::from_slice(&iv), Payload { msg: &pt, aad: &aad })
+        .encrypt(
+            Nonce::from_slice(&iv),
+            Payload {
+                msg: &pt,
+                aad: &aad,
+            },
+        )
         .map_err(|_| "encrypt failed".to_string())?;
     same("AES-256-GCM", &ct, "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b")?;
     // A changed tag must not open.
@@ -106,7 +112,13 @@ fn gcm_kat() -> Result<(), String> {
     if let Some(b) = bad.last_mut() {
         *b ^= 1;
     }
-    let opened = c.decrypt(Nonce::from_slice(&iv), Payload { msg: &bad, aad: &aad });
+    let opened = c.decrypt(
+        Nonce::from_slice(&iv),
+        Payload {
+            msg: &bad,
+            aad: &aad,
+        },
+    );
     if opened.is_ok() {
         return Err("a changed tag was accepted".into());
     }
@@ -143,7 +155,8 @@ fn x25519_kat() -> Result<(), String> {
         &mut u,
     )
     .map_err(|e| e.to_string())?;
-    let shared = x25519_dalek::StaticSecret::from(a).diffie_hellman(&x25519_dalek::PublicKey::from(u));
+    let shared =
+        x25519_dalek::StaticSecret::from(a).diffie_hellman(&x25519_dalek::PublicKey::from(u));
     same(
         "X25519",
         shared.as_bytes(),
@@ -251,8 +264,8 @@ fn round_trip(name: &'static str, mode: Mode) -> Result<(), String> {
 
 fn refuse_tamper() -> Result<(), String> {
     let data = fixed_data(3000);
-    let mut f =
-        crate::seal(&data, Mode::Reflection, None, "selftest.bin", false).map_err(|e| e.to_string())?;
+    let mut f = crate::seal(&data, Mode::Reflection, None, "selftest.bin", false)
+        .map_err(|e| e.to_string())?;
     if !fault("damaged beyond repair") {
         let (h, _, _) = crate::locate_header(&f).map_err(|e| e.to_string())?;
         damage_shards(&mut f, h.n as usize)?;
@@ -280,7 +293,9 @@ fn refuse_wrong_key() -> Result<(), String> {
         &[me.public()],
     )
     .map_err(|e| e.to_string())?;
-    if crate::unseal_ex_keys(&f, None, &[], std::slice::from_ref(&me)).map_err(|e| e.to_string())? != data {
+    if crate::unseal_ex_keys(&f, None, &[], std::slice::from_ref(&me)).map_err(|e| e.to_string())?
+        != data
+    {
         return Err("the right key did not open it".into());
     }
     let wrong = if fault("wrong key") { me } else { other };
@@ -316,10 +331,16 @@ pub fn run() -> Report {
         ("ciphers", "Ed25519", ed25519_kat),
         ("ciphers", "X25519", x25519_kat),
         ("repair code", "Reed-Solomon", rs_kat),
-        ("repair code", "any 12 of 16", || any_k_of_16("any 12 of 16", 12)),
-        ("repair code", "any 8 of 16", || any_k_of_16("any 8 of 16", 8)),
+        ("repair code", "any 12 of 16", || {
+            any_k_of_16("any 12 of 16", 12)
+        }),
+        ("repair code", "any 8 of 16", || {
+            any_k_of_16("any 8 of 16", 8)
+        }),
         ("round trip", "Glyph", || round_trip("Glyph", Mode::Glyph)),
-        ("round trip", "Reflection", || round_trip("Reflection", Mode::Reflection)),
+        ("round trip", "Reflection", || {
+            round_trip("Reflection", Mode::Reflection)
+        }),
         ("round trip", "Seal", || round_trip("Seal", Mode::Seal)),
         ("refusals", "damaged beyond repair", refuse_tamper),
         ("refusals", "wrong key", refuse_wrong_key),

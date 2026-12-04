@@ -57,6 +57,8 @@ pub(crate) fn human_line(s: &str) {
     }
 }
 #[cfg(test)]
+mod any_k_tests;
+#[cfg(test)]
 mod chunk_share_measure;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz_api;
@@ -64,15 +66,13 @@ pub mod fuzz_api;
 mod keywrap_measure;
 #[cfg(test)]
 mod keywrap_spare_tests;
-#[cfg(test)]
-mod any_k_tests;
-#[cfg(test)]
-mod nonce_audit_tests;
 pub mod mend_out;
 #[cfg(test)]
 mod mend_soft_tests;
 pub mod names;
 mod nest;
+#[cfg(test)]
+mod nonce_audit_tests;
 mod open;
 pub mod out_guard;
 mod packhead;
@@ -90,8 +90,8 @@ mod rng;
 mod rs;
 mod rs_ref;
 pub mod scrub;
-pub mod selftest;
 pub mod seglog;
+pub mod selftest;
 pub mod shown;
 pub mod status;
 #[cfg(test)]

@@ -11,8 +11,13 @@ fn gcm_limit_is_nist_and_guard_refuses_past_it() {
     assert!(crate::gcm_len_ok(0).is_ok());
     assert!(crate::gcm_len_ok(GCM_MAX_PLAINTEXT - 1).is_ok());
     assert!(crate::gcm_len_ok(GCM_MAX_PLAINTEXT).is_ok());
-    let e = crate::gcm_len_ok(GCM_MAX_PLAINTEXT + 1).unwrap_err().to_string();
-    assert!(e.contains("Nothing was written") && e.contains("large-file layout"), "{e}");
+    let e = crate::gcm_len_ok(GCM_MAX_PLAINTEXT + 1)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("Nothing was written") && e.contains("large-file layout"),
+        "{e}"
+    );
     assert!(crate::gcm_len_ok(u64::MAX).is_err());
 }
 
@@ -46,7 +51,10 @@ fn many_seals_never_repeat_a_nonce_salt_or_tag() {
         salts.insert(h.salt);
         tags.insert(h.tag);
     }
-    assert_eq!((nonces.len(), salts.len(), tags.len()), (1_000, 1_000, 1_000));
+    assert_eq!(
+        (nonces.len(), salts.len(), tags.len()),
+        (1_000, 1_000, 1_000)
+    );
 }
 
 #[test]
@@ -54,7 +62,9 @@ fn mend_never_encrypts_again() {
     // mend rebuilds damaged shards of the ciphertext; it has no key and must keep the
     // original nonce and tag, so it can never create a second message under the same pair.
     let id = keys::Identity::generate().unwrap();
-    let data: Vec<u8> = (0..20_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let data: Vec<u8> = (0..20_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
     let f = crate::seal_kn_to(
         &data,
         Mode::Seal,
@@ -78,5 +88,8 @@ fn mend_never_encrypts_again() {
     let healed = crate::pieces::mend_bytes(&torn).unwrap();
     let (h1, _, _) = crate::locate_header(&healed).unwrap();
     assert_eq!((h1.nonce, h1.tag, h1.salt), (h0.nonce, h0.tag, h0.salt));
-    assert_eq!(crate::unseal_ex_keys(&healed, None, &[], &[id]).unwrap(), data);
+    assert_eq!(
+        crate::unseal_ex_keys(&healed, None, &[], &[id]).unwrap(),
+        data
+    );
 }

@@ -1,4 +1,4 @@
-# AES-GCM limits and nonce reuse: audit (roadmap steps 16 and 17)
+# AES-GCM limits and nonce reuse: audit (roadmap step 17)
 
 Status: audit of `main` at ffa9119 plus this change, December 2026 (line numbers are as of
 this change). Tests named below run in the normal `cargo test` suite.

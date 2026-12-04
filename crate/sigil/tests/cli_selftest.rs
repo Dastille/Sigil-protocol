@@ -30,6 +30,14 @@ fn selftest_passes_and_writes_nothing() {
         assert!(out.contains(g), "group {g} missing: {out}");
     }
     assert!(!out.contains("FAILED"), "{out}");
-    assert_eq!(entries(cwd.path()), 0, "selftest wrote into the working folder");
-    assert_eq!(entries(tmp.path()), 0, "selftest wrote into the temp folder");
+    assert_eq!(
+        entries(cwd.path()),
+        0,
+        "selftest wrote into the working folder"
+    );
+    assert_eq!(
+        entries(tmp.path()),
+        0,
+        "selftest wrote into the temp folder"
+    );
 }
