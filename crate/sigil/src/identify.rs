@@ -378,6 +378,19 @@ pub struct About {
     pub sky: Option<SkyFacts>,
     /// Channel packet: `.mana` files in the same folder (counted, not opened).
     pub mana_beside: Option<u64>,
+    /// A large file sealed with cross-chunk repair (pack version 3).
+    pub cross_chunk: Option<CrossChunk>,
+}
+
+/// Cross-chunk repair of a large file, as its repair section head says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CrossChunk {
+    /// The repair strength it was sealed with (Reflection or Seal).
+    pub mode: Mode,
+    /// Data slices per code word.
+    pub data: u32,
+    /// Repair slices per code word.
+    pub parity: u32,
 }
 
 /// A constellation's list, as `scry` reports it.
@@ -497,6 +510,7 @@ impl About {
             tome_empty: Vec::new(),
             sky: None,
             mana_beside: None,
+            cross_chunk: None,
         }
     }
 }
@@ -681,6 +695,11 @@ pub fn about(input: &Path) -> Result<About> {
                 a.label = Some(l);
                 a.large = large;
             }
+        }
+        a.cross_chunk = crate::group_repair::peek(path);
+        if let (Some(cc), Some(l)) = (a.cross_chunk, a.label.as_mut()) {
+            // The parts carry no repair pieces of their own; the strength is the section's.
+            l.mode = cc.mode;
         }
         a
     } else {

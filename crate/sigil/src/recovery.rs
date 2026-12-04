@@ -357,7 +357,14 @@ pub fn assess_pack_path(
     budget: &mut ProbeBudget,
 ) -> Result<Condition> {
     let mut src = packhead::FileSrc::open(input)?;
-    Ok(assess_pack(&mut src, mode, budget))
+    let c = assess_pack(&mut src, mode, budget);
+    // A version-3 pack that reads back clean only thanks to its cross-chunk repair data
+    // (or whose repair data is damaged) opens as it is but needs a mend.
+    Ok(match (c, src.group_findings()?) {
+        (Condition::Healthy, Some(f)) => Condition::Torn(f),
+        (Condition::Torn(t), Some(f)) => Condition::Torn(format!("{t}; {f}")),
+        (c, _) => c,
+    })
 }
 
 /// Same layout, part list and facet checks as `work::mend_pack_path`, so a pack is

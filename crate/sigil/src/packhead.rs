@@ -86,9 +86,14 @@ impl Src for MemSrc<'_> {
 }
 
 /// A pack on disk.
+///
+/// A pack with a group repair section (head version 3) is read through its repairing
+/// view: the readers see the pack bytes as they were written, rebuilt group by group
+/// where damaged, and never the section itself.
 pub(crate) struct FileSrc {
     f: File,
     len: u64,
+    grp: Option<std::sync::Arc<std::sync::Mutex<crate::group_repair::GroupView>>>,
 }
 
 impl FileSrc {
@@ -96,22 +101,71 @@ impl FileSrc {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let f = File::open(path).map_err(|e| msg(e.to_string()))?;
         let len = f.metadata().map_err(|e| msg(e.to_string()))?.len();
-        Ok(FileSrc { f, len })
+        let grp = crate::group_repair::GroupView::open(path)?
+            .map(|v| std::sync::Arc::new(std::sync::Mutex::new(v)));
+        Ok(FileSrc { f, len, grp })
+    }
+
+    /// Open `path` without its group repair view: the bytes exactly as stored.
+    pub(crate) fn open_plain(path: &Path) -> Result<Self> {
+        let f = File::open(path).map_err(|e| msg(e.to_string()))?;
+        let len = f.metadata().map_err(|e| msg(e.to_string()))?.len();
+        Ok(FileSrc { f, len, grp: None })
+    }
+
+    /// What the group repair view found damaged across the whole pack (`None` when nothing
+    /// is, or for a pack without a group repair section). Reads the whole pack.
+    pub(crate) fn group_findings(&self) -> Result<Option<String>> {
+        let Some(g) = self.grp.as_ref() else {
+            return Ok(None);
+        };
+        let mut v = g
+            .lock()
+            .map_err(|_| msg("group repair: internal lock poisoned"))?;
+        v.findings()
     }
 
     /// A second handle on the same file (every read seeks first, so the two never mix up
     /// their positions).
     pub(crate) fn try_clone(&self) -> Result<Self> {
         let f = self.f.try_clone().map_err(|e| msg(e.to_string()))?;
-        Ok(FileSrc { f, len: self.len })
+        Ok(FileSrc {
+            f,
+            len: self.len,
+            grp: self.grp.clone(),
+        })
+    }
+
+    /// What group repair did so far (`None` for a pack without a group repair section).
+    pub(crate) fn group_report(&self) -> Option<crate::group_repair::GroupRepairReport> {
+        let g = self.grp.as_ref()?;
+        g.lock().ok().map(|v| v.report.clone())
+    }
+
+    /// The group repair mode, parity count and pack id, for a pack with a group repair
+    /// section.
+    pub(crate) fn group_section(
+        &self,
+    ) -> Option<(crate::group_repair::GroupMode, usize, [u8; 16])> {
+        let g = self.grp.as_ref()?;
+        g.lock().ok().map(|v| (v.mode(), v.parity(), v.pack_id()))
     }
 }
 
 impl Src for FileSrc {
     fn size(&self) -> u64 {
-        self.len
+        match &self.grp {
+            Some(g) => g.lock().map(|v| v.data_len()).unwrap_or(0),
+            None => self.len,
+        }
     }
     fn read_at(&mut self, off: u64, buf: &mut [u8]) -> Result<()> {
+        if let Some(g) = &self.grp {
+            let mut v = g
+                .lock()
+                .map_err(|_| msg("group repair: view unavailable"))?;
+            return v.read_at(off, buf);
+        }
         if off
             .checked_add(buf.len() as u64)
             .is_none_or(|e| e > self.len)
@@ -303,13 +357,13 @@ impl PackLayout {
     }
 }
 
-/// Serialise a head in the current (version 2) layout.
+/// Serialise a head in the current layout (version 2, or 3 for a pack with group repair).
 pub(crate) fn head_to_bytes(h: &WorkHead) -> Vec<u8> {
     let nb = h.name.as_bytes();
     let nlen = nb.len().min(255);
     let mut out = Vec::with_capacity(26 + nlen);
     out.extend_from_slice(&WORK_MAGIC);
-    out.push(2);
+    out.push(if h.version == 3 { 3 } else { 2 });
     out.extend_from_slice(&h.chunk_size.to_le_bytes());
     out.extend_from_slice(&h.orig_total.to_le_bytes());
     out.push(nlen as u8);

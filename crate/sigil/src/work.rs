@@ -141,7 +141,7 @@ pub(crate) fn read_head<R: Read>(r: &mut R) -> Result<WorkHead> {
     let mut one = [0u8; 1];
     r.read_exact(&mut one)
         .map_err(|e| crate::Error::Msg(e.to_string()))?;
-    if one[0] != 1 && one[0] != 2 {
+    if !(1..=3).contains(&one[0]) {
         return Err(crate::Error::Msg(format!(
             "unknown work version {}",
             one[0]
@@ -166,7 +166,7 @@ pub(crate) fn read_head<R: Read>(r: &mut R) -> Result<WorkHead> {
     r.read_exact(&mut buf4)
         .map_err(|e| crate::Error::Msg(e.to_string()))?;
     let stars = u32::from_le_bytes(buf4);
-    let overture = if ver == 2 {
+    let overture = if ver >= 2 {
         r.read_exact(&mut buf4)
             .map_err(|e| crate::Error::Msg(e.to_string()))?;
         u32::from_le_bytes(buf4).min(stars).max(1)
@@ -306,16 +306,149 @@ pub fn inscribe_path_to(
         r
     };
 
-    // Fixed chunking path: stream from disk (no full read).
+    write_fixed_pack(
+        input,
+        output,
+        orig,
+        &name,
+        &ranges,
+        chunk,
+        mode,
+        pass,
+        covenant,
+        geas,
+        shards,
+        piece_bytes,
+        overture_mb,
+        recipients,
+        None,
+    )
+}
+
+/// Seal `input` (larger than `chunk`) as a version-3 large-file pack with group repair:
+/// parts carry no repair pieces of their own and a group repair section spends the same
+/// share of bytes across the whole pack (see `group_repair`). `mode` is Reflection or Seal.
+// Justification: same independent seal options as `inscribe_path_to`.
+#[allow(clippy::too_many_arguments)]
+pub fn inscribe_path_group_to(
+    input: &Path,
+    output: &Path,
+    mode: Mode,
+    pass: Option<&str>,
+    covenant: &str,
+    geas: &[[u8; 32]],
+    chunk: u32,
+    overture_mb: u32,
+    recipients: &[PublicIdentity],
+) -> Result<(u64, u32, bool)> {
+    crate::refuse_empty_seal_pass(pass)?;
+    let group = match mode {
+        Mode::Reflection => crate::group_repair::GroupMode::Reflection,
+        Mode::Seal => crate::group_repair::GroupMode::Seal,
+        Mode::Glyph => {
+            return Err(crate::Error::Msg(
+                "group repair needs Reflection or Seal (Glyph has no repair pieces to spend)".into(),
+            ))
+        }
+    };
+    let orig = std::fs::metadata(input)
+        .map_err(|e| crate::Error::Msg(e.to_string()))?
+        .len();
+    let chunk = chunk.max(64 * 1024);
+    if orig <= chunk as u64 {
+        return Err(crate::Error::Msg(
+            "group repair is for a file larger than one part (--chunk); smaller files are one classic seal".into(),
+        ));
+    }
+    let name = input
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file")
+        .to_string();
+    let mut ranges = Vec::new();
+    let mut off = 0u64;
+    while off < orig {
+        let n = (orig - off).min(chunk as u64) as usize;
+        ranges.push(ChunkRange {
+            offset: off as usize,
+            length: n,
+        });
+        off += n as u64;
+    }
+    write_fixed_pack(
+        input,
+        output,
+        orig,
+        &name,
+        &ranges,
+        chunk,
+        Mode::Glyph,
+        pass,
+        covenant,
+        geas,
+        None,
+        DEFAULT_PIECE,
+        overture_mb,
+        recipients,
+        Some(group),
+    )
+}
+
+/// A lower bound on the bytes the repair pieces of one part would take in the default
+/// layout: the part sealed with `gm`'s mode has the same payload as the repair-free part
+/// `h` (whose `k` data pieces of `shard_len` bytes hold at least `k·(shard_len−1)+1` payload
+/// bytes), split over `choose_kn` pieces instead.
+fn default_repair_bytes(
+    gm: crate::group_repair::GroupMode,
+    h: &crate::Header,
+    plain_len: u64,
+    piece_bytes: u32,
+) -> u64 {
+    let mode = match gm {
+        crate::group_repair::GroupMode::Reflection => Mode::Reflection,
+        crate::group_repair::GroupMode::Seal => Mode::Seal,
+    };
+    let (kt, nt) = crate::choose_kn(mode, plain_len, piece_bytes, None);
+    let (k, n, s) = (u64::from(h.k), u64::from(h.n), u64::from(h.shard_len));
+    if k == 0 || kt == 0 || s == 0 {
+        return 0;
+    }
+    let payload_min = k * (s - 1) + 1;
+    let st = payload_min.div_ceil(kt as u64);
+    (nt as u64 * st).saturating_sub(n * s)
+}
+
+/// The fixed-chunk pack writer: streams `input` one part at a time. With `group` set the
+/// head says version 3 and a group repair section is appended before the file is put in
+/// place.
+// Justification: same independent seal options as `inscribe_path_to`.
+#[allow(clippy::too_many_arguments)]
+fn write_fixed_pack(
+    input: &Path,
+    output: &Path,
+    orig: u64,
+    name: &str,
+    ranges: &[ChunkRange],
+    chunk: u32,
+    mode: Mode,
+    pass: Option<&str>,
+    covenant: &str,
+    geas: &[[u8; 32]],
+    shards: Option<u8>,
+    piece_bytes: u32,
+    overture_mb: u32,
+    recipients: &[PublicIdentity],
+    group: Option<crate::group_repair::GroupMode>,
+) -> Result<(u64, u32, bool)> {
     let chunk = chunk.max(64 * 1024);
     let stars = ranges.len() as u32;
     let overture = choose_overture(stars, orig, chunk, overture_mb);
     let mut reader =
         BufReader::new(File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?);
     let enc = encrypting(pass, recipients);
-    let (outer_name, outer_total) = outer_head(&name, orig, enc);
+    let (outer_name, outer_total) = outer_head(name, orig, enc);
     let head_bytes = packhead::head_to_bytes(&WorkHead {
-        version: 2,
+        version: if group.is_some() { 3 } else { 2 },
         chunk_size: chunk,
         orig_total: outer_total,
         name: outer_name,
@@ -330,6 +463,9 @@ pub fn inscribe_path_to(
     let pack_id = packhead::new_pack_id()?;
     let mut buf = vec![0u8; chunk as usize];
     let mut facets = Vec::new();
+    // Bytes the default layout would spend on per-part repair pieces (a lower bound), the
+    // budget of the group repair section.
+    let mut budget = 0u64;
     for (i, range) in ranges.iter().enumerate() {
         let n = range.length;
         reader
@@ -339,7 +475,7 @@ pub fn inscribe_path_to(
             &buf[..n],
             mode,
             pass,
-            &star_name(&name, i, enc),
+            &star_name(name, i, enc),
             false,
             covenant,
             geas,
@@ -350,6 +486,9 @@ pub fn inscribe_path_to(
         )?;
         pos = write_star(&mut writer, pos, i as u32, &sealed, &head_bytes, &pack_id)?;
         if let Ok((h, _, _)) = crate::locate_header(&sealed) {
+            if let Some(gm) = group {
+                budget = budget.saturating_add(default_repair_bytes(gm, &h, n as u64, piece_bytes));
+            }
             facets.push(h.digest);
         } else {
             facets.push([0u8; 32]);
@@ -365,6 +504,18 @@ pub fn inscribe_path_to(
         writer
             .write_all(d)
             .map_err(|e| crate::Error::Msg(e.to_string()))?;
+    }
+    if let Some(gm) = group {
+        writer
+            .flush()
+            .map_err(|e| crate::Error::Msg(e.to_string()))?;
+        let data_len = writer
+            .get_ref()
+            .metadata()
+            .map_err(|e| crate::Error::Msg(e.to_string()))?
+            .len();
+        let pc = crate::group_repair::fit_parity(gm, data_len, budget)?;
+        crate::group_repair::append_section(&part.0, gm, pc, pack_id)?;
     }
     finish_part(part, writer, output)?;
     Ok((orig, stars, true))
@@ -1293,6 +1444,11 @@ pub struct PackMendReport {
     pub guards_restored: u32,
     /// The per-star length prefixes were rebuilt (and confirmed against SGFC).
     pub framing_rebuilt: bool,
+    /// 512-byte blocks rebuilt by cross-chunk repair (a version-3 pack) and confirmed by
+    /// their checksums before the parts were checked.
+    pub group_cells_rebuilt: u64,
+    /// A version-3 pack's cross-chunk repair data was damaged and has been written again.
+    pub group_data_rewritten: bool,
 }
 
 /// Plain-English summary of what a pack mend did. This is the only source for
@@ -1300,6 +1456,14 @@ pub struct PackMendReport {
 /// `sigil mend` itself.
 pub fn pack_mend_summary(rep: &PackMendReport) -> String {
     let mut parts: Vec<String> = Vec::new();
+    if rep.group_cells_rebuilt > 0 {
+        parts.push(format!(
+            "cross-chunk repair rebuilt {}",
+            crate::pretty::count(rep.group_cells_rebuilt, "damaged 512-byte block", "damaged 512-byte blocks")
+        ));
+    } else if rep.group_data_rewritten {
+        parts.push("cross-chunk repair data written again".into());
+    }
     if rep.framing_rebuilt {
         parts.push("part lengths rebuilt".into());
     }
@@ -1422,7 +1586,32 @@ pub fn mend_pack_path(input: &Path, output: &Path, soft: bool) -> Result<PackMen
             _ => Err(e),
         },
     };
+    let group = src.group_section();
+    let cells = src.group_report().map_or(0, |r| r.cells_rebuilt);
+    let findings = if result.is_ok() {
+        src.group_findings().ok().flatten()
+    } else {
+        None
+    };
     drop(src);
+    let result = match (result, group) {
+        // A version-3 pack keeps its cross-chunk repair: the section is computed again over
+        // the mended bytes, with the same pack id and strength.
+        (Ok(mut rep), Some((mode, pc, id))) => {
+            rep.group_cells_rebuilt = cells;
+            rep.group_data_rewritten = findings.is_some();
+            // Bind the new section to the pack id the mended parts carry (a section copied
+            // in from another pack must not pass its id on).
+            let own = packhead::FileSrc::open_plain(&tmp)
+                .and_then(|mut s| packhead::layout(&mut s))
+                .map(|l| l.pack_id)
+                .ok()
+                .filter(|p| *p != [0u8; 16])
+                .unwrap_or(id);
+            crate::group_repair::append_section(&tmp, mode, pc, own).map(|_| rep)
+        }
+        (r, _) => r,
+    };
     match result {
         Ok(mut rep) => {
             std::fs::rename(&tmp, output).map_err(|e| {
@@ -1536,6 +1725,8 @@ fn mend_pack_layout_to<S: Src, W: Write>(
         facets_rebuilt: l.facets_rebuilt,
         guards_restored,
         framing_rebuilt: l.framing_rebuilt,
+        group_cells_rebuilt: 0,
+        group_data_rewritten: false,
     })
 }
 
@@ -2555,6 +2746,8 @@ mod tests {
             facets_rebuilt: false,
             guards_restored: 0,
             framing_rebuilt: false,
+            group_cells_rebuilt: 0,
+            group_data_rewritten: false,
         };
         assert_eq!(crate::work::pack_mend_summary(&base), "no damage");
         let mut r = base;
