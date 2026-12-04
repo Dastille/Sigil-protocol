@@ -108,13 +108,18 @@ pub(crate) struct Geo {
 
 impl Geo {
     /// Geometry for `pc` parity symbols per code word (`1..=` the mode's full strength).
-    pub(crate) fn new(mode: GroupMode, pc: usize, data_len: u64, pack_id: [u8; 16]) -> Result<Self> {
+    pub(crate) fn new(
+        mode: GroupMode,
+        pc: usize,
+        data_len: u64,
+        pack_id: [u8; 16],
+    ) -> Result<Self> {
         if data_len == 0 || data_len > MAX_DATA {
-            return Err(msg("group repair: data size out of range"));
+            return Err(msg("cross-chunk repair: data size out of range"));
         }
         let (kc, max_pc, w) = mode.shape();
         if pc == 0 || pc > max_pc {
-            return Err(msg("group repair: parity count out of range"));
+            return Err(msg("cross-chunk repair: parity count out of range"));
         }
         Ok(Geo {
             mode,
@@ -147,7 +152,10 @@ impl Geo {
     }
     /// Slice size of group `g` (a multiple of [`CELL`]).
     fn slice(&self, g: u64) -> u64 {
-        round_up(self.group_len(g).div_ceil(self.d() as u64).max(1), CELL as u64)
+        round_up(
+            self.group_len(g).div_ceil(self.d() as u64).max(1),
+            CELL as u64,
+        )
     }
     fn cells(&self, g: u64) -> u64 {
         self.slice(g) / CELL as u64
@@ -208,7 +216,7 @@ impl Geo {
     pub(crate) fn parse_blocks(blocks: &[&[u8]]) -> Option<Geo> {
         let recs: Vec<&[u8]> = blocks
             .iter()
-            .flat_map(|b| b.chunks_exact(HEAD_REC))
+            .flat_map(|b| b.as_chunks::<HEAD_REC>().0.iter().map(|r| &r[..]))
             .collect();
         if let Some(g) = recs.iter().find_map(|r| Geo::parse_head(r)) {
             return Some(g);
@@ -311,7 +319,7 @@ pub(crate) fn fit_parity(mode: GroupMode, data_len: u64, budget: u64) -> Result<
         }
     }
     Err(msg(
-        "group repair: the file is too small for a group repair section (seal it without --cross-chunk-repair)",
+        "cross-chunk repair: the file is too small for a cross-chunk repair section (seal it without --cross-chunk-repair)",
     ))
 }
 
@@ -407,7 +415,7 @@ struct Grs {
 impl Grs {
     fn new(k: usize, n: usize) -> Result<Self> {
         if k == 0 || k >= n || n > 255 {
-            return Err(msg("group repair: bad code shape"));
+            return Err(msg("cross-chunk repair: bad code shape"));
         }
         let xs: Vec<u8> = (0..n).map(rs::x_of).collect();
         let mut u = Vec::with_capacity(n);
@@ -419,7 +427,7 @@ impl Grs {
                 }
             }
             if p == 0 {
-                return Err(msg("group repair: singular code"));
+                return Err(msg("cross-chunk repair: singular code"));
             }
             u.push(gf::inv(p));
         }
@@ -505,8 +513,8 @@ impl Grs {
         }
         // Roots among the n positions.
         let mut pos = Vec::with_capacity(deg);
-        for i in 0..self.n {
-            if poly_eval(&lam, self.xinv[i]) == 0 {
+        for (i, &x) in self.xinv.iter().enumerate().take(self.n) {
+            if poly_eval(&lam, x) == 0 {
                 pos.push(i);
             }
         }
@@ -640,7 +648,7 @@ pub(crate) fn locate(f: &mut File, len: u64, head_v3: bool) -> Result<Option<Loc
     let floor = len.saturating_sub((len / 4).saturating_mul(3).saturating_add(1 << 20));
     while end > floor {
         rounds += 1;
-        if rounds % 16 == 0 {
+        if rounds.is_multiple_of(16) {
             crate::repair_ctl::check()?;
         }
         let start = end.saturating_sub(SCAN_BLOCK as u64);
@@ -654,7 +662,7 @@ pub(crate) fn locate(f: &mut File, len: u64, head_v3: bool) -> Result<Option<Loc
                 hits += 1;
                 if hits > MAX_SCAN_HITS {
                     return Err(msg(
-                        "group repair: too many look-alike section heads; refusing this copy",
+                        "cross-chunk repair: too many look-alike section heads; refusing this copy",
                     ));
                 }
                 if let Some(geo) = Geo::parse_blocks(&[&block[i..i + HEAD_LEN]]) {
@@ -842,12 +850,17 @@ impl GroupView {
         if loc.geo.total() > len.saturating_mul(4).saturating_add(1 << 20) {
             return Ok(None);
         }
-        let groups = usize::try_from(loc.geo.groups()).map_err(|_| msg("group repair: too many groups"))?;
+        let groups = usize::try_from(loc.geo.groups())
+            .map_err(|_| msg("cross-chunk repair: too many groups"))?;
         let mut cands = vec![0i64];
         if loc.shift != 0 {
             cands.push(loc.shift);
             if loc.shift.abs() <= MAX_SHIFT_SPAN {
-                let (a, b) = if loc.shift < 0 { (loc.shift, 0) } else { (0, loc.shift) };
+                let (a, b) = if loc.shift < 0 {
+                    (loc.shift, 0)
+                } else {
+                    (0, loc.shift)
+                };
                 cands.extend((a..=b).filter(|v| *v != 0 && *v != loc.shift));
             }
         }
@@ -944,7 +957,11 @@ impl GroupView {
         if r.cells_rebuilt > 0 {
             parts.push(format!(
                 "{} rebuilt from the cross-chunk repair data",
-                crate::pretty::count(r.cells_rebuilt, "damaged 512-byte block", "damaged 512-byte blocks")
+                crate::pretty::count(
+                    r.cells_rebuilt,
+                    "damaged 512-byte block",
+                    "damaged 512-byte blocks"
+                )
             ));
         }
         if r.cells_lost > 0 {
@@ -956,7 +973,11 @@ impl GroupView {
         if section_bad > 0 {
             parts.push(format!(
                 "the cross-chunk repair data has {}",
-                crate::pretty::count(section_bad, "damaged 512-byte block", "damaged 512-byte blocks")
+                crate::pretty::count(
+                    section_bad,
+                    "damaged 512-byte block",
+                    "damaged 512-byte blocks"
+                )
             ));
         }
         if parts.is_empty() && r.groups_damaged == 0 {
@@ -981,8 +1002,10 @@ impl GroupView {
             return None;
         }
         Some(
-            b.chunks_exact(4)
-                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            b.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| u32::from_le_bytes(*c))
                 .collect(),
         )
     }
@@ -1136,10 +1159,10 @@ impl GroupView {
             let word = geo.word(x);
             for (i, &s) in word.iter().enumerate() {
                 let mut last = if s < geo.d() { 0 } else { self.loc.shift };
-                for c in 0..cells {
+                for (c, stc) in st[i].iter_mut().enumerate().take(cells) {
                     let a = c * CELL;
                     let mut cell = [0u8; CELL];
-                    st[i][c] = self.load_cell(g, s, c as u64, table, &mut last, &mut cell);
+                    *stc = self.load_cell(g, s, c as u64, table, &mut last, &mut cell);
                     sym[i][a..a + CELL].copy_from_slice(&cell);
                 }
             }
@@ -1185,7 +1208,8 @@ impl GroupView {
                     }
                     for i in 0..n {
                         if st[i][c] != GOOD {
-                            let crc = cell_crc(&geo.pack_id, g, word[i], c as u64, &sym[i][a..a + CELL]);
+                            let crc =
+                                cell_crc(&geo.pack_id, g, word[i], c as u64, &sym[i][a..a + CELL]);
                             // When every column of the row decoded to a code word that keeps
                             // the checked cells, the decoder's result stands even where the
                             // cell's own checksum entries are damaged in both lists (heavy bit
@@ -1258,7 +1282,10 @@ impl GroupView {
             .iter()
             .flat_map(|&d| m[d * geo.kc..(d + 1) * geo.kc].iter().copied())
             .collect();
-        let ins: Vec<Vec<u8>> = known.iter().map(|&i| sym[i][a..a + CELL].to_vec()).collect();
+        let ins: Vec<Vec<u8>> = known
+            .iter()
+            .map(|&i| sym[i][a..a + CELL].to_vec())
+            .collect();
         let ins_ref: Vec<&[u8]> = ins.iter().map(|v| v.as_slice()).collect();
         let mut outs = vec![vec![0u8; CELL]; want.len()];
         {
@@ -1294,7 +1321,7 @@ impl Src for GroupView {
                     let (_, sf) = self
                         .scratch
                         .as_mut()
-                        .ok_or_else(|| msg("group repair: scratch copy missing"))?;
+                        .ok_or_else(|| msg("cross-chunk repair: scratch copy missing"))?;
                     sf.seek(SeekFrom::Start(pos)).map_err(io)?;
                     sf.read_exact(&mut buf[a..b]).map_err(io)?;
                 }
@@ -1343,7 +1370,15 @@ mod tests {
     #[test]
     fn column_decoder_corrects_errors_and_erasures_within_budget_only() {
         let mut r = R(0x1234_5678_9abc_def1);
-        for &(k, n) in &[(52usize, 68usize), (50, 98), (52, 67), (50, 66), (49, 97), (12, 16), (2, 6)] {
+        for &(k, n) in &[
+            (52usize, 68usize),
+            (50, 98),
+            (52, 67),
+            (50, 66),
+            (49, 97),
+            (12, 16),
+            (2, 6),
+        ] {
             let grs = Grs::new(k, n).unwrap();
             for _ in 0..3000 {
                 let data: Vec<u8> = (0..k).map(|_| r.next() as u8).collect();
@@ -1393,7 +1428,13 @@ mod tests {
     }
 
     /// A version-3 pack of `plain(seed)` in `dir`; returns (pack path, plaintext).
-    fn pack(dir: &Path, name: &str, mode: crate::Mode, pass: Option<&str>, seed: u64) -> (PathBuf, Vec<u8>) {
+    fn pack(
+        dir: &Path,
+        name: &str,
+        mode: crate::Mode,
+        pass: Option<&str>,
+        seed: u64,
+    ) -> (PathBuf, Vec<u8>) {
         let p = plain(seed);
         let src = dir.join(format!("{name}.bin"));
         std::fs::write(&src, &p).unwrap();
@@ -1444,7 +1485,10 @@ mod tests {
             let geo = geo_of(&bytes);
             assert!(geo.groups() >= 3, "groups {}", geo.groups());
             assert_eq!(bytes[..5], *b"SGWK\x03");
-            assert_eq!(open_bytes(d.path(), &bytes, None).as_deref(), Some(&want[..]));
+            assert_eq!(
+                open_bytes(d.path(), &bytes, None).as_deref(),
+                Some(&want[..])
+            );
             // A burst of 10% of the pack straddling the first group edge.
             let mut b = bytes.clone();
             let edge = geo.group_data() as usize;
@@ -1566,7 +1610,11 @@ mod tests {
         cases.push(("reordered records", s3));
         for (what, b) in cases {
             // Intact data still opens: wrong repair data is not used.
-            assert_eq!(open_bytes(d.path(), &b, None).as_deref(), Some(&want[..]), "{what}");
+            assert_eq!(
+                open_bytes(d.path(), &b, None).as_deref(),
+                Some(&want[..]),
+                "{what}"
+            );
             let mut h = b.clone();
             hurt_group0(&mut h, &geo);
             let got = open_bytes(d.path(), &h, None);
@@ -1603,11 +1651,26 @@ mod tests {
             never_wrong(&got, &want, "forged data length");
             let mut hb = b.clone();
             hurt_group0(&mut hb, &geo);
-            never_wrong(&open_bytes(d.path(), &hb, None), &want, "forged data length + damage");
+            never_wrong(
+                &open_bytes(d.path(), &hb, None),
+                &want,
+                "forged data length + damage",
+            );
         }
         // Single fields changed (digest recomputed): every one is refused by the parser.
         let h = geo.head_bytes();
-        for (at, v) in [(18usize, 51u8), (19, 16), (19, 17), (19, 32), (20, 5), (17, 9), (24, 1), (29, 9), (40, 1), (64, 7)] {
+        for (at, v) in [
+            (18usize, 51u8),
+            (19, 16),
+            (19, 17),
+            (19, 32),
+            (20, 5),
+            (17, 9),
+            (24, 1),
+            (29, 9),
+            (40, 1),
+            (64, 7),
+        ] {
             let mut x = h.clone();
             x[at] ^= v;
             let dg = Sha256::digest(&x[..96]);
@@ -1645,7 +1708,11 @@ mod tests {
         // A section head on a version-2 pack is never trusted.
         let mut b = b"SGWK\x02".to_vec();
         b.resize(8192, 0);
-        b.extend_from_slice(&Geo::new(GroupMode::Reflection, 16, 8192, [1u8; 16]).unwrap().head_bytes());
+        b.extend_from_slice(
+            &Geo::new(GroupMode::Reflection, 16, 8192, [1u8; 16])
+                .unwrap()
+                .head_bytes(),
+        );
         let x = d.path().join("v2.sg1");
         std::fs::write(&x, &b).unwrap();
         assert!(GroupView::open(&x).unwrap().is_none());
@@ -1655,17 +1722,32 @@ mod tests {
     #[test]
     fn truncation_and_wrong_ward_fail_closed() {
         let d = crate::test_tmp::scratch("gr-cut");
-        let (p, want) = pack(d.path(), "a", crate::Mode::Reflection, Some("right horse"), 29);
+        let (p, want) = pack(
+            d.path(),
+            "a",
+            crate::Mode::Reflection,
+            Some("right horse"),
+            29,
+        );
         let a = std::fs::read(&p).unwrap();
-        assert_eq!(open_bytes(d.path(), &a, Some("right horse")).as_deref(), Some(&want[..]));
+        assert_eq!(
+            open_bytes(d.path(), &a, Some("right horse")).as_deref(),
+            Some(&want[..])
+        );
         assert!(open_bytes(d.path(), &a, Some("wrong horse")).is_none());
         let mut h = a.clone();
         hurt_group0(&mut h, &geo_of(&a));
-        assert_eq!(open_bytes(d.path(), &h, Some("right horse")).as_deref(), Some(&want[..]));
+        assert_eq!(
+            open_bytes(d.path(), &h, Some("right horse")).as_deref(),
+            Some(&want[..])
+        );
         assert!(open_bytes(d.path(), &h, Some("wrong horse")).is_none());
         // A tail cut of 10% is repaired; 40% is refused (the section is gone with it).
         let t = &a[..a.len() * 9 / 10];
-        assert_eq!(open_bytes(d.path(), t, Some("right horse")).as_deref(), Some(&want[..]));
+        assert_eq!(
+            open_bytes(d.path(), t, Some("right horse")).as_deref(),
+            Some(&want[..])
+        );
         let t = &a[..a.len() * 6 / 10];
         assert!(open_bytes(d.path(), t, Some("right horse")).is_none());
     }

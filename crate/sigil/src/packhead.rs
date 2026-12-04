@@ -120,7 +120,7 @@ impl FileSrc {
         };
         let mut v = g
             .lock()
-            .map_err(|_| msg("group repair: internal lock poisoned"))?;
+            .map_err(|_| msg("cross-chunk repair: internal lock poisoned"))?;
         v.findings()
     }
 
@@ -162,7 +162,7 @@ impl Src for FileSrc {
         if let Some(g) = &self.grp {
             let mut v = g
                 .lock()
-                .map_err(|_| msg("group repair: view unavailable"))?;
+                .map_err(|_| msg("cross-chunk repair: view unavailable"))?;
             return v.read_at(off, buf);
         }
         if off

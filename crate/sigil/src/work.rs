@@ -349,7 +349,7 @@ pub fn inscribe_path_group_to(
         Mode::Seal => crate::group_repair::GroupMode::Seal,
         Mode::Glyph => {
             return Err(crate::Error::Msg(
-                "group repair needs Reflection or Seal (Glyph has no repair pieces to spend)".into(),
+                "--cross-chunk-repair needs --mode reflection or seal (Glyph has no repair data to spread)".into(),
             ))
         }
     };
@@ -359,7 +359,7 @@ pub fn inscribe_path_group_to(
     let chunk = chunk.max(64 * 1024);
     if orig <= chunk as u64 {
         return Err(crate::Error::Msg(
-            "group repair is for a file larger than one part (--chunk); smaller files are one classic seal".into(),
+            "--cross-chunk-repair needs a file larger than one part (--chunk); seal this file without it".into(),
         ));
     }
     let name = input
@@ -1461,7 +1461,11 @@ pub fn pack_mend_summary(rep: &PackMendReport) -> String {
     if rep.group_cells_rebuilt > 0 {
         parts.push(format!(
             "cross-chunk repair rebuilt {}",
-            crate::pretty::count(rep.group_cells_rebuilt, "damaged 512-byte block", "damaged 512-byte blocks")
+            crate::pretty::count(
+                rep.group_cells_rebuilt,
+                "damaged 512-byte block",
+                "damaged 512-byte blocks"
+            )
         ));
     } else if rep.group_data_rewritten {
         parts.push("cross-chunk repair data written again".into());

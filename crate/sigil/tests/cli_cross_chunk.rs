@@ -84,7 +84,6 @@ fn mend(dir: &Path, name: &str) -> bool {
     made
 }
 
-
 fn put(dir: &Path, name: &str, b: &[u8]) {
     std::fs::write(dir.join(name), b).unwrap();
 }
@@ -172,7 +171,10 @@ fn cross_chunk_repairs_what_the_default_layout_loses() {
         assert!(t.contains("needs repair"), "{what}: {t}");
         // mend writes the pack back exactly as sealed
         assert!(mend(d, "h.sg1"), "{what}");
-        assert!(std::fs::read(d.join("m.sg1")).unwrap() == x, "{what}: mended bytes differ");
+        assert!(
+            std::fs::read(d.join("m.sg1")).unwrap() == x,
+            "{what}: mended bytes differ"
+        );
     }
     // the same 10% end cut on the default layout is lost (one reason for the feature)
     put(d, "dh.sg1", &def[..def.len() - def.len() / 10]);
@@ -227,7 +229,11 @@ fn cross_chunk_wrong_ward_and_wrong_identity_never_open() {
     let d = s.path();
     let ok = ["--pass", "right horse"];
     let bad = ["--pass", "wrong horse"];
-    let x = seal(d, "w.sg1", &["--cross-chunk-repair", "--pass", "right horse"]);
+    let x = seal(
+        d,
+        "w.sg1",
+        &["--cross-chunk-repair", "--pass", "right horse"],
+    );
     assert_eq!(unseal(d, "w.sg1", &ok).as_deref(), Some(&p[..]));
     assert_eq!(unseal(d, "w.sg1", &bad), None);
     let mut b = x.clone();
@@ -252,11 +258,49 @@ fn cross_chunk_refuses_what_it_does_not_cover() {
     std::fs::write(d.join("dir/a.txt"), b"a").unwrap();
     std::fs::write(d.join("small.bin"), vec![7u8; 100_000]).unwrap();
     for (args, want) in [
-        (&["seal", "--cross-chunk-repair", "-o", "a.sg1", "dir"][..], "--cross-chunk-repair applies to one .sg1 of a single file"),
-        (&["seal", "--cross-chunk-repair", "--even-chunks", "-o", "a.sg1", "f.bin"][..], "--cross-chunk-repair applies"),
-        (&["seal", "--cross-chunk-repair", "--cdc", "media", "-o", "a.sg1", "f.bin"][..], "--cross-chunk-repair applies"),
-        (&["seal", "--cross-chunk-repair", "--mode", "glyph", "-o", "a.sg1", "f.bin"][..], "Glyph"),
-        (&["seal", "--cross-chunk-repair", "-o", "a.sg1", "small.bin"][..], "larger than one part"),
+        (
+            &["seal", "--cross-chunk-repair", "-o", "a.sg1", "dir"][..],
+            "--cross-chunk-repair applies to one .sg1 of a single file",
+        ),
+        (
+            &[
+                "seal",
+                "--cross-chunk-repair",
+                "--even-chunks",
+                "-o",
+                "a.sg1",
+                "f.bin",
+            ][..],
+            "--cross-chunk-repair applies",
+        ),
+        (
+            &[
+                "seal",
+                "--cross-chunk-repair",
+                "--cdc",
+                "media",
+                "-o",
+                "a.sg1",
+                "f.bin",
+            ][..],
+            "--cross-chunk-repair applies",
+        ),
+        (
+            &[
+                "seal",
+                "--cross-chunk-repair",
+                "--mode",
+                "glyph",
+                "-o",
+                "a.sg1",
+                "f.bin",
+            ][..],
+            "Glyph",
+        ),
+        (
+            &["seal", "--cross-chunk-repair", "-o", "a.sg1", "small.bin"][..],
+            "larger than one part",
+        ),
     ] {
         let o = sigil(d, args);
         assert!(!o.status.success(), "{}", text(&o));
