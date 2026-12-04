@@ -2006,6 +2006,15 @@ pub(crate) fn layout<S: Src>(src: &mut S) -> Result<PackLayout> {
     };
     // Guarded pack: the guards are authoritative for head, order and facets.
     let guarded = apply_guards(src, &mut l)?;
+    if !guarded && l.head.version == 3 {
+        // Version 3 (cross-chunk repair) is only ever written with part guards, so an
+        // unguarded pack whose head says 3 has a damaged version byte: rebuild the head.
+        return match from_guards_scan(src)? {
+            GuardLookup::Found(r) => Ok(r),
+            GuardLookup::BudgetExceeded(limit) => Err(limit),
+            GuardLookup::NotFound => from_facets(src),
+        };
+    }
     if matches!(l.trailer, Trailer::Damaged) {
         // Damaged framing can strand the real SGFC list in the "trailer".
         if let Ok(r) = try_rebuild_framing(src, &l.head_bytes, l.source) {
