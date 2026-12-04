@@ -874,6 +874,14 @@ that uses it. `sigil vault export -o FILE.sg1 FOLDER` writes any version, in eit
 layout, as a standalone Tome. It is opt-in and unlocked only for now; existing vaults are
 unchanged. Details and limits: [docs/SHARED-VAULT.md](docs/SHARED-VAULT.md).
 
+**Write rights.** `sigil vault access FOLDER --start --identity me.sgk` lets only named keys
+add versions to a vault: `--add-writer KEY.pub` (signed by an admin), then
+`sigil vault commit FOLDER --identity WRITER.sgk`. A key that is not a writer is refused
+before anything is written, and every reader refuses a version not signed by a writer.
+It does not limit reading, and cutting versions off the end is caught only with
+`--pin HEAD`. Opt-in; whole vault for now. Details and limits:
+[docs/ACCESS-RIGHTS.md](docs/ACCESS-RIGHTS.md).
+
 `sigil --help` lists the rest (pieces/`deluge`/`gather`, `dispatch`, `boot` for
 live USBs, `vault`, `mount`, `frost`, `sign`, `import-pgp`, ...). They are not
 covered by the examples here; see [docs/START.md](docs/START.md) and
@@ -977,7 +985,7 @@ Also with `--json`: `constellation add` (`added`, `linked`, `skipped`, `replaced
 `new_bytes`), `constellation scry` (`report`; not recoverable is `ok:false`, exit 2),
 `constellation atlas` (`files`, `output`), `constellation remove` (`dry_run`, `removed` names,
 `stars_freed`, `remaining`); `vault track` / `commit` / `restore` (`version`, `size`, `sha256`;
-commit adds `skipped`, restore adds `mended`), `vault export` (`version`, `size`, `output`), `vault prune` (`kept`, `tip`, `removed`),
+commit adds `skipped`, and `signed_by` / `head` with write rights; restore adds `mended`), `vault access` (`access`: `write_rights`, `writers`, `admins`, `versions`, `entries`, `head`, `pin`), `vault export` (`version`, `size`, `output`), `vault prune` (`kept`, `tip`, `removed`),
 `vault remove` (`removed`, `tip`, `remaining`, `dry_run`), `vault recipients` / `retention`
 (`ok` only; their text goes to stderr); `deluge` (`output`; not with `--watch`); `keygen`
 (`output`, `output_bytes`; never key material); `seal-folder-names` (`output`, `files`,

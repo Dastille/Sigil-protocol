@@ -1,0 +1,119 @@
+# Write rights for a vault (`sigil vault access`)
+
+**Status: first slice of roadmap step 11 (Tier A in [ACCESS-AND-MOUNT-DESIGN.md](ACCESS-AND-MOUNT-DESIGN.md)).
+Opt-in. No `.sg1` change and no `CHART` change. Everything below is covered by tests in
+`crate/sigil/src/access.rs` and `crate/sigil/tests/cli_access.rs`. The composition of the
+signed list has had a self-review only; it has not had an outside review.**
+
+## What it does
+
+A vault can say which keys may **add versions** (writers) and which keys may **change who
+holds which right** (admins). A key without the write right cannot make a version that
+current `sigil` accepts:
+
+* `vault commit` refuses before writing anything, and says why.
+* Every reader (`vault restore`, `export`, `status`, `versions`, `access`, and `mount --vault`)
+  checks that every version was signed by a key that was a writer when it was made, and
+  refuses, naming the version, when one was not.
+
+## What it does not do
+
+* **It does not limit reading.** Every key a version is sealed to (`--to`) still reads that
+  version, whether or not it is a writer. Read separation per file is the next part of
+  step 11 (Tier B).
+* **"Execute" is not a right.** Sigil never runs anything. A key that can read a file can
+  copy it and run it elsewhere; no setting in a vault can stop that.
+* **It cannot un-read.** Removing a key stops it adding versions from then on. Versions it
+  already read stay read, and versions it already signed stay valid.
+* **It does not stop deletion.** Anyone who can change the folder can delete it, or put
+  back an older copy of it, or replace the whole signed list with one of their own. These
+  are caught only against a **head** you kept somewhere they cannot change (below). Without
+  one, the check reports "cut short: not checkable", never "no".
+* An **older `sigil`** does not know about write rights: it reads such a vault without
+  checking, and a version it adds is unsigned, so current `sigil` refuses the vault until
+  that version is dealt with.
+* `vault prune`, `vault remove`, light retention, `commit --keep` and `vault recipients`
+  are refused in a vault with write rights for now (they would drop signed versions or
+  change recipients without a signature). The shared-file layout (`track --shared`) is not
+  covered.
+* If the computer stops between the two writes of a commit (the signed list, then the
+  `CHART`), the vault refuses to open until the `CHART` line for that version is put back.
+
+## Everyday use
+
+```
+sigil vault access notes --start --identity me.sgk         # turn it on; I am admin and writer
+sigil vault access notes --add-writer bob.sgk.pub --identity me.sgk
+sigil vault commit notes --identity bob.sgk                  # bob signs his version
+sigil vault access notes                                     # check, and show the head
+sigil vault access notes --pin <head shown earlier>          # also check nothing was cut off
+sigil vault access notes --remove bob.sgk.pub --identity me.sgk
+```
+
+`--start` signs the versions already in the vault with your key. Rights belong to the
+signing half of an identity (`.sgk`, or its `.pub`); a bare encryption key (64 hex digits)
+has no signing half and cannot be given a right. Writers and recipients are separate lists:
+adding a writer does not seal anything to it.
+
+## How it works
+
+The Codex holds a text file `ACCESS` beside `CHART`:
+
+```
+sigil-access=1
+vault-id=<32 random bytes, hex>
+entry=1 op=start by=<key> prev=<zeros> sig=<signature>
+entry=2 op=version version=1 seal=v1.sg1 digest=… size=… time=… modes=… file=… to=… by=… prev=… sig=…
+entry=3 op=add-writer key=<key> by=… prev=… sig=…
+```
+
+* Each entry is signed with Ed25519 (`ed25519-dalek`, strict verification, small-order keys
+  refused) over `sigil-vault-access-v1`, the vault id and the entry without its signature.
+  `prev` is the SHA-256 of the previous entry's line. So an entry cannot be changed,
+  removed from the middle, reordered or copied from another vault.
+* `op=start` makes its signer the first admin and writer. `add-writer`, `remove-writer`,
+  `add-admin` and `remove-admin` must be signed by a key that is an admin at that point;
+  the last admin cannot be removed. `op=version` must be signed by a key that is a writer
+  at that point, and version numbers only go up.
+* A version entry signs what the `CHART` line says (number, seal name, contents digest,
+  size, time, permissions digest), plus the SHA-256 of the seal file and of the recipient
+  list it was sealed to. The `CHART` must list exactly the signed versions with exactly
+  those details, and its tip must be the newest signed version.
+* `mount --vault` and `vault export` check the seal file against its signed SHA-256. A
+  damaged seal that `sigil mend` rebuilds to the signed bytes is accepted (repair rebuilds
+  the same bytes); anything else is refused. `vault restore` checks the restored contents
+  against the signed digest.
+* An edit of the `CHART` `to=` lines does not decide who a writer's next version is sealed
+  to: `vault commit` refuses until `--to` names the recipients again.
+* Only one form of each line is accepted (lower-case hex, no leading zeros, single spaces,
+  a final newline), so a line has exactly one hash. Limits: 32 MiB file, 100,000 entries,
+  1,024-byte lines, 256 keys per right; past them the file is refused, not read.
+* The head is the SHA-256 of the last entry's line. `--pin HEAD` refuses when that entry is
+  not in the list (cut short, rolled back or replaced), including when the list is gone.
+
+The list is its own file, not extra `CHART` lines (as the design note first proposed),
+because an older `sigil` rewrites `CHART` and would silently drop added lines; it leaves
+other files in the Codex alone.
+
+## Per file (planned)
+
+Write rights in this slice cover a whole vault. The entry format is built to grow per
+file: a new kind of entry (for example a writer limited to one folder or file) gets a new
+`op=` name, and the current build refuses an `op=` it does not know, so a vault using a
+newer kind is refused by this build rather than misread. Read separation per file
+(Tier B) is the next slice of step 11.
+
+## Review still needed
+
+The signed list is a new composition of vetted parts and needs an outside review before
+any release that includes it. What to check:
+
+1. The signed message is unambiguous: domain string, vault id, then the canonical line; no
+   two different entries can produce the same message or the same line hash.
+2. Replay order: rights are taken from the state *before* each entry; a writer removed at
+   entry N cannot sign at N+1 or later; the last admin cannot be removed.
+3. The `CHART` check is complete: no version can be read that is not in the list with the
+   same details, and the tip cannot point at an older version.
+4. Pin semantics: a pin detects cutting, rollback and replacement of the list, and nothing
+   else is claimed.
+5. Every refusal writes nothing (commit, access changes, restore, export, mount).

@@ -4,6 +4,17 @@
 
 ### Commands
 
+- New opt-in `sigil vault access`: write rights for a vault. `--start --identity me.sgk`
+  turns them on (you become admin and writer); `--add-writer`, `--add-admin` and `--remove`
+  change who holds which right (an admin signs); `vault commit --identity` signs each new
+  version. A signed list (`ACCESS`, beside the `CHART`) records every change and version,
+  each signed with Ed25519 and linked to the one before. `vault commit` refuses a key that
+  is not a writer before writing anything; `restore`, `export`, `status`, `versions` and
+  `mount --vault` refuse, naming the version, a version not signed by a writer, a changed
+  `CHART` line or a replaced seal file. `--pin HEAD` also catches versions cut off the end
+  or a rolled-back list; without a pin that is reported as not checkable. Reading is not
+  limited. Vaults without it are unchanged. See `docs/ACCESS-RIGHTS.md`.
+
 - `sigil unseal --salvage` now takes `--json`: one JSON line on stdout with the input,
   output folder, restored / renamed / lost counts, each file (status, listed name, saved
   path, reason), whether a limit or Ctrl-C stopped it and how many listed files were not
