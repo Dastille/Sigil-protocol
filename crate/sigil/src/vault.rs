@@ -957,6 +957,77 @@ fn check_signed_seal(chart: &Chart, entry: &VersionEntry, seal: &Path) -> Result
     )))
 }
 
+/// The read scopes in force in a vault's signed list, as recipients per path (empty for a
+/// vault without a signed list, or without scopes).
+fn read_scopes(chart: &Chart) -> Result<Vec<(String, PublicIdentity)>> {
+    Ok(access_rights(chart)?
+        .map(|(_, r)| {
+            r.readers
+                .into_iter()
+                .map(|(p, k)| {
+                    (
+                        p,
+                        PublicIdentity {
+                            x25519_pk: k,
+                            ed25519_pk: [0u8; 32],
+                        },
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// Open only the files of a folder vault version that `identities` (or `pass`) can open
+/// (`sigil vault restore --mine -o DIR`). Writes them into `out` (a new folder; the live
+/// folder is not touched) and returns the version and the paths left locked. The vault's
+/// signed list and the seal file's signed hash are checked first, as for every read; a
+/// key that opens none of the files, or any damage or swapped file, writes nothing.
+pub fn restore_mine(
+    path: &Path,
+    version: Option<u32>,
+    pass: Option<&str>,
+    identities: &[Identity],
+    wards: &[(String, String)],
+    out: &Path,
+) -> Result<(u32, u32, Vec<String>)> {
+    crate::shared::refuse_if_shared(path, "vault restore --mine")?;
+    let (_live, vault_dir) = resolve_paths(path)?;
+    if !vault_dir.join(CHART_NAME).is_file() {
+        return Err(crate::Error::Msg(format!(
+            "not tracked (no {})",
+            vault_dir.display()
+        )));
+    }
+    let chart = load_chart(&vault_dir)?;
+    if chart.kind != ChartKind::Folder {
+        return Err(crate::Error::Msg(
+            "--mine is for a folder vault; this is a single-file vault".into(),
+        ));
+    }
+    let n = version.unwrap_or(chart.tip);
+    let entry = entry_by_n(&chart, n)?.clone();
+    let seal_path = seal_path_in(&chart.vault_dir, &entry.seal);
+    if !seal_path.is_file() {
+        return Err(crate::Error::Msg(format!(
+            "missing seal {} for v{n}",
+            seal_path.display()
+        )));
+    }
+    check_signed_seal(&chart, &entry, &seal_path)?;
+    let (got, locked, _note) = crate::folder::unseal_dir_mine(
+        &seal_path,
+        out,
+        pass,
+        &[],
+        &[],
+        wards,
+        identities,
+        crate::details::RestoreOpts::default(),
+    )?;
+    Ok((n, got, locked))
+}
+
 fn payload_name(live: &Path) -> String {
     live.file_name()
         .and_then(|n| n.to_str())
@@ -1083,6 +1154,7 @@ fn track_dir(
         pass,
         recipients,
         wards,
+        &[],
     )?;
     let chart = Chart {
         live: live.clone(),
@@ -1163,6 +1235,7 @@ fn seal_tree_version(
     pass: Option<&str>,
     recipients: &[PublicIdentity],
     wards: &[(String, String)],
+    readers: &[(String, PublicIdentity)],
 ) -> Result<()> {
     if out.exists() {
         return Err(crate::Error::Msg(format!(
@@ -1173,17 +1246,40 @@ fn seal_tree_version(
     let mut part = out.as_os_str().to_os_string();
     part.push(".part");
     let part = PathBuf::from(part);
-    let res = inscribe_dir_to(
-        src,
-        &part,
-        mode,
-        pass,
-        "",
-        &[],
-        DEFAULT_CHUNK,
-        wards,
-        recipients,
-    );
+    let res = if readers.is_empty() {
+        inscribe_dir_to(
+            src,
+            &part,
+            mode,
+            pass,
+            "",
+            &[],
+            DEFAULT_CHUNK,
+            wards,
+            recipients,
+        )
+    } else {
+        // A read scope whose path no longer matches any file gives nothing this version.
+        let rels: Vec<String> = tree_files(src)?.into_iter().map(|(r, _)| r).collect();
+        let live: Vec<(String, PublicIdentity)> = readers
+            .iter()
+            .filter(|(p, _)| rels.iter().any(|r| crate::folder::covers(p, r)))
+            .cloned()
+            .collect();
+        crate::folder::inscribe_dir_for(
+            src,
+            &part,
+            mode,
+            pass,
+            "",
+            &[],
+            DEFAULT_CHUNK,
+            wards,
+            recipients,
+            &live,
+            crate::folder::TreeOpts::default(),
+        )
+    };
     match res {
         Ok(_) => fs::rename(&part, out).map_err(|e| crate::Error::Msg(e.to_string())),
         Err(e) => {
@@ -1657,7 +1753,8 @@ fn commit_tree(
     let next = chart.versions.iter().map(|v| v.n).max().unwrap_or(0) + 1;
     let seal_file = seal_name(next);
     let seal_path = seal_path_in(vault_dir, &seal_file);
-    seal_tree_version(src, &seal_path, mode, pass, &recipients, wards)?;
+    let readers = read_scopes(&chart)?;
+    seal_tree_version(src, &seal_path, mode, pass, &recipients, wards, &readers)?;
     if !recipients.is_empty() {
         chart.plain_ok = false;
     }
@@ -2630,6 +2727,8 @@ pub struct AccessReport {
     pub head: Option<[u8; 32]>,
     /// Result of the `--pin` check.
     pub pin: crate::access::PinCheck,
+    /// Read scopes in force: (path, X25519 key).
+    pub readers: Vec<(String, [u8; 32])>,
 }
 
 /// A change to who holds which right (signed by an admin).
@@ -2641,6 +2740,10 @@ pub enum AccessChange {
     AddAdmin(PublicIdentity),
     /// Take every right away from this key.
     Remove(PublicIdentity),
+    /// Let this key read the files under this path, in versions saved from now on.
+    AddReader(String, PublicIdentity),
+    /// Take that read scope away (for versions saved from now on).
+    RemoveReader(String, PublicIdentity),
 }
 
 fn checked_chart(path: &Path) -> Result<Chart> {
@@ -2670,6 +2773,7 @@ fn report_of(
         entries,
         head: r.map(|r| r.head()),
         pin,
+        readers: r.map(|r| r.readers.clone()).unwrap_or_default(),
     }
 }
 
@@ -2806,6 +2910,41 @@ pub fn access_change(path: &Path, id: &Identity, changes: &[AccessChange]) -> Re
                 }
                 v
             }
+            AccessChange::AddReader(p, k) => {
+                let p = p.trim().trim_start_matches("./").trim_end_matches('/');
+                if chart.kind != ChartKind::Folder {
+                    return Err(crate::Error::Msg(
+                        "read scopes are for a folder vault; nothing was changed".into(),
+                    ));
+                }
+                if chart.recipients.is_empty() {
+                    return Err(crate::Error::Msg(
+                        "read scopes need a vault sealed to its owners (--to); nothing was changed"
+                            .into(),
+                    ));
+                }
+                if !crate::access::scope_path_ok(p) {
+                    return Err(crate::Error::Msg(format!(
+                        "--add-reader {}: not a plain path inside the folder; nothing was changed",
+                        crate::shown::name(p)
+                    )));
+                }
+                let rels: Vec<String> = tree_files(&chart.live)?
+                    .into_iter()
+                    .map(|(r, _)| r)
+                    .collect();
+                if !rels.iter().any(|r| crate::folder::covers(p, r)) {
+                    return Err(crate::Error::Msg(format!(
+                        "--add-reader {}: no file in the folder is under that path; nothing was changed",
+                        crate::shown::name(p)
+                    )));
+                }
+                vec![Op::AddReader(k.x25519_pk, p.to_string())]
+            }
+            AccessChange::RemoveReader(p, k) => {
+                let p = p.trim().trim_start_matches("./").trim_end_matches('/');
+                vec![Op::RemoveReader(k.x25519_pk, p.to_string())]
+            }
         };
         for op in ops {
             let (na, nr) = crate::access::append(&a, &r, op, id)
@@ -2853,6 +2992,13 @@ pub fn format_access(r: &AccessReport) -> String {
         "  versions      {} signed by writers, none unsigned\n",
         r.versions
     ));
+    for (p, k) in &r.readers {
+        s.push_str(&format!(
+            "  reader        {}  {}\n",
+            crate::access::short(k),
+            crate::shown::name(p)
+        ));
+    }
     if let Some(h) = r.head {
         s.push_str(&format!("  head          {}\n", hex32(&h)));
     }
@@ -2889,7 +3035,7 @@ impl AccessReport {
             crate::access::PinCheck::Ahead(n) => format!("\"ahead\",\"pin_newer\":{n}"),
         };
         format!(
-            "{{\"live\":{},\"write_rights\":{},\"writers\":[{}],\"admins\":[{}],\"versions\":{},\"entries\":{},\"head\":{},\"pin\":{}}}",
+            "{{\"live\":{},\"write_rights\":{},\"writers\":[{}],\"admins\":[{}],\"versions\":{},\"entries\":{},\"head\":{},\"pin\":{},\"readers\":[{}]}}",
             crate::doctor::json_str(&self.live.display().to_string()),
             self.on,
             ks(&self.writers),
@@ -2897,7 +3043,16 @@ impl AccessReport {
             self.versions,
             self.entries,
             self.head.map_or("null".to_string(), |h| format!("\"{}\"", hex32(&h))),
-            pin
+            pin,
+            self.readers
+                .iter()
+                .map(|(p, k)| format!(
+                    "{{\"path\":{},\"key\":\"{}\"}}",
+                    crate::doctor::json_str(p),
+                    hex32(k)
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
         )
     }
 }

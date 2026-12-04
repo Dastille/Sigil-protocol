@@ -43,6 +43,21 @@ pub const MAX_ACCESS_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_ENTRIES: usize = 100_000;
 /// Most keys holding one right (writers, or admins) at any point.
 pub const MAX_KEYS: usize = 256;
+/// Most read scopes (path and key pairs) in force at any point.
+pub const MAX_READERS: usize = 4096;
+/// Longest read-scope path (bytes).
+pub const MAX_SCOPE_PATH: usize = 200;
+
+/// A read-scope path in its one accepted form: a relative path inside the folder, parts
+/// separated by `/`, no empty, `.` or `..` part, no `\`, no control character, at most
+/// [`MAX_SCOPE_PATH`] bytes.
+pub fn scope_path_ok(p: &str) -> bool {
+    !p.is_empty()
+        && p.len() <= MAX_SCOPE_PATH
+        && !p.contains('\\')
+        && !p.chars().any(char::is_control)
+        && p.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+}
 /// Longest entry line (bytes). A real line is under 600.
 const MAX_LINE: usize = 1024;
 
@@ -94,6 +109,11 @@ pub enum Op {
     RemoveAdmin(Key),
     /// A writer saved this version.
     Version(SignedVersion),
+    /// An admin lets this encryption key (X25519) read the files under this path in
+    /// versions saved from now on.
+    AddReader(Key, String),
+    /// An admin takes that read scope away (for versions saved from now on).
+    RemoveReader(Key, String),
 }
 
 impl Op {
@@ -105,6 +125,8 @@ impl Op {
             Op::AddAdmin(_) => "add-admin",
             Op::RemoveAdmin(_) => "remove-admin",
             Op::Version(_) => "version",
+            Op::AddReader(..) => "add-reader",
+            Op::RemoveReader(..) => "remove-reader",
         }
     }
 
@@ -125,6 +147,9 @@ impl Op {
                 hex32(&v.file),
                 hex32(&v.to)
             ),
+            Op::AddReader(k, p) | Op::RemoveReader(k, p) => {
+                format!(" key={} path={}", hex32(k), hex::encode(p.as_bytes()))
+            }
         }
     }
 }
@@ -206,6 +231,8 @@ pub struct Rights {
     pub versions: Vec<SignedVersion>,
     /// Hash of every entry, in order; the last one is the head.
     pub hashes: Vec<Key>,
+    /// Read scopes now in force: (path, X25519 key), in the order they were added.
+    pub readers: Vec<(String, Key)>,
 }
 
 impl Rights {
@@ -275,6 +302,16 @@ fn parse_entry(line: &str) -> Result<Entry> {
                 file,
                 to,
             })
+        }
+        "add-reader" | "remove-reader" => {
+            let k = parse_key(field("key")?, "key")?;
+            let raw = hex::decode(field("path")?).map_err(|_| err("path is not hex"))?;
+            let p = String::from_utf8(raw).map_err(|_| err("path is not UTF-8"))?;
+            if opname == "add-reader" {
+                Op::AddReader(k, p)
+            } else {
+                Op::RemoveReader(k, p)
+            }
         }
         other => return Err(err(format!("unknown op {other:?}"))),
     };
@@ -387,6 +424,7 @@ pub fn replay(a: &Access) -> Result<Rights> {
     let mut admins: Vec<Key> = Vec::new();
     let mut versions: Vec<SignedVersion> = Vec::new();
     let mut hashes: Vec<Key> = Vec::with_capacity(a.entries.len());
+    let mut readers: Vec<(String, Key)> = Vec::new();
     let mut prev = [0u8; 32];
     for (i, e) in a.entries.iter().enumerate() {
         let at = format!("ACCESS entry {}", i + 1);
@@ -482,6 +520,30 @@ pub fn replay(a: &Access) -> Result<Rights> {
                             return Err(err(format!("{at}: removes the last admin")));
                         }
                     }
+                    Op::AddReader(k, p) => {
+                        if !scope_path_ok(p) {
+                            return Err(err(format!(
+                                "{at}: read scope path is not a plain path inside the folder"
+                            )));
+                        }
+                        if *k == [0u8; 32] {
+                            return Err(err(format!("{at}: not a usable encryption key")));
+                        }
+                        if readers.iter().any(|(rp, rk)| rp == p && rk == k) {
+                            return Err(err(format!("{at}: {} already reads that path", short(k))));
+                        }
+                        if readers.len() >= MAX_READERS {
+                            return Err(err(format!("{at}: more than {MAX_READERS} read scopes")));
+                        }
+                        readers.push((p.clone(), *k));
+                    }
+                    Op::RemoveReader(k, p) => {
+                        let before = readers.len();
+                        readers.retain(|(rp, rk)| !(rp == p && rk == k));
+                        if readers.len() == before {
+                            return Err(err(format!("{at}: {} does not read that path", short(k))));
+                        }
+                    }
                     // Start and Version are handled above.
                     Op::Start | Op::Version(_) => {
                         return Err(err(format!("{at}: unexpected entry")));
@@ -498,6 +560,7 @@ pub fn replay(a: &Access) -> Result<Rights> {
         admins,
         versions,
         hashes,
+        readers,
     })
 }
 
@@ -613,6 +676,7 @@ pub fn start(id: &Identity, adopt: Vec<SignedVersion>) -> Result<(Access, Rights
         admins: Vec::new(),
         versions: Vec::new(),
         hashes: Vec::new(),
+        readers: Vec::new(),
     };
     let first = signed_entry(&a, &empty, Op::Start, id);
     a.entries.push(first);
@@ -883,6 +947,51 @@ mod tests {
         forged.entries.push(e);
         let msg = replay(&forged).expect_err("refused").to_string();
         assert!(msg.contains("v3") && msg.contains("not a writer"), "{msg}");
+    }
+
+    #[test]
+    fn read_scopes_replay_and_refusals() {
+        let (a, r, alice, bob) = chain();
+        let sam = [5u8; 32];
+        let add = |p: &str| Op::AddReader(sam, p.to_string());
+        let (a2, r2) = append(&a, &r, add("photos/trip"), &alice).expect("add");
+        let back = reparse(&a2.to_text()).expect("replay");
+        assert_eq!(back.readers, vec![("photos/trip".to_string(), sam)]);
+        // a writer, or the reader itself, cannot add a scope
+        assert!(append(&a, &r, add("docs"), &bob).is_err());
+        let e = signed_entry(&a, &r, add("docs"), &id());
+        let mut forged = a.clone();
+        forged.entries.push(e);
+        let msg = replay(&forged).expect_err("refused").to_string();
+        assert!(msg.contains("not an admin"), "{msg}");
+        // odd paths, a zero key, duplicates, removing what is not there
+        for p in ["", "/x", "a//b", "a/../b", ".", "a\\b", "a\nb"] {
+            assert!(append(&a, &r, add(p), &alice).is_err(), "{p:?}");
+        }
+        assert!(append(&a, &r, add(&"x".repeat(MAX_SCOPE_PATH + 1)), &alice).is_err());
+        assert!(append(&a, &r, Op::AddReader([0u8; 32], "docs".into()), &alice).is_err());
+        assert!(append(&a2, &r2, add("photos/trip"), &alice).is_err());
+        assert!(append(&a2, &r2, Op::RemoveReader(sam, "docs".into()), &alice).is_err());
+        // removing it replays to no scopes
+        let (a3, _) = append(
+            &a2,
+            &r2,
+            Op::RemoveReader(sam, "photos/trip".into()),
+            &alice,
+        )
+        .expect("rm");
+        assert!(reparse(&a3.to_text()).expect("replay").readers.is_empty());
+        // a build that does not know the op refuses the list (how builds before read
+        // scopes see it)
+        let renamed = a2.to_text().replace("op=add-reader", "op=add-scope");
+        let msg = reparse(&renamed).expect_err("refused").to_string();
+        assert!(msg.contains("unknown op"), "{msg}");
+        // a changed digit in the key or path of the scope entry
+        let t = a2.to_text();
+        let last = t.lines().count() - 1;
+        for f in ["key", "path", "sig", "by"] {
+            assert!(reparse(&flip(&t, last, f)).is_err(), "{f}");
+        }
     }
 
     type Row = (u32, String, Key, u64, u64, Option<Key>);

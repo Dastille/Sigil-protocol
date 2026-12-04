@@ -1627,6 +1627,13 @@ enum VaultCmd {
         /// saved version is first saved as a new version (and the output says which one)
         #[arg(long)]
         force: bool,
+        /// Folder vault: write the files your key opens into a new folder (-o) and list the
+        /// rest as locked (exit 7 when any is). The live folder is not touched
+        #[arg(long, requires = "output", conflicts_with_all = ["json", "force"])]
+        mine: bool,
+        /// With --mine: the folder to write into
+        #[arg(short, long, requires = "mine")]
+        output: Option<PathBuf>,
     },
     /// Drop old version seals; keep the newest N (always keeps tip).
     Prune {
@@ -1724,6 +1731,13 @@ enum VaultCmd {
         /// Take every right away from this key; repeatable; needs an admin --identity
         #[arg(long, value_name = "KEY.pub")]
         remove: Vec<String>,
+        /// Folder vault: let a key read only the files under PATH in versions saved from now
+        /// on (a file or folder; KEY may be a role key); repeatable; needs an admin --identity
+        #[arg(long = "add-reader", value_name = "PATH=KEY")]
+        add_reader: Vec<String>,
+        /// Take a read scope away (for versions saved from now on); repeatable; admin
+        #[arg(long = "remove-reader", value_name = "PATH=KEY")]
+        remove_reader: Vec<String>,
         /// Your key (.sgk) that signs the change
         #[arg(long = "identity", value_name = "YOUR.sgk")]
         identity: Option<PathBuf>,
@@ -8171,11 +8185,44 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             ward_file,
             force,
             json,
+            mine,
+            output,
         } => {
             let pass = pass.or(pass_file);
             let pass = resolve_pass(pass, talisman)?;
             let identities = load_identities(&identity)?;
             let wards = parse_wards(&ward, &ward_file, false)?;
+            if mine {
+                let out = output.ok_or("--mine needs -o FOLDER")?;
+                let (n, got, locked) = sigil::vault_restore_mine(
+                    &path,
+                    version,
+                    pass.as_deref(),
+                    &identities,
+                    &wards,
+                    &out,
+                )?;
+                for p in &locked {
+                    eprintln!("locked: {} (no key for this file)", sigil::shown::name(p));
+                }
+                say!(
+                    "restored v{n}: {} → {}{}",
+                    sigil::pretty::count(got as u64, "file", "files"),
+                    out.display(),
+                    if locked.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({} locked)", locked.len())
+                    }
+                );
+                if !locked.is_empty() {
+                    eprintln!("note: read access cannot be taken back from copies already opened");
+                    use std::io::Write;
+                    let _ = std::io::stdout().flush();
+                    std::process::exit(7);
+                }
+                return Ok(());
+            }
             let report =
                 vault_restore_ex(&path, version, pass.as_deref(), &identities, &wards, force)?;
             if let Some(v) = report.saved_first {
@@ -8339,11 +8386,17 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             add_writer,
             add_admin,
             remove,
+            add_reader,
+            remove_reader,
             identity,
             pin,
             json,
         } => {
-            let changing = !add_writer.is_empty() || !add_admin.is_empty() || !remove.is_empty();
+            let changing = !add_writer.is_empty()
+                || !add_admin.is_empty()
+                || !remove.is_empty()
+                || !add_reader.is_empty()
+                || !remove_reader.is_empty();
             if pin.is_some() && (start || changing) {
                 return Err(
                     "--pin checks only; run it without --start / --add-* / --remove".into(),
@@ -8368,6 +8421,12 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     for k in &remove {
                         changes.push(sigil::VaultAccessChange::Remove(resolve_recipient(k)?));
+                    }
+                    for (p, k) in parse_readers_for(&add_reader)? {
+                        changes.push(sigil::VaultAccessChange::AddReader(p, k));
+                    }
+                    for (p, k) in parse_readers_for(&remove_reader)? {
+                        changes.push(sigil::VaultAccessChange::RemoveReader(p, k));
                     }
                     report = Some(sigil::vault_access_change(&path, &id, &changes)?);
                 }

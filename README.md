@@ -706,6 +706,10 @@ $ sigil seal album --to me.pub --for photos/=sam.pub
 $ sigil unseal album.sg1 --identity sam.sgk --mine -o shared
 ```
 
+Inside a folder vault with write rights, an admin gives a key a path with
+`sigil vault access DIR --add-reader PATH=KEY`; versions committed after that open for it
+with `sigil vault restore DIR --mine -o OUT --identity KEY.sgk`.
+
 ### Segment log (append-only backups)
 
 A log is a Codex (`name.sigil/` folder) of sealed segments chained by a hash INDEX.

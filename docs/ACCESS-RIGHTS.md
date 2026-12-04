@@ -18,9 +18,10 @@ current `sigil` accepts:
 
 ## What it does not do
 
-* **It does not limit reading.** Every key a version is sealed to (`--to`) still reads that
-  version, whether or not it is a writer. Read separation per file exists for a Tome
-  (`seal --for`, [PER-FILE-READERS.md](PER-FILE-READERS.md)), not yet inside a vault.
+* **Write rights do not limit reading.** Every key a version is sealed to (`--to`) still
+  reads that version, whether or not it is a writer. To let a key read only some files, an
+  admin adds a read scope (`--add-reader PATH=KEY`, below and in
+  [PER-FILE-READERS.md](PER-FILE-READERS.md)).
 * **"Execute" is not a right.** Sigil never runs anything. A key that can read a file can
   copy it and run it elsewhere; no setting in a vault can stop that.
 * **It cannot un-read.** Removing a key stops it adding versions from then on. Versions it
@@ -50,6 +51,8 @@ sigil vault commit notes --identity bob.sgk                  # bob signs his ver
 sigil vault access notes                                     # check, and show the head
 sigil vault access notes --pin <head shown earlier>          # also check nothing was cut off
 sigil vault access notes --remove bob.sgk.pub --identity me.sgk
+sigil vault access notes --add-reader photos=sam.pub --identity me.sgk     # folder vault
+sigil vault restore notes --mine -o shared --identity sam.sgk
 ```
 
 `--start` signs the versions already in the vault with your key. Rights belong to the
@@ -99,12 +102,13 @@ other files in the Codex alone.
 
 ## Per file (planned)
 
-Write rights in this slice cover a whole vault. The entry format is built to grow per
-file: a new kind of entry (for example a writer limited to one folder or file) gets a new
-`op=` name, and the current build refuses an `op=` it does not know, so a vault using a
-newer kind is refused by this build rather than misread. Read separation per file
-inside a Tome is in [PER-FILE-READERS.md](PER-FILE-READERS.md); inside a vault it is a
-later slice of step 11.
+Write rights cover a whole vault. Read rights can be limited per path: an admin-signed
+`op=add-reader` entry (`key=` the reader's encryption key, `path=` the path in hex) makes
+later commits seal the files under that path to that key as well as to the owners;
+`op=remove-reader` ends it. A build that does not know these entries refuses the vault
+rather than misreading it, as it does for any unknown `op=`. Details and limits:
+[PER-FILE-READERS.md](PER-FILE-READERS.md). Write rights per file are the next slice of
+step 11 and will use a new `op=` name the same way.
 
 ## Review still needed
 
