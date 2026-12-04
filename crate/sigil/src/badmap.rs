@@ -226,7 +226,8 @@ pub struct MapPass {
     pub mapped_columns: usize,
     /// Of those, columns rebuilt with the mapped symbols as erasures.
     pub fixed_columns: usize,
-    /// Pieces whose stored CRC matched after the pass (now trusted).
+    /// Pieces whose stored CRC matched after the pass (now trusted). Every other piece is
+    /// left exactly as read.
     pub promoted: usize,
     /// The pass did not run: it was over [`MAX_PASS_WORK`], or a marked stretch had fewer
     /// than `k` unmarked pieces (the map cannot rebuild it, so the pass cannot finish).
@@ -296,6 +297,15 @@ pub(crate) fn guided_pass(
         rep.skipped = true;
         return Some(rep);
     }
+    // Keep the CRC-failed bodies as read: a row the pass does not make CRC-good is put back
+    // exactly, so a wrong map cannot leave guessed bytes behind for the later repair steps.
+    let originals: Vec<(usize, Vec<u8>)> = rows
+        .iter()
+        .filter_map(|&i| match &graded[i] {
+            GradedShard::Soft(b, _) => Some((i, b.clone())),
+            _ => None,
+        })
+        .collect();
     for w in cuts.windows(2) {
         let (from, to) = (w[0], w[1]);
         let erased: Vec<usize> = runs
@@ -347,11 +357,14 @@ pub(crate) fn guided_pass(
             rep.fixed_columns += 1;
         }
     }
-    for g in graded.iter_mut() {
-        if let GradedShard::Soft(b, crc) = g {
+    for (i, orig) in originals {
+        if let Some(GradedShard::Soft(b, crc)) = graded.get_mut(i) {
             if crc32fast::hash(b) == *crc {
-                *g = GradedShard::Hard(std::mem::take(b));
+                let body = std::mem::take(b);
+                graded[i] = GradedShard::Hard(body);
                 rep.promoted += 1;
+            } else {
+                *b = orig;
             }
         }
     }

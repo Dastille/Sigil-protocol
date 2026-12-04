@@ -656,6 +656,13 @@ fn mend_bytes_stats_inner(
     }
     if let Some(pass) = crate::badmap::guided_pass(&mut graded, &offs, k, h.shard_len as usize) {
         stats.map = Some(pass);
+        // The map-guided run is a second chance after plain mend failed. If the map made no
+        // piece CRC-good, every piece is as plain mend saw it, so repeating it cannot help.
+        if pass.promoted == 0 {
+            return Err(crate::Error::Msg(
+                "the bad-sector map did not make any piece whole".into(),
+            ));
+        }
     }
     let systematic = h.version >= 2;
     let ratchet_parts: Vec<crate::soft_ratchet::RatchetPart<'_>> = graded
