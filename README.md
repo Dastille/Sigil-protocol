@@ -531,6 +531,17 @@ $ sigil unseal --identity me.sgk --identity-pass-file ~/.id-pass -o out.jpg secr
 opened. `sigil identity protect --pass - me.sgk --in-place` locks an existing plain identity.
 Details and file layout: [docs/PASSPHRASE-IDENTITY.md](docs/PASSPHRASE-IDENTITY.md).
 
+### Split a key into shares (keysplit)
+
+`sigil keysplit KEYFILE --need 3 --of 5` writes 5 share files; any 3 rebuild the key with
+`sigil keyjoin SHARE SHARE SHARE -o KEYFILE`, and 2 or fewer reveal nothing about it. It works
+on any key file up to 4096 bytes (an identity `.sgk`, a passphrase file, a raw key), up to 16
+shares. Shares and the rebuilt key are written owner-only and never printed. Too few shares,
+the same share twice, shares of different splits, a damaged share and a forged one are refused
+and nothing is written. Shamir secret sharing over GF(256); see
+[docs/KEY-SPLIT.md](docs/KEY-SPLIT.md) for how, the tests and the limits. The command names
+are working names.
+
 ### Private labels
 
 Encrypted single files are written with a private label (header v3): the file

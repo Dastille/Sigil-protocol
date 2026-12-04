@@ -4,6 +4,13 @@
 
 ### Commands
 
+- New `sigil keysplit` / `sigil keyjoin` (working names): split any key file (identity,
+  passphrase file, raw key; up to 4096 bytes) into up to 16 shares so that any `--need` of
+  them rebuild it and fewer reveal nothing (Shamir secret sharing over GF(256), with a
+  shared check value so a forged or foreign share is caught). Shares are owner-only text
+  files with a checksum; too few, repeated, mixed, damaged or forged shares are refused and
+  nothing is written. See `docs/KEY-SPLIT.md`.
+
 - New opt-in `sigil vault access`: write rights for a vault. `--start --identity me.sgk`
   turns them on (you become admin and writer); `--add-writer`, `--add-admin` and `--remove`
   change who holds which right (an admin signs); `vault commit --identity` signs each new
