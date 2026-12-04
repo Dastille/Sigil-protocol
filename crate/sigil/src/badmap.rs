@@ -8,8 +8,9 @@
 //!
 //! The map is a hint, never trusted: a column is changed only when the remaining symbols
 //! decode it with room to spare, CRC-good pieces are never changed, and the result must pass
-//! the same Merkle and true-name check as any repair. When the map-guided repair does not pass,
-//! plain `mend` runs as if no map had been given, so a wrong or hostile map can only cost time.
+//! the same Merkle and true-name check as any repair. Plain `mend` runs first and its result is
+//! kept when it succeeds; the map-guided repair runs only when plain mend fails, so a wrong or
+//! hostile map can only cost time on files plain mend cannot repair.
 //!
 //! Mapfile format (ddrescue manual, "Mapfile structure"): `#` comment lines, one status line
 //! `current_pos current_status [current_pass]`, then lines `pos size status` (decimal, `0x`
@@ -169,18 +170,12 @@ impl BadMap {
 
 thread_local! {
     static ACTIVE: RefCell<Option<(Rc<BadMap>, u64)>> = const { RefCell::new(None) };
-    static TOUCHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Run `f` with no map active (the plain-mend fallback), then restore the map.
 pub(crate) fn without<T>(f: impl FnOnce() -> T) -> T {
     let _restore = Restore(ACTIVE.with(|a| a.replace(None)));
     f()
-}
-
-/// Clear, then later read, whether a guided pass changed any byte on this thread.
-pub(crate) fn take_touched() -> bool {
-    TOUCHED.with(|t| t.replace(false))
 }
 
 /// Run `f` with `map` active for mends on this thread. Seals passed to the mend code are taken
@@ -233,7 +228,8 @@ pub struct MapPass {
     pub fixed_columns: usize,
     /// Pieces whose stored CRC matched after the pass (now trusted).
     pub promoted: usize,
-    /// The pass was over [`MAX_PASS_WORK`] and did not run.
+    /// The pass did not run: it was over [`MAX_PASS_WORK`], or a marked stretch had fewer
+    /// than `k` unmarked pieces (the map cannot rebuild it, so the pass cannot finish).
     pub skipped: bool,
 }
 
@@ -290,6 +286,16 @@ pub(crate) fn guided_pass(
         rep.skipped = true;
         return Some(rep);
     }
+    // A marked stretch where fewer than k pieces are left unmarked cannot be rebuilt from the
+    // map, so this pass cannot finish the repair: skip it (plain mend's result stands).
+    let hopeless = cuts.windows(2).any(|w| {
+        let erased = runs.iter().filter(|(_, r)| covers(r, w[0])).count();
+        erased > 0 && rows.len() - erased < k
+    });
+    if hopeless {
+        rep.skipped = true;
+        return Some(rep);
+    }
     for w in cuts.windows(2) {
         let (from, to) = (w[0], w[1]);
         let erased: Vec<usize> = runs
@@ -340,9 +346,6 @@ pub(crate) fn guided_pass(
             }
             rep.fixed_columns += 1;
         }
-    }
-    if rep.fixed_columns > 0 {
-        TOUCHED.with(|t| t.set(true));
     }
     for g in graded.iter_mut() {
         if let GradedShard::Soft(b, crc) = g {

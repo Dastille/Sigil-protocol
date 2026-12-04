@@ -25,9 +25,14 @@ map is right a column can take up to twice as many unreadable sectors.
 - A column is changed only when the remaining bytes decode it and every piece whose checksum
   is good agrees with the result. Pieces with a good checksum are never changed.
 - The repaired file must pass the same full check as any repair.
-- When the map-guided repair does not pass, plain `mend` runs as if no map had been given.
-  A wrong map (one that marks good bytes as bad, misses bad bytes, or points at the wrong
-  places) can therefore cost time but not a repair, and cannot produce a wrong result.
+- Plain `mend` runs first, and its result is kept whenever it repairs the file, so a map
+  never changes or slows a repair plain `mend` can do. Only when plain `mend` fails does the
+  map-guided repair run; if that does not pass the full check either, plain `mend`'s error is
+  reported. A wrong map (one that marks good bytes as bad, misses bad bytes, or points at the
+  wrong places) therefore cannot cost a repair or produce a wrong result; it can only cost
+  time on a file plain `mend` cannot repair.
+- When some marked stretch leaves fewer than `k` unmarked pieces, the map cannot rebuild it,
+  and the guided pass is skipped instead of spending time on a repair it cannot finish.
 
 ## Map format
 

@@ -552,16 +552,23 @@ pub(crate) fn mend_bytes_stats_threads(
     if !crate::badmap::active() {
         return mend_bytes_stats_inner(file, soft, stats, threads);
     }
-    // A bad-sector map is only a hint: when the map-guided repair changed bytes and still
-    // failed, repair again exactly as plain mend would, so a wrong map cannot cost a repair.
-    crate::badmap::take_touched();
-    let guided = mend_bytes_stats_inner(file, soft, stats, threads);
-    if guided.is_ok() || !crate::badmap::take_touched() {
-        return guided;
+    // A bad-sector map is only a hint and only a second chance: plain mend runs first, and
+    // its result is kept when it repairs the file (so a map never slows or changes a repair
+    // plain mend can do). Only when plain mend fails does the map-guided repair run; its
+    // result must pass the same full check, otherwise plain mend's error is reported.
+    let plain = crate::badmap::without(|| mend_bytes_stats_inner(file, soft, stats, threads));
+    if plain.is_ok() {
+        return plain;
     }
     crate::repair_ctl::check()?;
-    *stats = SoftMendStats::default();
-    crate::badmap::without(|| mend_bytes_stats_inner(file, soft, stats, threads))
+    let mut guided_stats = SoftMendStats::default();
+    match mend_bytes_stats_inner(file, soft, &mut guided_stats, threads) {
+        Ok(r) => {
+            *stats = guided_stats;
+            Ok(r)
+        }
+        Err(_) => plain,
+    }
 }
 
 fn mend_bytes_stats_inner(
