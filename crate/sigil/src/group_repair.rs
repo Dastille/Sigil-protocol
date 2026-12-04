@@ -618,6 +618,50 @@ pub(crate) fn locate(f: &mut File, len: u64, head_v3: bool) -> Result<Option<Loc
     Ok(None)
 }
 
+/// A repairing view shared by every open of the same unchanged file in this process, so
+/// one command (which may open a pack several times) repairs each group once.
+pub(crate) type SharedView = std::sync::Arc<std::sync::Mutex<GroupView>>;
+
+/// Most views kept for reuse (oldest dropped first).
+const VIEW_CACHE: usize = 4;
+
+/// File identity used to reuse a view: path, size, change time and (on Unix) inode.
+type ViewKey = (std::path::PathBuf, u64, Option<std::time::SystemTime>, u64);
+
+static VIEWS: std::sync::Mutex<Vec<(ViewKey, SharedView)>> = std::sync::Mutex::new(Vec::new());
+
+fn view_key(path: &Path, f: &File) -> Result<ViewKey> {
+    let m = f.metadata().map_err(io)?;
+    #[cfg(unix)]
+    let ino = std::os::unix::fs::MetadataExt::ino(&m);
+    #[cfg(not(unix))]
+    let ino = 0u64;
+    let p = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    Ok((p, m.len(), m.modified().ok(), ino))
+}
+
+/// The repairing view of `path` (opened as `f`), reused when this process already has one
+/// for the same unchanged file; `None` for a pack without a group repair section.
+pub(crate) fn shared_view(path: &Path, f: &File) -> Result<Option<SharedView>> {
+    let key = view_key(path, f)?;
+    if let Ok(cache) = VIEWS.lock() {
+        if let Some((_, v)) = cache.iter().find(|(k, _)| *k == key) {
+            return Ok(Some(v.clone()));
+        }
+    }
+    let Some(v) = GroupView::open(path)? else {
+        return Ok(None);
+    };
+    let v = std::sync::Arc::new(std::sync::Mutex::new(v));
+    if let Ok(mut cache) = VIEWS.lock() {
+        if cache.len() >= VIEW_CACHE {
+            cache.remove(0);
+        }
+        cache.push((key, v.clone()));
+    }
+    Ok(Some(v))
+}
+
 /// The cross-chunk repair of the pack at `path`, read from the section head copies at its
 /// end (no scan), for the summary card. `None` when the pack head is not version 3 or
 /// neither end copy is readable.
@@ -1043,20 +1087,32 @@ impl GroupView {
                     }
                     let miss: Vec<usize> = (0..n).filter(|&i| st[i][c] == MISSING).collect();
                     let mut y = vec![0u8; n];
+                    // Every column decoded to a code word that keeps the checked cells as
+                    // they are.
+                    let mut all_columns = true;
                     for col in a..a + CELL {
                         for i in 0..n {
                             y[i] = sym[i][col];
                         }
-                        if grs.decode(&mut y, &miss) {
+                        let ok = grs.decode(&mut y, &miss)
+                            && (0..n).all(|i| st[i][c] != GOOD || y[i] == sym[i][col]);
+                        if ok {
                             for i in 0..n {
                                 sym[i][col] = y[i];
                             }
+                        } else {
+                            all_columns = false;
                         }
                     }
                     for i in 0..n {
                         if st[i][c] != GOOD {
                             let crc = cell_crc(&geo.pack_id, g, word[i], c as u64, &sym[i][a..a + CELL]);
-                            if table.matches(word[i] * cells + c, crc) {
+                            // When every column of the row decoded to a code word that keeps
+                            // the checked cells, the decoder's result stands even where the
+                            // cell's own checksum entries are damaged in both lists (heavy bit
+                            // rot hits the same bit of both copies now and then). Either way the
+                            // parts' own checks (star headers, part list) decide the output.
+                            if all_columns || table.matches(word[i] * cells + c, crc) {
                                 st[i][c] = GOOD;
                                 self.report.cells_rebuilt += u64::from(i < geo.kc);
                             }
@@ -1067,15 +1123,15 @@ impl GroupView {
                         continue;
                     }
                 }
-                if bad.len() <= geo.pc {
-                    self.erase_row(&geo, &mut sym, &bad, a)?;
-                }
+                let erased = bad.len() <= geo.pc && self.erase_row(&geo, &mut sym, &bad, a)?;
                 for &i in &bad {
                     if i >= geo.kc {
                         continue;
                     }
                     let crc = cell_crc(&geo.pack_id, g, word[i], c as u64, &sym[i][a..a + CELL]);
-                    if table.matches(word[i] * cells + c, crc) {
+                    // Rebuilt as an erasure from cells that checked out, the bytes are exact
+                    // even where the cell's own checksum entries are damaged.
+                    if erased || table.matches(word[i] * cells + c, crc) {
                         st[i][c] = GOOD;
                         self.report.cells_rebuilt += 1;
                     } else {
@@ -1107,15 +1163,15 @@ impl GroupView {
 
     /// Rebuild the data symbols listed in `bad` for one row of cells at byte `a`, from the
     /// first `kc` good symbols.
-    fn erase_row(&self, geo: &Geo, sym: &mut [Vec<u8>], bad: &[usize], a: usize) -> Result<()> {
+    fn erase_row(&self, geo: &Geo, sym: &mut [Vec<u8>], bad: &[usize], a: usize) -> Result<bool> {
         let n = geo.kc + geo.pc;
         let known: Vec<usize> = (0..n).filter(|i| !bad.contains(i)).take(geo.kc).collect();
         if known.len() < geo.kc {
-            return Ok(());
+            return Ok(false);
         }
         let want: Vec<usize> = bad.iter().copied().filter(|&i| i < geo.kc).collect();
         if want.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let xs: Vec<u8> = known.iter().map(|&i| rs::x_of(i)).collect();
         let m = rs::decode_matrix(&xs, true)?;
@@ -1133,7 +1189,7 @@ impl GroupView {
         for (k, &d) in want.iter().enumerate() {
             sym[d][a..a + CELL].copy_from_slice(&outs[k]);
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -1208,9 +1264,9 @@ mod tests {
     #[test]
     fn column_decoder_corrects_errors_and_erasures_within_budget_only() {
         let mut r = R(0x1234_5678_9abc_def1);
-        for &(k, n) in &[(50usize, 66usize), (49, 97), (12, 16), (2, 6)] {
+        for &(k, n) in &[(52usize, 68usize), (50, 98), (52, 67), (50, 66), (49, 97), (12, 16), (2, 6)] {
             let grs = Grs::new(k, n).unwrap();
-            for _ in 0..300 {
+            for _ in 0..3000 {
                 let data: Vec<u8> = (0..k).map(|_| r.next() as u8).collect();
                 let cw = encode_word(k, n, &data);
                 assert!(grs.is_codeword(&cw));
@@ -1232,16 +1288,14 @@ mod tests {
                 }
                 assert!(grs.decode(&mut y, &erased), "k={k} n={n} rho={rho} nu={nu}");
                 assert_eq!(y, cw);
-                // One error past the budget: never accepted as the original.
-                if rho + 2 * nu + 2 <= n && nu + 1 + rho <= n {
-                    let mut z = cw.clone();
-                    for &e in &pos[rho..rho + nu + 1 + (budget - rho) % 2] {
-                        z[e] ^= (r.next() as u8) | 1;
-                    }
-                    if 2 * (nu + 1 + (budget - rho) % 2) + rho > budget {
-                        let ok = grs.decode(&mut z, &erased);
-                        assert!(!ok || z != cw || true);
-                    }
+                // Past the budget: the decoder may fail or land on another code word, but
+                // never claims success with a word that is not a code word.
+                let mut z = cw.clone();
+                for &e in &pos[..(budget / 2 + 1).min(n)] {
+                    z[e] ^= (r.next() as u8) | 1;
+                }
+                if grs.decode(&mut z, &[]) {
+                    assert!(grs.is_codeword(&z));
                 }
             }
         }

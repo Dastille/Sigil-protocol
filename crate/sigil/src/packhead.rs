@@ -101,8 +101,7 @@ impl FileSrc {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let f = File::open(path).map_err(|e| msg(e.to_string()))?;
         let len = f.metadata().map_err(|e| msg(e.to_string()))?.len();
-        let grp = crate::group_repair::GroupView::open(path)?
-            .map(|v| std::sync::Arc::new(std::sync::Mutex::new(v)));
+        let grp = crate::group_repair::shared_view(path, &f)?;
         Ok(FileSrc { f, len, grp })
     }
 
