@@ -656,12 +656,15 @@ fn mend_bytes_stats_inner(
     }
     if let Some(pass) = crate::badmap::guided_pass(&mut graded, &offs, k, h.shard_len as usize) {
         stats.map = Some(pass);
-        // The map-guided run is a second chance after plain mend failed. If the map made no
-        // piece CRC-good, every piece is as plain mend saw it, so repeating it cannot help.
-        if pass.promoted == 0 {
-            return Err(crate::Error::Msg(
-                "the bad-sector map did not make any piece whole".into(),
-            ));
+        // The map-guided run is a second chance after plain mend failed.
+        // The guided run is kept short: it goes on only when the map made at least k pieces
+        // whole (their stored checksums match), so the rest is a plain decode and check, never
+        // a long search on pieces the map could not fix.
+        let whole = graded.iter().filter(|g| g.is_hard()).count();
+        if pass.promoted == 0 || whole < k {
+            return Err(crate::Error::Msg(format!(
+                "the bad-sector map made {whole} pieces whole; {k} are needed"
+            )));
         }
     }
     let systematic = h.version >= 2;

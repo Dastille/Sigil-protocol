@@ -231,6 +231,15 @@ result only if it passes the full check. Scripts and scheduled jobs can add
 prints the scan before it starts when the estimate is 10 seconds or more. The time model
 and its measurements are in [docs/MEND-SCAN.md](docs/MEND-SCAN.md).
 
+Disks that failed to read: when a damaged Sigil comes from a disk-rescue copy, `sigil mend
+--bad-map MAPFILE torn.sg1` reads the rescue tool's map (the GNU ddrescue mapfile format) and
+treats the bytes it could not read as known-missing, which a piece of the repair code can take
+twice as many of. Plain `mend` runs first and its result is kept when it works; the map is only
+a second chance, so a wrong map cannot cost a repair or give a wrong result. A malformed map,
+or one that reaches past the end of the file, is refused and nothing is written. One single
+Sigil file or large-file Sigil at a time. Details and measurements:
+[docs/BAD-MAP.md](docs/BAD-MAP.md).
+
 Long repairs (since 19 November 2026):
 
 - On a terminal, after 5 seconds a one-line progress note shows on stderr (time so far,

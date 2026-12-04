@@ -4,6 +4,11 @@
 
 ### Commands
 
+- New opt-in `sigil mend --bad-map MAPFILE`: reads a GNU ddrescue mapfile and treats the
+  bytes the disk could not read as known-missing when plain `mend` cannot repair the file.
+  Plain `mend` runs first and is unchanged; a malformed map, or one past the end of the file,
+  is refused and nothing is written. No `.sg1` change. See `docs/BAD-MAP.md`.
+
 - New opt-in per-file readers in a Tome: `sigil seal DIR --to OWNER --for PATH=KEY` gives
   `KEY` the files under `PATH` only (a file or a folder; repeatable), and
   `sigil unseal --mine` writes the files the key opens and lists the rest as locked

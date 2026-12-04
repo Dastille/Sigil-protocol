@@ -32,8 +32,9 @@ map is right a column can take up to twice as many unreadable sectors.
   wrong places) therefore cannot cost a repair or produce a wrong result; it can only cost
   time on a file plain `mend` cannot repair.
 - A piece the map-guided pass does not make whole (its stored checksum still fails) is put
-  back exactly as read, and when no piece is made whole the guided run stops at once, so a
-  wrong map cannot leave guessed bytes behind for the later repair steps.
+  back exactly as read, and the guided run goes on only when at least `k` pieces are whole
+  after the pass (then it is a plain decode and check). A wrong map cannot leave guessed bytes
+  behind, and the guided run never starts a long search.
 - When some marked stretch leaves fewer than `k` unmarked pieces, the map cannot rebuild it,
   and the guided pass is skipped instead of spending time on a repair it cannot finish.
 
