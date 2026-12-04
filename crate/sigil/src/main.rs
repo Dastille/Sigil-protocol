@@ -539,6 +539,11 @@ enum Cmd {
         /// Part size in bytes for a large-file pack
         #[arg(long, default_value_t = DEFAULT_CHUNK)]
         chunk: u32,
+        /// Single file only: split a large file into parts of equal size (at most --chunk
+        /// each) instead of full parts plus a small last part. Same number of parts and
+        /// stored size; a cut-off end then removes less of the last part. Off by default.
+        #[arg(long = "even-chunks")]
+        even_chunks: bool,
         /// Target size of one part in MiB (auto count). Default 4.
         #[arg(long, default_value_t = 4)]
         piece_mb: u32,
@@ -5128,6 +5133,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             covenant,
             bind,
             chunk,
+            even_chunks,
             piece_mb,
             shards,
             overture_mb,
@@ -5165,6 +5171,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if old_tome_layout && !input.is_dir() {
                 return Err("--old-tome-layout applies to a folder Inscribe only".into());
             }
+            if even_chunks && (input.is_dir() || cdc.is_some() || pieces.is_some()) {
+                return Err(
+                    "--even-chunks applies to one .sg1 of a single file (no folder, --cdc or --pieces)"
+                        .into(),
+                );
+            }
+            let chunk = if even_chunks {
+                sigil::even_chunk(fs::metadata(&input)?.len(), chunk)
+            } else {
+                chunk
+            };
             if (dotfiles || no_file_details) && !input.is_dir() {
                 return Err(
                     "--dotfiles and --no-file-details apply to a folder Inscribe only".into(),
@@ -5194,6 +5211,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let piece_bytes = piece_mb.saturating_mul(1024 * 1024).max(64 * 1024);
             let mds_be = resolve_mds(&mds)?;
             if mds_be.name() != "vandermonde" {
+                if even_chunks {
+                    return Err("--even-chunks does not apply with Cauchy --mds (one piece)".into());
+                }
                 if input.is_dir() || pieces.is_some() || cdc.is_some() {
                     return Err(
                         "Cauchy --mds is single-star .sg1 only (no folder / --pieces / --cdc yet)"

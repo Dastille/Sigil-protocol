@@ -105,6 +105,19 @@ pub struct WorkHead {
     pub overture: u32,
 }
 
+/// Part size for `seal --even-chunks`: the number of parts stays what `chunk` gives
+/// (`ceil(size / chunk)`), but the file is split into parts of equal size (the last one
+/// at most `parts - 1` bytes shorter), so no part is a small remainder. Never larger
+/// than `chunk`. A file of one part or less, or a zero `chunk`, keeps `chunk`.
+pub fn even_chunk(size: u64, chunk: u32) -> u32 {
+    let c = u64::from(chunk);
+    if c == 0 || size <= c {
+        return chunk;
+    }
+    let parts = size.div_ceil(c);
+    u32::try_from(size.div_ceil(parts)).map_or(chunk, |e| e.min(chunk))
+}
+
 pub fn choose_overture(stars: u32, orig: u64, chunk: u32, overture_mb: u32) -> u32 {
     if stars == 0 {
         return 0;
@@ -2919,5 +2932,37 @@ mod tests {
         let p = dir.join("bad.sg1");
         std::fs::write(&p, &buf).unwrap();
         assert!(scry_facets(&p).is_err());
+    }
+}
+
+#[cfg(test)]
+mod even_chunk_tests {
+    use super::even_chunk;
+
+    #[test]
+    fn even_chunk_keeps_the_part_count_and_never_grows_a_part() {
+        let mib = 1024 * 1024u32;
+        // one part or less: unchanged
+        assert_eq!(even_chunk(0, 4 * mib), 4 * mib);
+        assert_eq!(even_chunk(u64::from(4 * mib), 4 * mib), 4 * mib);
+        assert_eq!(even_chunk(10, 0), 0);
+        // 4,356,000 bytes: two parts of 2,178,000
+        assert_eq!(even_chunk(4_356_000, 4 * mib), 2_178_000);
+        // 38,000,000 bytes: ten parts of 3,800,000
+        assert_eq!(even_chunk(38_000_000, 4 * mib), 3_800_000);
+        for (size, chunk) in [
+            (4_194_305u64, 4 * mib),
+            (123_456_789, 4 * mib),
+            (9_999_999_999, 4 * mib),
+            (1_000_001, 65_536),
+            (u64::from(u32::MAX) * 3 + 7, u32::MAX),
+        ] {
+            let e = even_chunk(size, chunk);
+            let parts = size.div_ceil(u64::from(chunk));
+            assert!(e <= chunk, "{size} {chunk}");
+            assert_eq!(size.div_ceil(u64::from(e)), parts, "{size} {chunk}");
+            let last = size - (parts - 1) * u64::from(e);
+            assert!(last + parts > u64::from(e), "last part {last} of {e}");
+        }
     }
 }

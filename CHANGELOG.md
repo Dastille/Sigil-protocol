@@ -11,6 +11,14 @@
 
 ### Large-file packs
 
+- New opt-in `sigil seal --even-chunks` for a single file: the parts of a large-file
+  pack are all the same size (at most `--chunk`) instead of full parts plus a small
+  last part. Same number of parts, same stored size, no `.sg1` layout change, and the
+  default is unchanged. Measured (Reflection, random data, 4 seeds): a 4,356,000-byte
+  file with 5% or 10% cut off the end went from 0 of 4 repaired to 4 of 4; a
+  38,000,000-byte file with 1% or 2% cut off went from 0 of 4 to 4 of 4; a 5% cut
+  stays 0 of 4. Refused for folders and with `--cdc`, `--pieces` or Cauchy `--mds`;
+  Vault versions do not use it.
 - `sigil detect` now gives a large-file pack the same retry `sigil mend` uses: when
   the usual layout fails, it looks for the parts again after inserted or deleted
   bytes. A pack with several inserts, or with its part list or part lengths damaged,
