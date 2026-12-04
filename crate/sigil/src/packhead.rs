@@ -178,6 +178,60 @@ impl Src for FileSrc {
     }
 }
 
+/// A pack read front to back (or with seeks) through its cross-chunk repair view when it
+/// has one, and as stored otherwise: the `Read + Seek` face of [`FileSrc`] for code that
+/// parses a pack as a stream.
+pub(crate) struct PackReader {
+    src: FileSrc,
+    pos: u64,
+}
+
+impl PackReader {
+    /// Open `path` (see [`FileSrc::open`]).
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        Ok(PackReader {
+            src: FileSrc::open(path)?,
+            pos: 0,
+        })
+    }
+
+    /// Length of the pack as read (without a cross-chunk repair section).
+    pub(crate) fn len(&self) -> u64 {
+        self.src.size()
+    }
+}
+
+impl std::io::Read for PackReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.src.size().saturating_sub(self.pos);
+        let n = usize::try_from(left.min(buf.len() as u64)).unwrap_or(buf.len());
+        if n == 0 {
+            return Ok(0);
+        }
+        self.src
+            .read_at(self.pos, &mut buf[..n])
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for PackReader {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let end = self.src.size();
+        let new = match to {
+            SeekFrom::Start(o) => Some(o),
+            SeekFrom::End(d) => end.checked_add_signed(d),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+        };
+        let new = new.ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek out of range")
+        })?;
+        self.pos = new;
+        Ok(new)
+    }
+}
+
 /// A window `[base, base + len)` of another source, read as a source of its own.
 ///
 /// Lets a member stored inside a Tome (or a Warded Tome's locked body) be read in

@@ -165,6 +165,13 @@ fn cross_chunk_repairs_what_the_default_layout_loses() {
         hurt(&mut b, &mut r);
         put(d, "h.sg1", &b);
         assert_eq!(unseal(d, "h.sg1", &[]).as_deref(), Some(&p[..]), "{what}");
+        // streaming to stdout, whole and one part, reads through the same repair
+        let o = sigil(d, &["unseal", "-o", "-", "h.sg1"]);
+        assert!(o.status.success(), "{what}: {}", text(&o));
+        assert!(o.stdout == p, "{what}: stdout bytes differ");
+        let o = sigil(d, &["unseal", "--star", "1", "-o", "-", "h.sg1"]);
+        assert!(o.status.success(), "{what}: {}", text(&o));
+        assert!(o.stdout[..] == p[4 << 20..], "{what}: part 2 differs");
         // scry agrees: it opens as it is, and says a mend is due
         let (code, t) = scry(d, "h.sg1");
         assert_eq!(code, Some(0), "{what}: {t}");

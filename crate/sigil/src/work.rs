@@ -691,11 +691,8 @@ pub struct Facet {
 
 /// Chunk true names from the SGFC trailer, or by walking stars.
 pub fn read_facet_digests(input: &Path) -> Result<Vec<[u8; 32]>> {
-    let mut f = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
-    let len = f
-        .metadata()
-        .map_err(|e| crate::Error::Msg(e.to_string()))?
-        .len();
+    let mut f = packhead::PackReader::open(input)?;
+    let len = f.len();
     let head = read_head(&mut f)?;
     let n = head.stars as u64;
     let trailer = 4 + 4 + 32 * n;
@@ -728,11 +725,8 @@ pub fn read_facet_digests(input: &Path) -> Result<Vec<[u8; 32]>> {
 
 /// Bao-style slice list: each work-pack star is a checkable 4 MiB facet.
 pub fn scry_facets(input: &Path) -> Result<Vec<Facet>> {
-    let file = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
-    let file_len = file
-        .metadata()
-        .map_err(|e| crate::Error::Msg(e.to_string()))?
-        .len();
+    let file = packhead::PackReader::open(input)?;
+    let file_len = file.len();
     let mut reader = BufReader::new(file);
     let head = read_head(&mut reader)?;
     let mut out = Vec::new();
@@ -815,7 +809,7 @@ pub struct StarLoc {
 /// and the stars' own headers (see `packhead`); if that fails too, the original
 /// error is returned.
 pub fn index_pack(input: &Path) -> Result<(WorkHead, Vec<StarLoc>)> {
-    let mut f = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    let mut f = packhead::PackReader::open(input)?;
     let head = match read_head(&mut f) {
         Ok(h) => h,
         Err(e) => {
@@ -968,11 +962,8 @@ pub(crate) fn cut_reason<S: Src>(src: &mut S) -> Option<String> {
 }
 
 fn check_pack_headers_walk(input: &Path) -> Result<PackHeaderCheck> {
-    let mut f = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
-    let file_len = f
-        .metadata()
-        .map_err(|e| crate::Error::Msg(e.to_string()))?
-        .len();
+    let mut f = packhead::PackReader::open(input)?;
+    let file_len = f.len();
     let head = read_head(&mut f)?;
     let mut present = 0u32;
     let mut bad_headers = Vec::new();
@@ -1078,11 +1069,8 @@ pub fn check_pack_label(input: &Path) -> Result<PackLabelCheck> {
 }
 
 fn check_pack_label_peek(input: &Path) -> Result<PackLabelCheck> {
-    let mut f = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
-    let file_len = f
-        .metadata()
-        .map_err(|e| crate::Error::Msg(e.to_string()))?
-        .len();
+    let mut f = packhead::PackReader::open(input)?;
+    let file_len = f.len();
     let head = read_head(&mut f)?;
     let head_len = f
         .stream_position()
@@ -1142,14 +1130,13 @@ fn check_pack_label_peek(input: &Path) -> Result<PackLabelCheck> {
 /// ordinary first line of a single-file Sigil. For the default view, which does
 /// not print this report.
 pub fn scry_path_brief(input: &Path) -> Result<String> {
-    let mut f = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    let mut f = packhead::PackReader::open(input)?;
     let mut mag = [0u8; 4];
     f.read_exact(&mut mag)
         .map_err(|e| crate::Error::Msg(e.to_string()))?;
     if mag == WORK_MAGIC {
         drop(f);
-        let mut reader =
-            BufReader::new(File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?);
+        let mut reader = BufReader::new(packhead::PackReader::open(input)?);
         let head = read_head(&mut reader)?;
         return Ok(work_head_line(&head));
     }
@@ -1198,7 +1185,7 @@ pub fn unseal_star_at_keys(
     companions: &[Vec<u8>],
     identities: &[Identity],
 ) -> Result<Vec<u8>> {
-    let mut f = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    let mut f = packhead::PackReader::open(input)?;
     std::io::Seek::seek(&mut f, SeekFrom::Start(loc.file_off))
         .map_err(|e| crate::Error::Msg(e.to_string()))?;
     let mut star = vec![0u8; loc.star_len as usize];
@@ -2375,14 +2362,13 @@ pub(crate) fn write_atomic<T>(
 
 /// Name stored in a mark or pack ("payload.bin" when none was recorded).
 pub fn payload_name(input: &Path) -> Result<String> {
-    let mut f = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    let mut f = packhead::PackReader::open(input)?;
     let mut mag = [0u8; 4];
     f.read_exact(&mut mag)
         .map_err(|e| crate::Error::Msg(e.to_string()))?;
     if mag == WORK_MAGIC {
         drop(f);
-        let mut reader =
-            BufReader::new(File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?);
+        let mut reader = BufReader::new(packhead::PackReader::open(input)?);
         let head = match read_head(&mut reader) {
             Ok(h) => h,
             Err(e) => packhead::layout_path(input).map_err(|_| e)?.head,
@@ -2432,7 +2418,7 @@ pub fn payload_label_keys(
         let first = locs
             .first()
             .ok_or_else(|| crate::Error::Msg("the file has no parts".into()))?;
-        let mut f = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
+        let mut f = packhead::PackReader::open(input)?;
         f.seek(SeekFrom::Start(first.file_off))
             .map_err(|e| crate::Error::Msg(e.to_string()))?;
         let mut star = vec![0u8; first.star_len as usize];
@@ -2590,14 +2576,13 @@ pub(crate) fn work_head_line(head: &WorkHead) -> String {
 }
 
 pub fn scry_path(input: &Path) -> Result<String> {
-    let mut f = File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    let mut f = packhead::PackReader::open(input)?;
     let mut mag = [0u8; 4];
     f.read_exact(&mut mag)
         .map_err(|e| crate::Error::Msg(e.to_string()))?;
     if mag == WORK_MAGIC {
         drop(f);
-        let mut reader =
-            BufReader::new(File::open(input).map_err(|e| crate::Error::Msg(e.to_string()))?);
+        let mut reader = BufReader::new(packhead::PackReader::open(input)?);
         let head = read_head(&mut reader)?;
         let mut s = work_head_line(&head);
         drop(reader);
@@ -2659,8 +2644,8 @@ pub fn scry_path(input: &Path) -> Result<String> {
 /// How many bytes of this pack to copy before Play is possible.
 pub fn overture_report(input: &Path) -> Result<String> {
     let mut mag = [0u8; 4];
-    File::open(input)
-        .and_then(|mut f| f.read_exact(&mut mag))
+    packhead::PackReader::open(input)?
+        .read_exact(&mut mag)
         .map_err(|e| crate::Error::Msg(e.to_string()))?;
     if mag == WORK_MAGIC {
         let (head, locs) = index_pack(input)?;
