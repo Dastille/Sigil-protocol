@@ -686,3 +686,287 @@ pub fn check_pin(r: &Rights, pin: Option<&str>) -> Result<PinCheck> {
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id() -> Identity {
+        Identity::generate().expect("identity")
+    }
+
+    fn sv(n: u32) -> SignedVersion {
+        SignedVersion {
+            n,
+            seal: format!("v{n}.sg1"),
+            digest: [n as u8; 32],
+            size: 10 + n as u64,
+            time: 1_700_000_000 + n as u64,
+            modes: if n % 2 == 0 { Some([7u8; 32]) } else { None },
+            file: [9u8; 32],
+            to: [3u8; 32],
+        }
+    }
+
+    /// alice starts (v1 adopted), adds bob as writer, bob signs v2.
+    fn chain() -> (Access, Rights, Identity, Identity) {
+        let alice = id();
+        let bob = id();
+        let (a, r) = start(&alice, vec![sv(1)]).expect("start");
+        let (a, r) = append(&a, &r, Op::AddWriter(signer_key(&bob)), &alice).expect("add");
+        let (a, r) = append(&a, &r, Op::Version(sv(2)), &bob).expect("v2");
+        (a, r, alice, bob)
+    }
+
+    fn reparse(text: &str) -> Result<Rights> {
+        replay(&parse(text)?)
+    }
+
+    #[test]
+    fn round_trip_text_and_rights() {
+        let (a, r, alice, bob) = chain();
+        let back = reparse(&a.to_text()).expect("replay");
+        assert_eq!(back.head(), r.head());
+        assert_eq!(back.writers, vec![signer_key(&alice), signer_key(&bob)]);
+        assert_eq!(back.admins, vec![signer_key(&alice)]);
+        assert_eq!(back.versions.len(), 2);
+        assert_eq!(back.version(2), Some(&sv(2)));
+    }
+
+    /// Change one hex digit inside the value of `field=` on entry line `line` (0-based
+    /// among all lines of the file).
+    fn flip(text: &str, line: usize, field: &str) -> String {
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let l = &mut lines[line];
+        let at = l.find(&format!("{field}=")).expect("field") + field.len() + 1;
+        let c = l.as_bytes()[at];
+        let n = if c == b'0' { '1' } else { '0' };
+        l.replace_range(at..at + 1, &n.to_string());
+        let mut s = lines.join("\n");
+        s.push('\n');
+        s
+    }
+
+    #[test]
+    fn a_changed_digit_in_any_field_is_refused() {
+        let (a, _, _, _) = chain();
+        let t = a.to_text();
+        // line 0 magic, 1 vault-id, 2 start, 3 v1, 4 add-writer, 5 v2
+        for f in [
+            "sig", "by", "digest", "version", "prev", "size", "time", "modes", "file", "to",
+            "entry",
+        ] {
+            let bad = flip(&t, 5, f);
+            assert_ne!(bad, t, "{f}");
+            assert!(reparse(&bad).is_err(), "flip in {f} must be refused");
+        }
+        let bad = flip(&t, 1, "vault-id");
+        assert!(reparse(&bad).is_err(), "vault-id flip must be refused");
+        let bad = flip(&t, 4, "key");
+        assert!(reparse(&bad).is_err(), "key flip must be refused");
+    }
+
+    #[test]
+    fn splice_reorder_and_cross_vault_copy_are_refused() {
+        let (a, _, _, _) = chain();
+        let t = a.to_text();
+        let lines: Vec<&str> = t.lines().collect();
+        // remove a middle entry
+        let mut cut: Vec<&str> = lines.clone();
+        cut.remove(4);
+        assert!(reparse(&(cut.join("\n") + "\n")).is_err());
+        // swap two entries
+        let mut sw = lines.clone();
+        sw.swap(3, 4);
+        assert!(reparse(&(sw.join("\n") + "\n")).is_err());
+        // an entry signed in another vault (same keys, same position)
+        let (b, _, _, _) = chain();
+        let other = b.to_text();
+        let mut mixed: Vec<&str> = lines.clone();
+        let ol: Vec<&str> = other.lines().collect();
+        mixed[3] = ol[3];
+        assert!(reparse(&(mixed.join("\n") + "\n")).is_err());
+        // a whole list moved to another vault id
+        let mut moved = lines.clone();
+        let vid = format!("vault-id={}", hex32(&[5u8; 32]));
+        moved[1] = &vid;
+        assert!(reparse(&(moved.join("\n") + "\n")).is_err());
+        // the last entry dropped is still a valid prefix: only a pin catches it
+        let short_t = lines[..5].join("\n") + "\n";
+        let r = reparse(&short_t).expect("prefix replays");
+        assert_eq!(check_pin(&r, None).expect("no pin"), PinCheck::NotCheckable);
+        let full = reparse(&t).expect("full");
+        let pin = hex32(&full.head());
+        assert!(check_pin(&r, Some(&pin)).is_err(), "cut-short list vs pin");
+        assert_eq!(check_pin(&full, Some(&pin)).expect("same"), PinCheck::Same);
+        let older = hex32(&full.hashes[2]);
+        assert_eq!(
+            check_pin(&full, Some(&older)).expect("ahead"),
+            PinCheck::Ahead(1)
+        );
+        assert!(check_pin(&full, Some("abc")).is_err(), "short pin refused");
+    }
+
+    #[test]
+    fn only_one_spelling_is_accepted() {
+        let (a, _, _, _) = chain();
+        let t = a.to_text();
+        assert!(reparse(&t.to_uppercase()).is_err());
+        assert!(reparse(&t.replace("entry=2 ", "entry=02 ")).is_err());
+        assert!(reparse(&t.replace("entry=2 ", "entry=+2 ")).is_err());
+        assert!(reparse(&t.replace(" op=start", "  op=start")).is_err());
+        assert!(reparse(&t.replace('\n', "\r\n")).is_err());
+        assert!(
+            reparse(t.trim_end_matches('\n')).is_err(),
+            "no final newline"
+        );
+        assert!(reparse(&format!("{t}\n")).is_err(), "blank line");
+        assert!(reparse(&format!("{t}# note\n")).is_err(), "unknown line");
+        assert!(reparse("sigil-access=2\n").is_err());
+        let long = format!("{t}entry=6 op=start{}\n", " x".repeat(600));
+        assert!(reparse(&long).is_err(), "over-long line");
+    }
+
+    #[test]
+    fn rights_are_checked_at_each_point() {
+        let (a, r, alice, bob) = chain();
+        let rita = id();
+        // a writer cannot change rights; a reader cannot add itself
+        assert!(append(&a, &r, Op::AddWriter(signer_key(&rita)), &bob).is_err());
+        assert!(append(&a, &r, Op::AddAdmin(signer_key(&rita)), &rita).is_err());
+        assert!(append(&a, &r, Op::AddWriter(signer_key(&rita)), &rita).is_err());
+        // a non-writer cannot sign a version
+        assert!(append(&a, &r, Op::Version(sv(3)), &rita).is_err());
+        // versions must go up
+        assert!(append(&a, &r, Op::Version(sv(2)), &bob).is_err());
+        let mut odd = sv(3);
+        odd.seal = "../x.sg1".into();
+        assert!(append(&a, &r, Op::Version(odd), &bob).is_err());
+        // removed writer cannot sign afterwards; its old version still verifies
+        let (a2, r2) = append(&a, &r, Op::RemoveWriter(signer_key(&bob)), &alice).expect("rm");
+        assert!(append(&a2, &r2, Op::Version(sv(3)), &bob).is_err());
+        assert!(r2.version(2).is_some());
+        // last admin cannot be removed; duplicates and unknown keys refused
+        assert!(append(&a2, &r2, Op::RemoveAdmin(signer_key(&alice)), &alice).is_err());
+        assert!(append(&a2, &r2, Op::AddWriter(signer_key(&alice)), &alice).is_err());
+        assert!(append(&a2, &r2, Op::RemoveWriter(signer_key(&rita)), &alice).is_err());
+        // weak and zero keys cannot hold a right
+        let mut small = [0u8; 32];
+        small[0] = 1; // the identity point: small order
+        assert!(!key_ok(&small));
+        assert!(!key_ok(&[0u8; 32]));
+        assert!(append(&a2, &r2, Op::AddWriter(small), &alice).is_err());
+        // a second start, or a list not beginning with start
+        assert!(append(&a2, &r2, Op::Start, &alice).is_err());
+    }
+
+    #[test]
+    fn hand_written_escalation_is_refused() {
+        // A reader signs its own add-writer entry and appends it by hand.
+        let (a, r, _, _) = chain();
+        let rita = id();
+        let e = signed_entry(&a, &r, Op::AddWriter(signer_key(&rita)), &rita);
+        let mut forged = a.clone();
+        forged.entries.push(e);
+        let msg = replay(&forged).expect_err("refused").to_string();
+        assert!(msg.contains("not an admin"), "{msg}");
+        let e = signed_entry(&a, &r, Op::Version(sv(3)), &rita);
+        let mut forged = a.clone();
+        forged.entries.push(e);
+        let msg = replay(&forged).expect_err("refused").to_string();
+        assert!(msg.contains("v3") && msg.contains("not a writer"), "{msg}");
+    }
+
+    #[test]
+    fn chart_must_match_the_signed_versions() {
+        let (_, r, _, _) = chain();
+        let v1 = sv(1);
+        let v2 = sv(2);
+        let mk = |v: &SignedVersion| -> (u32, String, Key, u64, u64, Option<Key>) {
+            (v.n, v.seal.clone(), v.digest, v.size, v.time, v.modes)
+        };
+        let rows = [mk(&v1), mk(&v2)];
+        let view = |rows: &[(u32, String, Key, u64, u64, Option<Key>)]| -> Vec<(u32, String, Key, u64, u64, Option<Key>)> {
+            rows.to_vec()
+        };
+        let as_chart = |rows: &[(u32, String, Key, u64, u64, Option<Key>)]| -> Result<()> {
+            let cvs: Vec<ChartVersion<'_>> = rows
+                .iter()
+                .map(|(n, s, d, z, t, m)| ChartVersion {
+                    n: *n,
+                    seal: s,
+                    digest: d,
+                    size: *z,
+                    time: *t,
+                    modes: m.as_ref(),
+                })
+                .collect();
+            check_chart(&r, &cvs, rows.last().map_or(0, |x| x.0))
+        };
+        as_chart(&rows).expect("matches");
+        // unsigned extra version
+        let mut extra = view(&rows);
+        extra.push((3, "v3.sg1".into(), [1u8; 32], 1, 1, None));
+        assert!(as_chart(&extra)
+            .unwrap_err()
+            .to_string()
+            .contains("v3 is not signed"));
+        // missing signed version
+        assert!(as_chart(&rows[..1]).is_err());
+        // changed digest / size / time / modes
+        for k in 0..4 {
+            let mut ch = view(&rows);
+            match k {
+                0 => ch[1].2[0] ^= 1,
+                1 => ch[1].3 += 1,
+                2 => ch[1].4 += 1,
+                _ => ch[1].5 = None,
+            }
+            assert!(as_chart(&ch).is_err(), "change {k}");
+        }
+        // tip not the newest signed version
+        let cvs: Vec<ChartVersion<'_>> = rows
+            .iter()
+            .map(|(n, s, d, z, t, m)| ChartVersion {
+                n: *n,
+                seal: s,
+                digest: d,
+                size: *z,
+                time: *t,
+                modes: m.as_ref(),
+            })
+            .collect();
+        assert!(check_chart(&r, &cvs, 1).is_err());
+    }
+
+    #[test]
+    fn recipients_digest_ignores_order_only() {
+        let a = id().public();
+        let b = id().public();
+        assert_eq!(
+            recipients_digest(&[a.clone(), b.clone()]),
+            recipients_digest(&[b.clone(), a.clone()])
+        );
+        assert_ne!(recipients_digest(&[a.clone()]), recipients_digest(&[a, b]));
+        assert_ne!(recipients_digest(&[]), [0u8; 32]);
+    }
+
+    #[test]
+    fn load_refuses_odd_files() {
+        let d = crate::test_tmp::scratch("access-load");
+        assert!(load(&d).expect("none").is_none());
+        fs::create_dir(d.join(ACCESS_NAME)).expect("dir");
+        assert!(load(&d).is_err(), "a folder named ACCESS");
+        fs::remove_dir(d.join(ACCESS_NAME)).expect("rm");
+        fs::write(d.join(ACCESS_NAME), [0xffu8, 0xfe]).expect("w");
+        assert!(load(&d).is_err(), "not UTF-8");
+        let f = fs::File::create(d.join(ACCESS_NAME)).expect("f");
+        f.set_len(MAX_ACCESS_BYTES + 1).expect("len");
+        assert!(load(&d).is_err(), "too large");
+        let (a, _, _, _) = chain();
+        write(&d, &a).expect("write");
+        let back = load(&d).expect("load").expect("some");
+        assert_eq!(back.to_text(), a.to_text());
+        assert!(!d.join(format!("{ACCESS_NAME}.part")).exists());
+    }
+}

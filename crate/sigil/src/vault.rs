@@ -904,6 +904,31 @@ pub fn tip_seal_path(path: &Path) -> Result<(PathBuf, u32)> {
     Ok((seal, chart.tip))
 }
 
+/// SHA-256 of what `sigil mend` would rebuild from a damaged seal (written to a scratch
+/// file beside it, then removed). `None` when it cannot be mended. Nothing is decrypted.
+fn mended_hash(seal: &Path) -> Option<[u8; 32]> {
+    let tmp = crate::folder::scratch_beside(seal, "check");
+    let mended = if crate::folder::is_sealed_dir_pack(seal) {
+        crate::folder::mend_sealed_dir(seal, &tmp, true).is_ok()
+    } else if crate::folder::is_plain_dir_pack(seal) {
+        crate::folder::mend_plain_dir(seal, &tmp, true).is_ok()
+    } else if crate::work::is_work_pack(seal) {
+        crate::work::mend_pack_path(seal, &tmp, true).is_ok()
+    } else {
+        fs::read(seal)
+            .ok()
+            .and_then(|raw| mend_bytes_ex(&raw, true).ok())
+            .is_some_and(|(healed, _)| fs::write(&tmp, healed).is_ok())
+    };
+    let h = if mended {
+        crate::sha256_path(&tmp).ok()
+    } else {
+        None
+    };
+    let _ = fs::remove_file(&tmp);
+    h
+}
+
 /// In a vault with write rights, a version's seal file must be the one its writer signed,
 /// or repair to it (repair rebuilds the same bytes). Nothing to check without write rights.
 fn check_signed_seal(chart: &Chart, entry: &VersionEntry, seal: &Path) -> Result<()> {
@@ -922,11 +947,8 @@ fn check_signed_seal(chart: &Chart, entry: &VersionEntry, seal: &Path) -> Result
     if crate::sha256_path(seal)? == want {
         return Ok(());
     }
-    let raw = fs::read(seal).map_err(|e| crate::Error::Msg(e.to_string()))?;
-    if let Ok((healed, _)) = mend_bytes_ex(&raw, true) {
-        if sha256(&healed) == want {
-            return Ok(());
-        }
+    if mended_hash(seal) == Some(want) {
+        return Ok(());
     }
     Err(crate::Error::Msg(format!(
         "v{}: the seal file is not the one its writer signed (replaced, or damaged beyond \
