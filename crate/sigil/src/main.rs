@@ -651,8 +651,9 @@ enum Cmd {
         /// write one that fails, never overwrite. Unconfirmed names go under
         /// recovered-names/, taken names get .salvaged-N. Writes <output>.salvage-report.txt
         /// and lists restored / renamed / lost. Exit 0 all saved, 7 some saved (something
-        /// lost or renamed), 2 nothing saved, 130 Ctrl-C.
-        #[arg(long, conflicts_with_all = ["repair", "only", "star", "from_mb", "to_mb", "json"])]
+        /// lost or renamed), 2 nothing saved, 130 Ctrl-C. With --json the report is one
+        /// JSON line on stdout.
+        #[arg(long, conflicts_with_all = ["repair", "only", "star", "from_mb", "to_mb"])]
         salvage: bool,
         /// With --salvage: stop after this many seconds and report what was not tried
         /// (default: no time limit)
@@ -3958,13 +3959,15 @@ fn report_skips(
 }
 
 /// `sigil unseal --salvage`: save what passes its own checks from a damaged Tome, print
-/// a bounded summary on stderr, and exit 0 (all saved under their names), 7 (something
-/// written, something lost or renamed, or a limit stopped it) or 2 (nothing saved).
+/// a bounded summary on stderr (with `json`, also the whole report as one JSON line on
+/// stdout), and exit 0 (all saved under their names), 7 (something written, something
+/// lost or renamed, or a limit stopped it), 2 (nothing saved) or 130 (Ctrl-C).
 fn run_salvage(
     input: &Path,
     output: &Path,
     opts: &sigil::SalvageOpts<'_>,
     mds: &str,
+    json: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if output.as_os_str() == "-" {
         return Err("--salvage writes a folder; give -o a folder path, not -".into());
@@ -4016,11 +4019,21 @@ fn run_salvage(
             .map(|p| format!("  (report: {})", p.display()))
             .unwrap_or_default()
     );
+    let code = if code != 0 && sigil::repair_ctl::stop_requested() {
+        130
+    } else {
+        code
+    };
+    if json {
+        // The whole report is the result: print it here (main prints nothing more).
+        use std::io::Write;
+        let mut so = std::io::stdout().lock();
+        let _ = writeln!(so, "{}", report.json(input, output, code));
+        let _ = so.flush();
+        std::process::exit(code);
+    }
     if code == 0 {
         return Ok(());
-    }
-    if sigil::repair_ctl::stop_requested() {
-        std::process::exit(130);
     }
     std::process::exit(code);
 }
@@ -5577,6 +5590,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         max_secs,
                     },
                     mds_be.name(),
+                    json,
                 );
             }
             let to_stdout = output.as_os_str() == "-";

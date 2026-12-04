@@ -122,6 +122,65 @@ impl SalvageReport {
         }
     }
 
+    /// Members the Tome lists that are not in `outcomes` (not tried when a limit stopped
+    /// the run, otherwise no data was found for them). Counted in [`Self::lost`].
+    pub fn missing(&self) -> usize {
+        self.listed_count
+            .map_or(0, |n| (n as usize).saturating_sub(self.outcomes.len()))
+    }
+
+    /// Machine-readable report: one JSON line (no newline) in the `--json` house shape
+    /// (`ok`, `cmd`, `exit`). `exit` is the process exit code the caller will use. Names
+    /// are escaped (quotes, backslashes, control characters); paths are read lossily.
+    pub fn json(&self, input: &Path, dest: &Path, exit: i32) -> String {
+        use crate::doctor::json_str as q;
+        let opt = |s: Option<&str>| s.map_or("null".to_string(), q);
+        let missing = self.missing();
+        let (not_tried, not_found) = if self.stopped.is_some() {
+            (missing, 0)
+        } else {
+            (0, missing)
+        };
+        let mut items = Vec::with_capacity(self.outcomes.len());
+        for o in &self.outcomes {
+            items.push(match o {
+                Outcome::Restored { path } => format!(
+                    "{{\"status\":\"restored\",\"name\":{},\"path\":{}}}",
+                    q(path),
+                    q(path)
+                ),
+                Outcome::Renamed { listed, path, why } => format!(
+                    "{{\"status\":\"renamed\",\"name\":{},\"path\":{},\"reason\":{}}}",
+                    opt(listed.as_deref()),
+                    q(path),
+                    q(why)
+                ),
+                Outcome::Lost { label, why } => format!(
+                    "{{\"status\":\"lost\",\"name\":{},\"path\":null,\"reason\":{}}}",
+                    q(label),
+                    q(why)
+                ),
+            });
+        }
+        let notes: Vec<String> = self.notes.iter().map(|n| q(n)).collect();
+        format!(
+            "{{\"ok\":{},\"cmd\":\"unseal\",\"salvage\":true,\"exit\":{exit},\"input\":{},\"output\":{},\"restored\":{},\"renamed\":{},\"lost\":{},\"listed\":{},\"names_checked\":{},\"stopped\":{},\"not_tried\":{not_tried},\"not_found\":{not_found},\"report\":{},\"items\":[{}],\"notes\":[{}]}}",
+            exit == 0,
+            q(&input.to_string_lossy()),
+            q(&dest.to_string_lossy()),
+            self.restored(),
+            self.renamed(),
+            self.lost(),
+            self.listed_count
+                .map_or("null".to_string(), |n| n.to_string()),
+            self.list_checked,
+            opt(self.stopped.as_deref()),
+            opt(self.report_path.as_ref().map(|p| p.to_string_lossy()).as_deref()),
+            items.join(","),
+            notes.join(",")
+        )
+    }
+
     /// Human report (also the report file's contents).
     pub fn text(&self, input: &Path, dest: &Path) -> String {
         let mut s = String::new();
@@ -170,9 +229,7 @@ impl SalvageReport {
                 )),
             }
         }
-        let missing = self
-            .listed_count
-            .map_or(0, |n| (n as usize).saturating_sub(self.outcomes.len()));
+        let missing = self.missing();
         if missing > 0 {
             s.push_str(&format!(
                 "lost      {} the Tome lists: no data found for them\n",
@@ -1345,5 +1402,85 @@ mod tests {
             why: "x".into(),
         };
         assert_eq!(r.exit_code(), 7, "renamed");
+    }
+
+    #[test]
+    fn json_report_escapes_hostile_names_and_counts() {
+        let hostile = "q\"b\\c\nd\u{1}e\u{1b}";
+        let r = SalvageReport {
+            outcomes: vec![
+                Outcome::Restored {
+                    path: hostile.into(),
+                },
+                Outcome::Renamed {
+                    listed: None,
+                    path: "recovered-names/0002-x".into(),
+                    why: "name not confirmed".into(),
+                },
+                Outcome::Lost {
+                    label: "b\"\t".into(),
+                    why: "failed its checks".into(),
+                },
+            ],
+            listed_count: Some(5),
+            list_checked: false,
+            stopped: Some("time limit of 1 s reached (--max-secs)".into()),
+            notes: vec!["n\r".into()],
+            report_path: Some(PathBuf::from("o.salvage-report.txt")),
+        };
+        let j = r.json(Path::new("t.sg1"), Path::new("o"), r.exit_code());
+        assert!(!j.contains('\n') && !j.contains('\u{1}') && !j.contains('\u{1b}'));
+        assert!(j.starts_with("{\"ok\":false,\"cmd\":\"unseal\",\"salvage\":true,\"exit\":7,"));
+        assert!(
+            j.contains(r#"{"status":"restored","name":"q\"b\\c\nd\u0001e\u001b","path":"q\"b\\c\nd\u0001e\u001b"}"#),
+            "{j}"
+        );
+        assert!(j.contains(r#"{"status":"renamed","name":null,"path":"recovered-names/0002-x","reason":"name not confirmed"}"#), "{j}");
+        assert!(
+            j.contains(
+                r#"{"status":"lost","name":"b\"\t","path":null,"reason":"failed its checks"}"#
+            ),
+            "{j}"
+        );
+        assert!(
+            j.contains(r#""restored":1,"renamed":1,"lost":3,"listed":5,"names_checked":false"#),
+            "{j}"
+        );
+        assert!(
+            j.contains(
+                r#""stopped":"time limit of 1 s reached (--max-secs)","not_tried":2,"not_found":0"#
+            ),
+            "{j}"
+        );
+        assert!(
+            j.contains(r#""report":"o.salvage-report.txt""#) && j.ends_with(r#""notes":["n\r"]}"#),
+            "{j}"
+        );
+        // Balanced braces / brackets outside strings: one well-formed object.
+        let (mut depth, mut in_str, mut esc) = (0i32, false, false);
+        for c in j.chars() {
+            match (in_str, esc, c) {
+                (true, true, _) => esc = false,
+                (true, false, '\\') => esc = true,
+                (true, false, '"') => in_str = false,
+                (false, _, '"') => in_str = true,
+                (false, _, '{' | '[') => depth += 1,
+                (false, _, '}' | ']') => depth -= 1,
+                _ => {}
+            }
+            assert!(depth >= 0, "{j}");
+        }
+        assert_eq!((depth, in_str), (0, false), "{j}");
+        let clean = SalvageReport {
+            outcomes: vec![Outcome::Restored { path: "a".into() }],
+            listed_count: Some(1),
+            ..Default::default()
+        };
+        let j = clean.json(Path::new("t.sg1"), Path::new("o"), 0);
+        assert!(
+            j.contains(r#""ok":true"#)
+                && j.contains(r#""stopped":null,"not_tried":0,"not_found":0,"report":null"#),
+            "{j}"
+        );
     }
 }

@@ -4,6 +4,13 @@
 
 ### Commands
 
+- `sigil unseal --salvage` now takes `--json`: one JSON line on stdout with the input,
+  output folder, restored / renamed / lost counts, each file (status, listed name, saved
+  path, reason), whether a limit or Ctrl-C stopped it and how many listed files were not
+  tried, the report file and the exit code. Exit codes (0, 7, 2, 130), the report file
+  and the text output are unchanged; a refusal before salvage starts is the usual
+  `"ok":false` error line.
+
 - The health-check command is now `sigil detect`. The old name `doctor` still works
   as a hidden alias (same behaviour and exit codes), so existing scripts and scheduled
   jobs keep running. It is not listed in `sigil --help`. The report's first line starts

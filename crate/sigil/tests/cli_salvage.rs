@@ -481,3 +481,175 @@ fn a_lone_chunk_of_a_big_member_is_never_written_as_saved() {
     }
     assert!(runs >= 10, "{runs}");
 }
+
+/// One well-formed JSON object on one line: balanced outside strings, no raw control
+/// characters (every one escaped).
+fn one_json_line(o: &Output) -> String {
+    let s = String::from_utf8(o.stdout.clone()).expect("utf-8 stdout");
+    assert!(s.ends_with('\n') && s.matches('\n').count() == 1, "{s:?}");
+    let j = s.trim_end().to_string();
+    assert!(!j.chars().any(|c| (c as u32) < 0x20), "{j:?}");
+    let (mut depth, mut in_str, mut esc) = (0i32, false, false);
+    for c in j.chars() {
+        match (in_str, esc, c) {
+            (true, true, _) => esc = false,
+            (true, false, '\\') => esc = true,
+            (true, false, '"') => in_str = false,
+            (false, _, '"') => in_str = true,
+            (false, _, '{' | '[') => depth += 1,
+            (false, _, '}' | ']') => depth -= 1,
+            _ => {}
+        }
+        assert!(depth >= 0, "{j}");
+    }
+    assert_eq!((depth, in_str), (0, false), "{j}");
+    assert!(j.starts_with('{') && j.ends_with('}'), "{j}");
+    j
+}
+
+#[test]
+fn salvage_json_reports_one_line_with_the_same_exit_codes() {
+    let d = common::scratch("salvage-json");
+    let mut want = src(&d);
+    // A hostile member name: quote, newline and a control character (a backslash is a
+    // path separator to Inscribe, so the output folder name carries one instead).
+    #[cfg(unix)]
+    {
+        let hostile = "q\"b\nd\u{1}e";
+        std::fs::write(d.join("src").join(hostile), b"h").expect("w");
+        want.insert(hostile.to_string(), b"h".to_vec());
+    }
+    seal(&d, "v3.sg1", &[], false);
+    // Clean: exit 0, every file restored; text mode keeps stdout empty.
+    let out = "o\\x";
+    let o = sigil(&d, &["unseal", "--salvage", "--json", "v3.sg1", "-o", out]);
+    assert_eq!(code(&o), 0, "{}", text(&o));
+    let j = one_json_line(&o);
+    assert!(
+        j.starts_with(
+            r#"{"ok":true,"cmd":"unseal","salvage":true,"exit":0,"input":"v3.sg1","output":"o\\x","#
+        ),
+        "{j}"
+    );
+    let n = want.len();
+    assert!(
+        j.contains(&format!(
+            r#""restored":{n},"renamed":0,"lost":0,"listed":{n},"#
+        )),
+        "{j}"
+    );
+    assert!(
+        j.contains(
+            r#""stopped":null,"not_tried":0,"not_found":0,"report":"o\\x.salvage-report.txt""#
+        ),
+        "{j}"
+    );
+    assert!(
+        j.contains(r#"{"status":"restored","name":"a.txt","path":"a.txt"}"#),
+        "{j}"
+    );
+    #[cfg(unix)]
+    assert!(j.contains(r#""name":"q\"b\nd\u0001e""#), "{j}");
+    assert_eq!(tree(&d.join(out)), want);
+    assert!(d.join("o\\x.salvage-report.txt").is_file());
+    let o = sigil(&d, &["unseal", "--salvage", "v3.sg1", "-o", "plain"]);
+    assert_eq!(code(&o), 0, "{}", text(&o));
+    assert!(o.stdout.is_empty(), "text mode stays on stderr");
+
+    // Damaged (a Ward missing): exit 7, the lost member listed with its reason.
+    seal(
+        &d,
+        "w.sg1",
+        &["--ward", "a.txt=wpw", "--ward-names-visible"],
+        false,
+    );
+    let o = sigil(&d, &["unseal", "--salvage", "--json", "w.sg1", "-o", "o7"]);
+    assert_eq!(code(&o), 7, "{}", text(&o));
+    let j = one_json_line(&o);
+    assert!(
+        j.starts_with(r#"{"ok":false,"cmd":"unseal","salvage":true,"exit":7,"#),
+        "{j}"
+    );
+    assert!(
+        j.contains(r#"{"status":"lost","name":"a.txt","path":null,"reason":"#),
+        "{j}"
+    );
+    assert!(
+        j.contains(&format!(r#""restored":{},"renamed":0,"lost":1,"#, n - 1)),
+        "{j}"
+    );
+    assert!(
+        !d.join("o7/a.txt").exists(),
+        "a file that fails its checks is never written"
+    );
+    assert!(d.join("o7.salvage-report.txt").is_file());
+
+    // Nothing saved: exit 2.
+    seal(&d, "v2.sg1", &["--pass", "pw"], false);
+    let raw = std::fs::read(d.join("v2.sg1")).expect("r");
+    std::fs::write(d.join("cut.sg1"), &raw[..raw.len() / 2]).expect("w");
+    let o = sigil(
+        &d,
+        &[
+            "unseal",
+            "--salvage",
+            "--json",
+            "cut.sg1",
+            "-o",
+            "half",
+            "--pass",
+            "pw",
+        ],
+    );
+    assert_eq!(code(&o), 2, "{}", text(&o));
+    let j = one_json_line(&o);
+    assert!(
+        j.contains(r#""exit":2,"#) && j.contains(r#""restored":0,"renamed":0,"#),
+        "{j}"
+    );
+    assert!(tree(&d.join("half")).is_empty());
+
+    // A limit: says it stopped and how many listed files were not tried.
+    let o = sigil(
+        &d,
+        &[
+            "unseal",
+            "--salvage",
+            "--json",
+            "v3.sg1",
+            "-o",
+            "lim",
+            "--max-secs",
+            "0",
+        ],
+    );
+    let j = one_json_line(&o);
+    assert!(j.contains(&format!(r#""exit":{},"#, code(&o))), "{j}");
+    assert!(
+        j.contains(r#""stopped":"time limit of 0 s reached (--max-secs)"#),
+        "{j}"
+    );
+    assert!(
+        j.contains(&format!(r#""not_tried":{n},"not_found":0,"#)),
+        "{j}"
+    );
+
+    // Refused before it starts: the usual --json error line, nothing written.
+    for (args, gone) in [
+        (vec!["-o", "-"], "-"),
+        (vec!["-o", "m", "--mds", "cauchy"], "m"),
+    ] {
+        let mut a = vec!["unseal", "--salvage", "--json", "v3.sg1"];
+        a.extend_from_slice(&args);
+        let o = sigil(&d, &a);
+        assert_eq!(code(&o), 1, "{}", text(&o));
+        let j = one_json_line(&o);
+        assert!(
+            j.starts_with(r#"{"ok":false,"cmd":"unseal","exit":1,"error":"#),
+            "{j}"
+        );
+        if gone != "-" {
+            assert!(!d.join(gone).exists());
+        }
+    }
+}

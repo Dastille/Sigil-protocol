@@ -337,7 +337,8 @@ Two opt-in shortcuts use the same repair (plain `unseal` stays strict by default
   name the list gives it. Exit 0 when every file came back under its own name, 7 when
   something was saved but something was lost or renamed, 2 when nothing could be saved.
   `--max-secs N` stops after N seconds and reports what was not tried (no limit by
-  default); Ctrl-C stops the same way (exit 130).
+  default); Ctrl-C stops the same way (exit 130). `--json` prints the report as one JSON
+  line on stdout (see below); the report file is still written.
 - `sigil detect --scrub DIR` checks every `.sg1` in a folder, repairs flipped bits, and
   rewrites a Sigil only when the hash tree and file hash match. It also checks Frost Rune /
   scatter piece files (`.sgp`) with the same verification as `sigil scry` on a piece (header
@@ -962,7 +963,15 @@ constellation or vault folder is refused with a pointer to `log ls --json` / `de
 SHA-256, `tip_size`); `vault versions --json` adds `"chart"` (`versions` with `n`, `seal`,
 `sha256`, `size`, `time`; `recipients` is a count). `gc --json` and `tidy --json` add
 `"report"` (items / moved files, bytes, `apply` / `dry_run`); `sign --json` adds
-`"attestation"` (the `.sig` path).
+`"attestation"` (the `.sig` path). `unseal --salvage --json` prints its report instead
+of the plain `ok` line, with the same exit codes (0, 7, 2, 130; `"ok"` is true only for 0):
+`"salvage":true`, `"input"`, `"output"` (the folder), `"restored"`, `"renamed"`, `"lost"`,
+`"listed"` (the Tome's own count, or null), `"names_checked"`, `"stopped"` (why a limit or
+Ctrl-C stopped it, else null), `"not_tried"` / `"not_found"` (listed files with no entry in
+`"items"`), `"report"` (the report file), `"notes"`, and `"items"`: one per file with
+`"status"` (`restored`, `renamed`, `lost`), `"name"` (the listed name, or null), `"path"`
+(where it was written, or null) and, for renamed or lost, `"reason"`. A refusal before it
+starts (`-o -`, no `-o`, a non-default `--mds`) is the usual `"ok":false` error line.
 
 Also with `--json`: `constellation add` (`added`, `linked`, `skipped`, `replaced`,
 `new_bytes`), `constellation scry` (`report`; not recoverable is `ok:false`, exit 2),
