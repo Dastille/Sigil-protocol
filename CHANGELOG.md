@@ -11,6 +11,14 @@
   groups (a role key sealed to its members). No `.sg1` or Tome layout change. See
   `docs/PER-FILE-READERS.md`.
 
+- Per-file readers inside a folder vault with write rights: an admin runs
+  `sigil vault access DIR --add-reader PATH=KEY` (signed into `ACCESS`; `--remove-reader`
+  ends it), and versions committed afterwards seal the files under `PATH` to `KEY` as well
+  as to the owners. `sigil vault restore DIR --mine -o OUT` writes the files your keys open
+  into a new folder and lists the rest as locked (exit 7). A scope that matches no file, a
+  non-admin, or an edited entry is refused. Vaults without scopes are unchanged. No `.sg1`
+  change. See `docs/PER-FILE-READERS.md`.
+
 - New `sigil selftest` (working name): checks the installed copy with published test vectors
   (SHA-256, AES-256-GCM, Ed25519, X25519), Reed-Solomon parity and every 12-of-16 and
   8-of-16 piece set, a seal / check / open / repair round trip in every mode and three

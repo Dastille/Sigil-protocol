@@ -229,9 +229,10 @@ pub use vault::{
     commit_from_export_ex as vault_commit_from_export_ex, export as vault_export,
     format_recipients as vault_format_recipients, get_recipients as vault_get_recipients,
     remove_version as vault_remove_version, restore_ex as vault_restore_ex,
-    set_recipients as vault_set_recipients, track_ex as vault_track_ex,
-    track_shared as vault_track_shared, tree_digest as vault_tree_digest,
-    ChartKind as VaultChartKind, RemoveVersionReport as VaultRemoveVersionReport,
+    restore_mine as vault_restore_mine, set_recipients as vault_set_recipients,
+    track_ex as vault_track_ex, track_shared as vault_track_shared,
+    tree_digest as vault_tree_digest, ChartKind as VaultChartKind,
+    RemoveVersionReport as VaultRemoveVersionReport,
 };
 pub use vault::{
     commit as vault_commit, commit_from_export as vault_commit_from_export,

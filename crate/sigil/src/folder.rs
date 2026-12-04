@@ -869,7 +869,7 @@ fn all_readers(
 
 /// True when `path` (a `--for` path: one file, or a folder with or without a trailing
 /// `/`) covers the member `rel`.
-fn covers(path: &str, rel: &str) -> bool {
+pub(crate) fn covers(path: &str, rel: &str) -> bool {
     let p = path.trim().trim_start_matches("./").trim_end_matches('/');
     !p.is_empty() && (rel == p || rel.starts_with(&format!("{p}/")))
 }
