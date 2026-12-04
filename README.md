@@ -388,6 +388,40 @@ What you can try:
   - If it is kept in a Vault, restore an earlier version: sigil vault versions <vault>, then sigil vault restore --version <N> <vault>
 ```
 
+### Cross-chunk repair for large files (opt-in)
+
+A file larger than one part (4 MiB by default) is stored as a row of parts, and by default
+each part can only be repaired from its own spare bytes. `sigil seal --cross-chunk-repair FILE`
+spends the same bytes on repair data that reaches across all parts instead, stored inside the
+same `.sg1`. The stored file is never larger than the default seal (for example 50,547,712
+against 50,702,692 bytes for a 38,000,000-byte file in Reflection mode). `unseal`, `mend`,
+`scry` and `verify` use it automatically, and `mend` writes the file back exactly as sealed:
+
+```
+$ sigil seal --cross-chunk-repair -o film.sg1 film.mp4
+$ sigil scry film.sg1
+SIGIL · Reflection                           ✔ label checks out
+───────────────────────────────────────────────────────────────
+lock     none
+
+file     film.mp4 · 10 parts                           38.2 MiB
+repair   cross-chunk · 52 needed · 16 spare per group of slices
+$ sigil mend torn.sg1        # 10% of the file overwritten
+mended large-file Sigil torn.sg1 → torn.mended.sg1 (cross-chunk repair rebuilt 10398 damaged 512-byte blocks; 10 parts verified, part list ok)
+```
+
+Measured on a 38 MB random file, a 4.4 MB MP3 and a 39 MB MP4 in both modes, against RAR 7.12
+recovery records and PAR2 0.8.1 using the same number of stored bytes (up to 4 seeds per
+damage): exact repairs in 562 of 576 trials, against 406 for the default layout, 473 for PAR2
+(best of three block counts) and 316 for RAR, with no wrong output from any tool. Heavier damage
+(2–5% of bytes flipped, one 25–30% burst): 72 of 120, against 7, 36 and 25.
+{BIG_README}
+It is off by default and the default layout is unchanged. Builds without it (such as v0.9.0)
+refuse these files and write nothing. Limits: Reflection mode cannot rebuild one loss larger
+than about a quarter of the file (Seal mode, at its larger size, can); folders and files of one
+part are refused. Method, all tables and limits:
+[docs/CROSS-CHUNK-REPAIR.md](docs/CROSS-CHUNK-REPAIR.md).
+
 ### Exit codes
 
 Every command ends with one of these codes, so scripts and scheduled jobs can tell what
