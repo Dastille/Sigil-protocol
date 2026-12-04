@@ -1041,6 +1041,32 @@ enum Cmd {
         #[arg(long)]
         keep: bool,
     },
+    /// Split a key file into shares: any NEED of them rebuild it, fewer reveal nothing.
+    /// Works on any key file (an identity .sgk, a passphrase file, a raw key). Each share is a
+    /// small private text file; give each one to a different person or place.
+    Keysplit {
+        /// The key file to split (at most 4096 bytes); it is not changed
+        key: PathBuf,
+        /// How many shares rebuild the key
+        #[arg(long, default_value_t = 3)]
+        need: u8,
+        /// How many shares to make (at most 16)
+        #[arg(long, default_value_t = 5)]
+        of: u8,
+        /// Folder for the shares (default: the key's folder). Existing files are never replaced
+        #[arg(short, long, value_name = "FOLDER")]
+        output: Option<PathBuf>,
+    },
+    /// Rebuild a key file from shares made by `sigil keysplit`. Refuses too few shares,
+    /// shares of different splits, a damaged share and a forged one; writes nothing then.
+    Keyjoin {
+        /// The share files (at least as many as the split needs)
+        #[arg(required = true, value_name = "SHARES")]
+        shares: Vec<PathBuf>,
+        /// Where to write the rebuilt key (a new file, owner-only)
+        #[arg(short, long)]
+        output: PathBuf,
+    },
     /// Write an identity key. Default: modern .sgk (X25519 encrypt-to + Ed25519 attest).
     /// Use --legacy / --attest-only for the old raw 32-byte Ed25519/Talisman seed.
     Keygen {
@@ -6815,6 +6841,78 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let wards = parse_wards(&ward, &ward_file, false)?;
             run_open_keys(&input, pass.as_deref(), &wards, &only, keep, &identities)
                 .map_err(|e| open_failure(&input, e.into()))?;
+        }
+        Cmd::Keysplit {
+            key,
+            need,
+            of,
+            output,
+        } => {
+            let secret = sigil::keysplit::read_key_file(&key)?;
+            let shares = sigil::keysplit::split(&secret, need, of)?;
+            drop(secret);
+            let dir = match output {
+                Some(d) => d,
+                None => key
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from(".")),
+            };
+            let stem = key
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "key".into());
+            let paths: Vec<PathBuf> = shares
+                .iter()
+                .map(|s| dir.join(format!("{stem}.share-{}-of-{of}", s.number)))
+                .collect();
+            if let Some(p) = paths.iter().find(|p| p.exists()) {
+                return Err(format!("{} already exists; nothing was written", p.display()).into());
+            }
+            let mut written: Vec<&PathBuf> = Vec::new();
+            for (s, p) in shares.iter().zip(&paths) {
+                if let Err(e) = sigil::keysplit::write_new_private(p, s.to_text().as_bytes()) {
+                    for w in &written {
+                        let _ = fs::remove_file(w);
+                    }
+                    return Err(format!("{e}; no shares were kept").into());
+                }
+                written.push(p);
+            }
+            say!("SIGIL · Key split");
+            say!(
+                "{of} shares written: any {need} rebuild the key, {} or fewer reveal nothing.",
+                need - 1
+            );
+            for p in &paths {
+                say!("  {}", p.display());
+            }
+            say!("Give each share to a different person or place, and keep each one private.");
+        }
+        Cmd::Keyjoin { shares, output } => {
+            if shares.len() > usize::from(sigil::keysplit::MAX_SHARES) {
+                return Err(format!(
+                    "at most {} shares can be joined",
+                    sigil::keysplit::MAX_SHARES
+                )
+                .into());
+            }
+            let mut parsed = Vec::with_capacity(shares.len());
+            for p in &shares {
+                parsed.push(
+                    sigil::keysplit::read_share_file(p)
+                        .map_err(|e| format!("{}: {e}; nothing was written", p.display()))?,
+                );
+            }
+            let secret = sigil::keysplit::join(&parsed)?;
+            sigil::keysplit::write_new_private(&output, &secret)?;
+            say!("SIGIL · Key join");
+            say!(
+                "Rebuilt the key from {} shares → {}",
+                parsed.len(),
+                output.display()
+            );
         }
         Cmd::Keygen {
             output,

@@ -34,6 +34,7 @@ mod header;
 pub mod identify;
 pub mod input_check;
 mod keys;
+pub mod keysplit;
 mod kit;
 pub mod logo;
 mod mds;
