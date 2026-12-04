@@ -102,8 +102,8 @@ Points worth naming:
   bytes this is an information limit, not a decoder limit. Seal mode (about 1.5 times the
   size) repaired all of these. Reflection also fails at 5e-2 bit rot (0 of 12; every other tool
   0 too).
-* The full per-row tables are in the measurement receipts (`tables-final.md`); the damage
-  script and harness are listed there too.
+* The per-row tables and the damage harness were kept with the measurement run and are not
+  part of this repository; the totals above are what they add up to.
 
 ## Time and memory
 
