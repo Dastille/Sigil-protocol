@@ -148,7 +148,8 @@ name gets `.salvaged-1`). The list of what was restored, renamed and lost is wri
 made by an older version), the file goes into `rescued/recovered-names/` with the start of
 its name, and the report shows the name the list gave it. Result code 0 means every file
 came back under its own name, 7 means some did and some did not, 2 means nothing could be
-saved.
+saved. For scripts, `--json` prints the same report as one JSON line (counts, and each file
+with its status, name, saved path and reason); the result codes are the same.
 
 ## Two damaged copies can rescue each other
 
