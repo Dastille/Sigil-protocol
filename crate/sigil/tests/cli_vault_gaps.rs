@@ -469,3 +469,39 @@ fn a_passphrase_vault_is_checked_with_pass_file() {
     ok(&d, &["vault", "status", "p", "--pass-file", "pw"]);
     ok(&d, &["vault", "versions", "p", "--pass-file", "pw"]);
 }
+
+#[test]
+fn a_refused_export_removes_the_files_it_wrote() {
+    // sam reads docs/ and photos/, not notes.txt. In path order docs/plan.md comes before notes.txt, so the
+    // export opens one file before it meets a locked one; that file must not be left behind.
+    let d = setup("vg-partial");
+    ok(
+        &d,
+        &[
+            "vault",
+            "access",
+            "team",
+            "--add-reader",
+            "docs=sam.sgk.pub",
+            "--identity",
+            "alice.sgk",
+        ],
+    );
+    fs::write(d.join("team/docs/plan.md"), b"plan v2\n").expect("w");
+    ok(&d, &["vault", "commit", "team", "--identity", "alice.sgk"]);
+    let o = run(
+        &d,
+        &[
+            "mount",
+            "team",
+            "view",
+            "--vault",
+            "--export-dir",
+            "m",
+            "--identity",
+            "sam.sgk",
+        ],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(snap(&d.join("m")).is_empty(), "files left behind");
+}

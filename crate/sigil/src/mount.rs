@@ -548,25 +548,38 @@ impl VaultFs {
         let mut n = 0u32;
         // Files this export wrote.
         let mut created: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for (path, ino) in &self.by_path {
-            if path.is_empty() {
-                continue;
-            }
-            let node = &self.nodes[ino];
-            let out = dest.join(path);
-            match &node.kind {
-                NodeKind::Dir => {
-                    fs::create_dir_all(&out).map_err(|e| crate::Error::Msg(e.to_string()))?;
+        // In path order, so a run is the same every time.
+        let mut entries: Vec<(&String, &u64)> = self.by_path.iter().collect();
+        entries.sort_unstable();
+        let write_all = || -> Result<()> {
+            for (path, ino) in entries {
+                if path.is_empty() {
+                    continue;
                 }
-                NodeKind::File { .. } => {
-                    if let Some(parent) = out.parent() {
-                        fs::create_dir_all(parent).map_err(|e| crate::Error::Msg(e.to_string()))?;
+                let node = &self.nodes[ino];
+                let out = dest.join(path);
+                match &node.kind {
+                    NodeKind::Dir => {
+                        fs::create_dir_all(&out).map_err(|e| crate::Error::Msg(e.to_string()))?;
                     }
-                    self.export_file(*ino, &out)?;
-                    created.insert(path.as_str());
-                    n += 1;
+                    NodeKind::File { .. } => {
+                        if let Some(parent) = out.parent() {
+                            fs::create_dir_all(parent)
+                                .map_err(|e| crate::Error::Msg(e.to_string()))?;
+                        }
+                        self.export_file(*ino, &out)?;
+                        created.insert(path.as_str());
+                        n += 1;
+                    }
                 }
             }
+            Ok(())
+        };
+        // A file that cannot be opened (for example locked to other keys) stops the export:
+        // remove what it wrote, so a refused export leaves nothing behind.
+        if let Err(e) = write_all() {
+            remove_partial_export(dest);
+            return Err(e);
         }
         // Before folders are made read-only: empty folders are created inside them.
         let detailed = self.export_details(dest, writable, &created);
@@ -1946,6 +1959,24 @@ fn run_log_mount(
 
 fn sha_of(path: &Path) -> Result<[u8; 32]> {
     crate::sha256_path(path)
+}
+
+/// Remove what a failed export wrote under `dest` (it was empty or new before the export;
+/// the folder itself is kept, empty). Symbolic links are removed, never followed.
+fn remove_partial_export(dest: &Path) {
+    if let Ok(rd) = fs::read_dir(dest) {
+        for e in rd.flatten() {
+            let p = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => {
+                    let _ = fs::remove_dir_all(&p);
+                }
+                _ => {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
