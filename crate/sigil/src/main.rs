@@ -943,6 +943,13 @@ enum Cmd {
         /// be asked and the estimate is over 15 minutes)
         #[arg(short = 'y', long, conflicts_with = "scan")]
         yes: bool,
+        /// A GNU ddrescue mapfile for INPUT (as rescued from a failing disk). Bytes it lists
+        /// as not read are treated as known-missing, which roughly doubles the damage a
+        /// piece of the repair code can take there. The map is only a hint: when the
+        /// guided repair does not pass the full check, plain mend runs instead.
+        /// One single Sigil file or large-file Sigil at a time
+        #[arg(long, value_name = "MAPFILE", conflicts_with_all = ["scan", "hard_only", "more"])]
+        bad_map: Option<PathBuf>,
     },
     /// Copy an existing Sigil with rsync, rclone, and/or wormhole.
     #[command(visible_alias = "send")]
@@ -5270,7 +5277,61 @@ fn resolve_mds(cli: &str) -> Result<Box<dyn sigil::MdsBackend>, String> {
     backend_by_name(&name).map_err(|e| e.to_string())
 }
 
+/// `sigil mend --bad-map MAPFILE`: check the input kind, read and check the map, then run the
+/// normal mend with the map active (the mend code falls back to plain mend on its own).
+fn run_with_bad_map(mut cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    let Cmd::Mend { input, bad_map, .. } = &mut cli.cmd else {
+        return run(cli);
+    };
+    let Some(map_path) = bad_map.take() else {
+        return run(cli);
+    };
+    let input = input.clone();
+    if sigil::is_atlas_file(&input)
+        || sigil::is_sealed_dir_pack(&input)
+        || sigil::is_plain_dir_pack(&input)
+        || sigil::tome_version(&input).is_some()
+    {
+        return Err(
+            "--bad-map works on one single Sigil file or large-file Sigil (not a Tome or atlas bag) yet. Nothing was written."
+                .into(),
+        );
+    }
+    let file_len = fs::metadata(&input)?.len();
+    let meta = fs::metadata(&map_path).map_err(|e| {
+        format!(
+            "could not read the bad-sector map {}: {e}",
+            map_path.display()
+        )
+    })?;
+    if meta.len() > sigil::badmap::MAX_MAP_BYTES {
+        return Err("bad-sector map: the map is over 64 MiB; nothing was written".into());
+    }
+    let text = fs::read_to_string(&map_path).map_err(|e| {
+        format!(
+            "could not read the bad-sector map {}: {e}",
+            map_path.display()
+        )
+    })?;
+    let map = sigil::badmap::BadMap::parse(&text, file_len)?;
+    say!(
+        "bad-sector map: {} not read in {}",
+        sigil::pretty::human_bytes(map.bad_bytes()),
+        input.display()
+    );
+    sigil::badmap::with(map, || run(cli))
+}
+
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    if matches!(
+        &cli.cmd,
+        Cmd::Mend {
+            bad_map: Some(_),
+            ..
+        }
+    ) {
+        return run_with_bad_map(cli);
+    }
     match cli.cmd {
         Cmd::Seal {
             input,
