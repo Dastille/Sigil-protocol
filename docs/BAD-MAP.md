@@ -97,8 +97,6 @@ time was 3.5 s (a case the map repaired). With the lying maps the largest extra 
 took 0.4 to 1.1 s each, so those two numbers are counted as noise from other work on the same
 computer, not as the cost of the map.
 
-Raw rows and the script are kept with the project's test records.
-
 ## Limits
 
 - One single Sigil file or large-file Sigil at a time; not a Tome or an atlas bag yet.
