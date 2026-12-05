@@ -69,7 +69,35 @@ or large-file Sigil at a time for now).
 
 ## Measurements
 
-MEASUREMENTS_PLACEHOLDER
+One run on one computer, December 2026, with the release build. Files: Project Gutenberg
+#1080 (39,645 bytes) and incompressible files of 4.4 MB and 39 MB (sealed as large-file packs),
+Reflection mode. Damage as a failing disk leaves it, zero-filled and listed in a ddrescue map:
+512- and 4096-byte sectors at 2, 5, 10, 15 and 20% of the stored bytes, bursts of 10, 20 and
+30%, cut tails of 10, 25 and 30%, and 5% sectors plus bit rot the map does not list; seeds 1-4
+(204 cases). A repair counts only if the mended file opens to the original bytes.
+
+| Map given | Repaired | Wrong results | Cases worse than no map |
+|---|---|---|---|
+| none (plain `mend`) | 62 | 0 | — |
+| the correct map | 74 | 0 | 0 |
+| a lying map: half the bad ranges marked good | 64 | 0 | 0 |
+| a lying map: every byte marked bad | 62 | 0 | 0 |
+| a lying map: every bad range moved by 4096 bytes | 64 | 0 | 0 |
+
+The gain is in sector damage (for example 4.4 MB file, 512-byte sectors: 2 repaired without
+the map, 4 with it; 4096-byte sectors: 4 and 7; 39 MB file, 4096-byte sectors: 2 and 4).
+Bursts and cut tails gain little or nothing.
+
+Time: when plain `mend` repairs the file, `mend --bad-map` takes the same time, because
+plain `mend` runs first (62 cases: 5.8 s in total without a map, 5.75 s with the correct map,
+5.77 to 5.92 s with the lying maps). When plain `mend` fails, the median case takes the same
+time; with the correct map 128 of 142 cases took at most twice as long, and the largest extra
+time was 3.5 s (a case the map repaired). With the lying maps the largest extra time was
+1.5 s. Two single cases took 76 s and 218 s in the run; repeated alone (3 and 13 times) they
+took 0.4 to 1.1 s each, so those two numbers are counted as noise from other work on the same
+computer, not as the cost of the map.
+
+Raw rows and the script are kept with the project's test records.
 
 ## Limits
 
