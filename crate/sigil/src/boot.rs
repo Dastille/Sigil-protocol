@@ -721,7 +721,9 @@ mod tests {
         assert!(
             err.contains("too damaged")
                 || err.contains("will not guess")
-                || err.contains("De-scribe failed"),
+                || err.contains("De-scribe failed")
+                || err.contains("vow record is damaged")
+                || err.contains("vow copies disagree"),
             "{err}"
         );
 

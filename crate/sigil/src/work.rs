@@ -1757,7 +1757,9 @@ pub struct WorkMend {
 /// True when a star still opens but shards / Merkle (or its primary header) are damaged.
 pub fn star_torn(star: &[u8]) -> bool {
     match crate::verify(star) {
-        Ok((_, merkle_ok, _, _, recovered)) => !merkle_ok || recovered,
+        Ok((h, merkle_ok, _, _, recovered)) => {
+            !merkle_ok || recovered || crate::header::vow_copy_damaged(star, &h)
+        }
         Err(_) => true,
     }
 }

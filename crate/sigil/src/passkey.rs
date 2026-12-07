@@ -865,8 +865,8 @@ mod tests {
         let sgto = crate::keys::build_sgto(&cek, &[pk], None, &salt).unwrap();
         let loaded = Identity::load_with(&path, &mut auth).unwrap();
         assert_eq!(
-            crate::keys::unwrap_cek(&sgto, &[loaded], None, &salt).unwrap(),
-            cek
+            &*crate::keys::unwrap_cek(&sgto, &[loaded], None, &salt).unwrap(),
+            &cek
         );
         // Plain v1 files still load the old way, untouched by the wrapper code.
         let plain = dir.join("plain.sgk");

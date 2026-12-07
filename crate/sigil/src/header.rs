@@ -586,6 +586,112 @@ pub fn read_vow(buf: &[u8]) -> Option<(String, Vec<[u8; 32]>)> {
     Some((cov, geas))
 }
 
+/// Vow blocks the header says are stored: the front copy, then the copy after each Ember.
+pub fn vow_blocks<'a>(file: &'a [u8], h: &Header, prefix: usize) -> Vec<&'a [u8]> {
+    let mut out = Vec::new();
+    if !h.vow() {
+        return out;
+    }
+    if let Some(at) = prefix.checked_sub(VOW_SIZE) {
+        if let Some(v) = file.get(at..at + VOW_SIZE) {
+            out.push(v);
+        }
+    }
+    if !h.ember() {
+        return out;
+    }
+    let stride = shard_stride(h);
+    for i in 0..h.n as usize {
+        let Some(at) = i
+            .checked_mul(stride)
+            .and_then(|b| prefix.checked_add(b))
+            .and_then(|b| b.checked_add(HEADER_SIZE))
+        else {
+            break;
+        };
+        let Some(v) = file.get(at..at + VOW_SIZE) else {
+            break;
+        };
+        out.push(v);
+    }
+    out
+}
+
+/// One parsed vow that every CRC-good copy agrees on.
+/// A copy whose CRC fails is skipped. Error when none parse, or two parsing copies differ.
+pub fn geas_from_slots(slots: &[&[u8]]) -> Result<(String, Vec<[u8; 32]>)> {
+    let mut chosen: Option<(String, Vec<[u8; 32]>)> = None;
+    for slot in slots {
+        let Some(parsed) = read_vow(slot) else {
+            continue;
+        };
+        match &chosen {
+            None => chosen = Some(parsed),
+            Some(prev) if prev == &parsed => {}
+            Some(_) => {
+                return Err(Error::Msg("vow copies disagree; refusing".into()));
+            }
+        }
+    }
+    chosen.ok_or_else(|| Error::Msg("the vow record is damaged in every copy; refusing".into()))
+}
+
+/// Bytes of one vow block that every parsing copy agrees on.
+///
+/// `Ok(None)` when the header has no vow flag. A copy whose CRC fails is skipped.
+/// Error when the flag is set and no copy parses, or two parsing copies differ:
+/// a damaged vow is never treated as "no vow".
+pub fn agreed_vow_bytes(file: &[u8], h: &Header, prefix: usize) -> Result<Option<Vec<u8>>> {
+    if !h.vow() {
+        return Ok(None);
+    }
+    let slots = vow_blocks(file, h, prefix);
+    let parsed = geas_from_slots(&slots)?;
+    for slot in slots {
+        if read_vow(slot).as_ref() == Some(&parsed) {
+            return Ok(Some(slot.to_vec()));
+        }
+    }
+    Err(Error::Msg(
+        "the vow record is damaged in every copy; refusing".into(),
+    ))
+}
+
+/// True when the vow flag is set and at least one stored copy fails its CRC.
+/// Copies that parse but disagree are reported by [`geas_from_slots`], not here.
+pub fn vow_copy_damaged(file: &[u8], h: &Header) -> bool {
+    if !h.vow() {
+        return false;
+    }
+    let Ok((_, prefix, _)) = locate_header(file) else {
+        return true;
+    };
+    vow_blocks(file, h, prefix)
+        .iter()
+        .any(|b| read_vow(b).is_none())
+}
+
+/// Enforce a Geas from the surviving vow copies. No vow flag: nothing to check.
+pub fn check_geas(
+    file: &[u8],
+    h: &Header,
+    prefix: usize,
+    companion_hashes: &[[u8; 32]],
+) -> Result<()> {
+    if !h.vow() {
+        return Ok(());
+    }
+    let (_, need) = geas_from_slots(&vow_blocks(file, h, prefix))?;
+    for n in &need {
+        if !companion_hashes.iter().any(|hsh| hsh == n) {
+            return Err(Error::Msg(
+                "Geas not met — companion missing or changed.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Rank a candidate body offset for a header found only through an Ember.
 ///
 /// Order: (1) how many shards have a matching CRC32 at that offset, (2) how

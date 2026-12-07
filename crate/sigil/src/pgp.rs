@@ -1400,7 +1400,7 @@ mod tests {
         let sgto =
             crate::keys::build_sgto(&cek, std::slice::from_ref(&p.public), None, &salt).unwrap();
         let got = crate::keys::unwrap_cek(&sgto, &[id], None, &salt).unwrap();
-        assert_eq!(got, cek);
+        assert_eq!(&*got, &cek);
     }
 
     #[test]
@@ -1481,8 +1481,8 @@ mod tests {
         let sgto =
             crate::keys::build_sgto(&cek, std::slice::from_ref(&p.public), None, &salt).unwrap();
         assert_eq!(
-            crate::keys::unwrap_cek(&sgto, &[id], None, &salt).unwrap(),
-            cek
+            &*crate::keys::unwrap_cek(&sgto, &[id], None, &salt).unwrap(),
+            &cek
         );
     }
 
@@ -1663,8 +1663,8 @@ mod tests {
         let sgto =
             crate::keys::build_sgto(&cek, std::slice::from_ref(&p.public), None, &salt).unwrap();
         assert_eq!(
-            crate::keys::unwrap_cek(&sgto, &[id], None, &salt).unwrap(),
-            cek
+            &*crate::keys::unwrap_cek(&sgto, &[id], None, &salt).unwrap(),
+            &cek
         );
     }
 
