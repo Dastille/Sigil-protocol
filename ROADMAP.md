@@ -32,7 +32,7 @@ new behaviour is opt-in, and every Sigil Archive made so far keeps opening.
 | 24 | Study: one wide repair code over a whole large file (a field larger than GF(256), fast-transform Reed-Solomon) against cross-chunk repair, at the same stored size. Study first; a format step only for a large measured gain. | Planned |
 | 25 | A lighter repair share to choose for files that need less protection. Needs a check of whether the header has room. | Planned |
 | 26 | Split a finished archive into fixed-size parts (for email or a USB stick), rejoined before opening. No `.sg1` change. | Planned |
-| 27 | Leave-out patterns when sealing a folder into a Tome (`--exclude`, `.sigilignore`), as the log already has. No `.sg1` change. | Planned |
+| 27 | Leave-out patterns when sealing a folder into a Tome (`--exclude`, `.sigilignore`), as the log already has. No `.sg1` change. | Done: `seal --exclude PATTERN`, `--exclude-from FILE`, listed with the other left-out paths. A `.sigilignore` is not read automatically by `seal` (give it with `--exclude-from`) |
 | 28 | Keep symbolic links as links in a Tome, opt-in, never writing outside the destination. May need a small Tome layout addition. | Planned |
 | 29 | Windows Explorer integration: right-click to seal or open. Needs step 9 first. | Planned |
 | 30 | A packaged desktop app (today the desktop lab is an optional build feature). | Planned |

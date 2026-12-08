@@ -4,6 +4,16 @@
 
 ### Commands
 
+- New opt-in `sigil seal DIR --exclude PATTERN` (repeatable) and `--exclude-from FILE`
+  leave paths out of a Tome, with the same patterns as `log add --exclude`, matched
+  against the path relative to the folder; a matching folder is not entered. Excluded
+  paths are listed with the other left-out paths (reason `excluded`; `--json` adds
+  `"excluded": N`), and `--fail-on-skip` does not count them. A bad pattern, or a pattern
+  file that is not a regular file, is over 256 KiB or holds more than 4096 patterns, is
+  refused before anything is read. `seal` reads no `.sigilignore`. Output without
+  `--exclude` is unchanged. No `.sg1` change. Library: `TreeOpts` gains an `exclude` field
+  (and a lifetime), `SkipReason::Excluded` and `SkipReport::excluded` are new.
+
 - New opt-in `sigil mend --bad-map MAPFILE`: reads a GNU ddrescue mapfile and treats the
   bytes the disk could not read as known-missing when plain `mend` cannot repair the file.
   Plain `mend` runs first and is unchanged; a malformed map, or one past the end of the file,
