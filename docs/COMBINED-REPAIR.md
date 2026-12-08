@@ -168,8 +168,9 @@ this size, so the limit is the repair budget, not the decoder. Other sizes and d
 (20 trials per cell) and 1 GiB (5) show the same pattern with wider bounds; 16 MiB text
 (50 trials) passes everywhere except 20% loss, where combined failed 11/50 at 4 KiB sectors
 and 1/50 at 512 B (a ~4 MB file, so the lost share varies more from trial to trial; I have not
-tested that explanation). The deep retry never changed an outcome in any run (single-pass and
-deep-retry results are identical, including at 1.4e-3 flips); it runs only on a word a few blocks
+tested that explanation). The deep retry never changed an outcome (single-pass and deep-retry runs were compared on
+16 MiB random at 20% sector loss, 1.2e-3 to 3e-3 flips, mixed damage and a 20% burst, and
+are identical); it runs only on a word a few blocks
 short of its repair data, and every failing cell above is short by thousands of blocks.
 Raw per-trial CSVs and the harness are kept with the build record.
 
