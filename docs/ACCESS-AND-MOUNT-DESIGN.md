@@ -5,8 +5,8 @@
 `seal --for` / `unseal --mine` ([PER-FILE-READERS.md](PER-FILE-READERS.md)): a key that cannot
 open every file is refused as a whole by default, and `--mine` writes the rest and lists the
 locked files. Read scopes also work in folder and single-file vaults, and `mount --mine`
-shows a key only its files (section 16). Read scopes in the shared-file layout are not built
-(section 16.4). The Windows part is still design only. The original status line follows.**
+shows a key only its files (section 16). Write rights work in the shared-file layout too
+(section 16.5); read scopes there are not built (section 16.4). The Windows part is still design only. The original status line follows.**
 
 **Status (as first written): design only. No code, no format change and no new command is part of this note.
 Everything it proposes is additive and opt-in. Statements about the current code were read in
@@ -165,9 +165,8 @@ one verification per version per read.
   the new lines, as `VAULT-RECIPIENTS.md` notes for `to=`. A current build then sees an unsigned
   version in a signed vault and refuses it. A signed `CHART` stripped that way fails closed
   rather than silently turning unsigned.
-* **The shared-file layout** refuses locked vaults today and would need the same lines on its
-  `SHARED` chart; signing needs no key wrap, so a signed but unlocked shared vault is
-  possible later. Not part of the first slice.
+* **The shared-file layout** refuses locked vaults today. Write rights came later (section
+  16.5), with the same `ACCESS` file beside `SHARED` instead of lines on the chart.
 * **Segment logs** keep their single-signer rule. A set of writers for a log would extend
   `op=signer` and is a separate decision.
 * **Not protected:** reading (any recipient still sees everything), names and sizes, and the
@@ -585,10 +584,63 @@ needs, at least:
 3. A new `CONTAINER` layout value, so older builds refuse instead of misreading.
 
 That is a Codex layout change and is opt-in only after a maintainer decision; nothing of
-it is built. Write rights alone (a signed `ACCESS` beside `SHARED`, with no read scopes)
-need no layout change and could come first as a separate slice.
+it is built. `--add-reader` and `--remove-reader` on a shared-file vault are refused with
+nothing changed. Write rights alone need no layout change and are built (16.5).
 
-### 16.5 Limits of this section
+### 16.5 Write rights in the shared-file layout
+
+`sigil vault access` works on a shared-file vault with the same commands, the same signed
+`ACCESS` file (`sigil-access=1`, unchanged) and the same rules as in the default layout:
+`--start`, `--add-writer`, `--add-admin`, `--remove`, `--limit-writer`, `--unlimit-writer`
+and `--pin`. `ACCESS` sits in the Codex beside `SHARED`. `CONTAINER`, `SHARED`, the lists,
+the items and every `.sg1` are unchanged, and a vault without `ACCESS` reads and writes as
+before.
+
+What a version entry signs. For version `N` the entry names `seal=vN.sg1` (the list
+`lists/vN.sg1`), the tree true-name as the contents digest, the size, the time and the
+permissions digest from the `SHARED` line, the SHA-256 of `lists/vN.sg1` as written, and the
+digest of the empty recipient set. The list names every file by the SHA-256 of its contents
+and gives its size, mode and modified time; each item is checked against that fingerprint
+before use. So one signature covers the whole version.
+
+Checks, on every load of the vault (`vault status`, `versions`, `access`, `export`,
+`restore`, `commit`):
+
+* `SHARED` must list exactly the signed versions with the signed details, and its tip must
+  be the newest signed version (`access::check_chart`, shared with the default layout).
+* Before a list is used (restore, export, the write-limit checks), `lists/vN.sg1` must hash
+  to its signed value. A damaged list is rebuilt by repair and accepted only when the
+  rebuilt file hashes to the signed value; it is then stored. Anything else is refused.
+* The number of files on the `SHARED` line (not signed) must match the list.
+* `vault commit` needs `--identity` with a writer's key. A writer limited to paths may
+  change only files under them; readers re-check every version by a limited writer
+  against the version before it. Here both sides come from the lists, so this check needs
+  no key and opens no file content.
+* `vault restore` saves unsaved edits as a new version first (as before) only with a
+  writer's key among `--identity`; without one, or with `--force`, nothing is saved, and
+  without one and without `--force` nothing is restored.
+
+Threat model (section 2):
+
+* Line 1 (a key holder who should only read, here anyone who can read the folder, trying to
+  commit or pass off a forged version): a version not signed by a writer, a changed
+  `SHARED` line, a replaced or edited list, or a version by a limited writer that changes
+  files outside its paths is refused by every reader with nothing written (tests in
+  `crate/sigil/tests/cli_shared_access.rs` and
+  `shared::tests::forged_version_by_a_limited_writer_is_refused_on_read`).
+* Line 3 (a thief of a read key): unchanged; there are no read keys in this layout, and
+  signing needs the writer's `.sgk`.
+* Line 4 (damage and tampering of the records fail closed): a damaged, cut, edited,
+  re-numbered or foreign `ACCESS` is refused, never read as "no write rights"; a bit flip in
+  a list is repaired to the signed bytes, and a list damaged past repair is refused.
+* Line 2 does not apply: the layout has no read separation (16.4). Anyone who can read the
+  Codex reads every version.
+* Out of scope, as in the default layout: removing `ACCESS`, cutting `ACCESS` and `SHARED`
+  back together, or replacing `ACCESS` with a list of one's own are caught only against a
+  head pinned earlier (`--pin`); tests cover each. An older `sigil` ignores `ACCESS` and
+  adds unsigned versions, which current builds then refuse.
+
+### 16.6 Limits of this section
 
 Self-reviewed only. The FUSE behaviour (hidden locked files, "permission denied" on a
 locked 0-byte file, filled sizes) was checked by hand on Linux, not by an automated test;

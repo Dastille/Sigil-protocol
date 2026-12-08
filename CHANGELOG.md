@@ -4,6 +4,16 @@
 
 ### Commands
 
+- Write rights in a shared-file vault: `sigil vault access` (`--start`, `--add-writer`,
+  `--add-admin`, `--remove`, `--limit-writer`, `--unlimit-writer`, `--pin`) now works on a
+  vault tracked with `--shared`, with the same signed `ACCESS` file beside `SHARED`. Every
+  load checks `SHARED` against it; restore and export check each version list against its
+  signed SHA-256. `vault commit` needs a writer's `--identity`. Read scopes stay refused
+  there. No `.sg1`, `CONTAINER`, `SHARED` or list change. See `docs/ACCESS-RIGHTS.md`.
+
+- Shared-file vault: restore and export refuse a version whose list holds a different
+  number of files than its `SHARED` line says.
+
 - New opt-in `sigil mount --mine` (with `--identity`): in a Tome or a folder vault's
   version, shows only the files your keys open and lists the rest once as `locked`; a
   folder left holding none of yours is not shown. With `--export-dir` it writes only those

@@ -21,6 +21,10 @@
 //!   anything is written to the live folder or an export.
 //! * Everything read from the Codex is bounded (bytes, counts, path length) and refused
 //!   when a bound is crossed (fail closed). Symbolic links inside the Codex are refused.
+//! * Write rights (`sigil vault access`) work as in the default layout: the same signed
+//!   `ACCESS` list sits beside `SHARED`, each version entry signs the `SHARED` line and the
+//!   SHA-256 of `lists/vN.sg1`, and every load checks the chart against it. No file of the
+//!   layout changes; a vault without `ACCESS` reads and writes exactly as before.
 //!
 //! See `docs/SHARED-VAULT.md`.
 
@@ -31,6 +35,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::details::FileDetail;
+use crate::keys::Identity;
 use crate::vault::{
     Chart, ChartKind, CommitReport, Drift, RestoreReport, RetentionPolicy, StatusReport,
     TrackReport, VersionEntry,
@@ -107,6 +112,9 @@ pub struct SharedChart {
     pub tip: u32,
     /// Every version, oldest first.
     pub versions: Vec<SharedVersion>,
+    /// The signed `ACCESS` list and the rights it gives, already checked against this
+    /// chart (`None`: the vault has no write rights).
+    pub(crate) access: Option<(crate::access::Access, crate::access::Rights)>,
 }
 
 /// One entry of a version list.
@@ -399,6 +407,7 @@ fn parse_chart(text: &str, live: &Path, dir: &Path) -> Result<SharedChart> {
         dir: dir.to_path_buf(),
         tip,
         versions,
+        access: None,
     })
 }
 
@@ -412,7 +421,265 @@ pub fn load(path: &Path) -> Result<SharedChart> {
 fn load_at(live: &Path, dir: &Path) -> Result<SharedChart> {
     let raw = read_capped(&dir.join(CHART_FILE), MAX_CHART_BYTES)?;
     let text = String::from_utf8(raw).map_err(|_| err("SHARED chart is not UTF-8"))?;
-    parse_chart(&text, live, dir)
+    let mut c = parse_chart(&text, live, dir)?;
+    c.access = signed_rights(&c).map_err(|e| err(format!("{}: {e}", shown(dir))))?;
+    Ok(c)
+}
+
+// ---------------------------------------------------------------- write rights
+
+/// Name a version's list has in the signed list: `vN.sg1` (it lives in `lists/`).
+fn signed_seal_name(n: u32) -> String {
+    format!("v{n}.sg1")
+}
+
+/// The chart's versions as the signed list sees them: the tree true-name is the contents
+/// digest, the permissions digest is always present.
+fn chart_view<'a>(c: &'a SharedChart, names: &'a [String]) -> Vec<crate::access::ChartVersion<'a>> {
+    c.versions
+        .iter()
+        .zip(names)
+        .map(|(v, name)| crate::access::ChartVersion {
+            n: v.n,
+            seal: name,
+            digest: &v.tree,
+            size: v.size,
+            time: v.time,
+            modes: Some(&v.modes),
+        })
+        .collect()
+}
+
+/// Check `chart` against the signed list `r`: every version signed by a writer, nothing
+/// changed, removed or added, the tip the newest signed version.
+fn check_signed_chart(r: &crate::access::Rights, c: &SharedChart) -> Result<()> {
+    let names: Vec<String> = c.versions.iter().map(|v| signed_seal_name(v.n)).collect();
+    crate::access::check_chart(r, &chart_view(c, &names), c.tip)
+}
+
+/// The Codex's signed list, replayed and checked against the chart; `None` when the vault
+/// has no write rights. A list that is present but broken, forged or out of step with
+/// the chart is an error (fail closed), never "no write rights".
+fn signed_rights(
+    c: &SharedChart,
+) -> Result<Option<(crate::access::Access, crate::access::Rights)>> {
+    let Some(a) = crate::access::load(&c.dir)? else {
+        return Ok(None);
+    };
+    let r = crate::access::replay(&a)?;
+    check_signed_chart(&r, c)?;
+    Ok(Some((a, r)))
+}
+
+/// SHA-256 the signed list records for `lists/vN.sg1`; `None` without write rights.
+fn signed_file(c: &SharedChart, n: u32) -> Result<Option<[u8; 32]>> {
+    let Some((_, r)) = &c.access else {
+        return Ok(None);
+    };
+    r.version(n).map(|v| Some(v.file)).ok_or_else(|| {
+        err(format!(
+            "v{n} is not signed by a writer of this vault; refusing"
+        ))
+    })
+}
+
+/// What a version holds, for the write-limit checks: each file's fingerprint and mode.
+/// The same shape the default layout builds by opening a version.
+fn held_of(entries: &[Entry]) -> crate::vault::Held {
+    entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::File {
+                rel,
+                digest,
+                detail,
+                ..
+            } => Some((rel.clone(), Some((*digest, detail.mode)))),
+            Entry::Folder { .. } => None,
+        })
+        .collect()
+}
+
+/// The list of version `v`, checked against the signed record when there is one.
+fn read_list_checked(c: &SharedChart, v: &SharedVersion) -> Result<(Vec<Entry>, bool)> {
+    read_list(&c.dir, v, signed_file(c, v.n)?)
+}
+
+/// Before version `n` is read: every version up to it signed by a writer limited to
+/// paths, back to the last version by an unlimited writer, must change nothing outside
+/// those paths compared with the version before it. Lists hold every file's fingerprint
+/// and mode, so this needs no key and opens no file content.
+fn check_limits_upto(c: &SharedChart, n: u32, then: &str) -> Result<()> {
+    let Some((_, rights)) = &c.access else {
+        return Ok(());
+    };
+    if rights.limited.is_empty() {
+        return Ok(());
+    }
+    let mut ns: Vec<u32> = c.versions.iter().map(|v| v.n).filter(|v| *v <= n).collect();
+    ns.sort_unstable();
+    let Some(start) = ns.iter().rposition(|v| rights.limited_at(*v).is_none()) else {
+        return Err(err(format!(
+            "v{n} has no earlier version by an unlimited writer to check against{then}"
+        )));
+    };
+    let held = |m: u32| -> Result<crate::vault::Held> {
+        let v = version(c, Some(m))?;
+        Ok(held_of(&read_list_checked(c, v)?.0))
+    };
+    let mut before = match ns.get(start + 1) {
+        Some(_) => held(ns[start])?,
+        None => return Ok(()),
+    };
+    for &m in &ns[start + 1..] {
+        let after = held(m)?;
+        let paths = rights.limited_at(m).unwrap_or(&[]);
+        if let Some((rel, what)) = crate::vault::outside_change(&before, &after, paths) {
+            return Err(err(format!(
+                "v{m} was saved by a writer limited to paths but {} was {what}, outside them{then}",
+                crate::shown::name(&rel)
+            )));
+        }
+        before = after;
+    }
+    Ok(())
+}
+
+/// The write-limit check for `vault export`, `status`, `versions` and `restore` of a
+/// shared-file vault (see [`crate::vault::check_limits`]). Nothing to do without limits.
+pub fn check_limits(path: &Path, scope: crate::vault::LimitScope, then: &str) -> Result<()> {
+    let c = load(path)?;
+    let Some((_, rights)) = &c.access else {
+        return Ok(());
+    };
+    if rights.limited.is_empty() {
+        return Ok(());
+    }
+    let mut ns: Vec<u32> = c.versions.iter().map(|v| v.n).collect();
+    ns.sort_unstable();
+    let ends: Vec<u32> = match scope {
+        crate::vault::LimitScope::Upto(v) => vec![v.unwrap_or(c.tip)],
+        // the last version of every run of versions by limited writers
+        crate::vault::LimitScope::All => ns
+            .iter()
+            .enumerate()
+            .filter(|(i, n)| {
+                rights.limited_at(**n).is_some()
+                    && ns
+                        .get(i + 1)
+                        .is_none_or(|m| rights.limited_at(*m).is_none())
+            })
+            .map(|(_, n)| *n)
+            .collect(),
+    };
+    for n in ends {
+        version(&c, Some(n))?;
+        check_limits_upto(&c, n, then)?;
+    }
+    Ok(())
+}
+
+/// The checked chart in the shape `vault access` works on: each version's seal is its
+/// signed name (`vN.sg1`), the Codex is the vault folder. Refuses what [`load`] refuses.
+pub fn access_chart(path: &Path) -> Result<Chart> {
+    let c = load(path)?;
+    let mut chart = to_chart(&c);
+    for v in &mut chart.versions {
+        v.seal = signed_seal_name(v.n);
+    }
+    Ok(chart)
+}
+
+/// For `vault access --start`: open every version's list (it must match the chart) and
+/// return the SHA-256 of each `lists/vN.sg1`, as the first admin vouches for them.
+pub(crate) fn list_files_to_vouch(path: &Path) -> Result<Vec<(u32, [u8; 32])>> {
+    let c = load(path)?;
+    let mut out = Vec::with_capacity(c.versions.len());
+    for v in &c.versions {
+        read_list(&c.dir, v, None)?;
+        out.push((v.n, sha256_path(&list_path(&c.dir, v.n))?));
+    }
+    Ok(out)
+}
+
+/// A commit to a vault with write rights: the checked list and the writer that signs.
+struct Gate<'a> {
+    access: crate::access::Access,
+    rights: crate::access::Rights,
+    id: &'a Identity,
+}
+
+/// Runs before anything is written. `None` for a vault without write rights. Refuses
+/// without a key, and when the key is not a writer.
+fn write_gate<'a>(c: &SharedChart, signer: Option<&'a Identity>) -> Result<Option<Gate<'a>>> {
+    let Some((access, rights)) = &c.access else {
+        return Ok(None);
+    };
+    let name = shown(&c.live);
+    let Some(id) = signer else {
+        return Err(err(format!(
+            "{name} has write rights: only its writers can add versions. Add --identity with a writer's key (.sgk); nothing was written"
+        )));
+    };
+    let k = crate::access::signer_key(id);
+    if !rights.writers.contains(&k) {
+        return Err(err(format!(
+            "key {} is not a writer of {name}; nothing was written. An admin can add it: sigil vault access {name} --add-writer KEY.pub",
+            crate::access::short(&k)
+        )));
+    }
+    Ok(Some(Gate {
+        access: access.clone(),
+        rights: rights.clone(),
+        id,
+    }))
+}
+
+/// Sign the chart's new tip (its list file hashes to `file`) and write the list, then
+/// the chart. On any failure the new list file is removed and the old signed list put
+/// back, so the vault opens as before. Returns the signing key and the new head.
+fn sign_and_write(c: &SharedChart, g: &Gate<'_>, file: [u8; 32]) -> Result<([u8; 32], [u8; 32])> {
+    let list_file = list_path(&c.dir, c.tip);
+    let res = (|| -> Result<[u8; 32]> {
+        // Another commit since the gate ran would be overwritten: refuse instead.
+        let now = crate::access::load(&c.dir)?
+            .map(|a| a.entries.len())
+            .unwrap_or(0);
+        if now != g.access.entries.len() {
+            return Err(err(
+                "the vault's signed list changed during this commit; nothing was saved, try again",
+            ));
+        }
+        let v = version(c, Some(c.tip))?;
+        let sv = crate::access::SignedVersion {
+            n: v.n,
+            seal: signed_seal_name(v.n),
+            digest: v.tree,
+            size: v.size,
+            time: v.time,
+            modes: Some(v.modes),
+            file,
+            to: crate::access::recipients_digest(&[]),
+        };
+        let (a, r) =
+            crate::access::append(&g.access, &g.rights, crate::access::Op::Version(sv), g.id)?;
+        check_signed_chart(&r, c)?;
+        crate::access::write(&c.dir, &a)?;
+        Ok(r.head())
+    })();
+    let head = match res {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = fs::remove_file(&list_file);
+            return Err(e);
+        }
+    };
+    if let Err(e) = write_atomic(&c.dir.join(CHART_FILE), render_chart(c).as_bytes()) {
+        let _ = crate::access::write(&c.dir, &g.access);
+        let _ = fs::remove_file(&list_file);
+        return Err(e);
+    }
+    Ok((crate::access::signer_key(g.id), head))
 }
 
 fn version(c: &SharedChart, n: Option<u32>) -> Result<&SharedVersion> {
@@ -591,12 +858,40 @@ fn keep_healed(path: &Path, healed: Option<Vec<u8>>) -> Result<bool> {
     }
 }
 
-fn read_list(dir: &Path, v: &SharedVersion) -> Result<(Vec<Entry>, bool)> {
+/// Open and check the list of version `v`. With `signed` (a vault with write rights) the
+/// list file must hash to it as stored, or as rebuilt by repair (repair rebuilds the
+/// same bytes); anything else is refused before the list is used.
+fn read_list(
+    dir: &Path,
+    v: &SharedVersion,
+    signed: Option<[u8; 32]>,
+) -> Result<(Vec<Entry>, bool)> {
     let p = list_path(dir, v.n);
     let raw = read_capped(&p, MAX_LIST_SEAL_BYTES)
         .map_err(|e| err(format!("version list for v{}: {e}", v.n)))?;
-    let (plain, healed) = open_sealed(raw)
-        .map_err(|e| err(format!("version list for v{} cannot be opened: {e}", v.n)))?;
+    let as_signed = signed.is_some_and(|want| sha256(&raw) == want);
+    // Damage the content check does not see (a repair piece) still changes the file's
+    // hash: with a signed record, rebuild the file and accept it only when it comes back
+    // as the signed bytes.
+    let rebuilt = match signed {
+        Some(want) if !as_signed => crate::pieces::mend_bytes(&raw)
+            .ok()
+            .filter(|h| sha256(h) == want),
+        _ => None,
+    };
+    if signed.is_some() && !as_signed && rebuilt.is_none() {
+        return Err(err(format!(
+            "version list for v{} differs from the signed record (changed after signing, or damaged past repair); refusing",
+            v.n
+        )));
+    }
+    let (plain, healed) = match rebuilt {
+        Some(h) => (crate::unseal_ex_keys(&h, None, &[], &[])?, Some(h)),
+        None => open_sealed(raw)
+            .map_err(|e| err(format!("version list for v{} cannot be opened: {e}", v.n)))?,
+    };
+    // A list that hashes to its signed record is kept exactly as it is.
+    let healed = if as_signed { None } else { healed };
     if plain.len() > MAX_LIST_BYTES {
         return Err(err(format!("version list for v{} is too large", v.n)));
     }
@@ -821,8 +1116,9 @@ pub fn track(path: &Path) -> Result<TrackReport> {
             dir: stage.clone(),
             tip: 0,
             versions: Vec::new(),
+            access: None,
         };
-        let r = commit_into(&live, &stage, empty, true)?;
+        let r = commit_into(&live, &stage, empty, true, None)?;
         fs::rename(&stage, &dir).map_err(io)?;
         Ok(r)
     })();
@@ -843,9 +1139,16 @@ pub fn track(path: &Path) -> Result<TrackReport> {
 
 /// Save the live folder as the next version (skips when it matches the tip, unless `force`).
 pub fn commit(path: &Path, force: bool) -> Result<CommitReport> {
+    commit_signed(path, force, None)
+}
+
+/// Like [`commit`]; `signer` signs the new version in a vault with write rights (it must
+/// be a writer there, and a writer limited to paths may change only files under them, or
+/// nothing is written). Ignored in a vault without write rights.
+pub fn commit_signed(path: &Path, force: bool, signer: Option<&Identity>) -> Result<CommitReport> {
     let chart = load(path)?;
     let (live, dir) = (chart.live.clone(), chart.dir.clone());
-    commit_into(&live, &dir, chart, force)
+    commit_into(&live, &dir, chart, force, signer)
 }
 
 fn now_unix() -> u64 {
@@ -860,10 +1163,12 @@ fn commit_into(
     dir: &Path,
     mut chart: SharedChart,
     force: bool,
+    signer: Option<&Identity>,
 ) -> Result<CommitReport> {
     if !live.is_dir() {
         return Err(err(format!("live folder {} is missing", shown(live))));
     }
+    let gate = write_gate(&chart, signer)?;
     if dir.starts_with(live) {
         return Err(err("vault chart cannot live inside the tracked folder"));
     }
@@ -937,6 +1242,12 @@ fn commit_into(
             });
         }
     }
+    if let Some(g) = &gate {
+        let paths = g.rights.limits_of(&crate::access::signer_key(g.id));
+        if !paths.is_empty() && !crate::vault::skip_limit_check() {
+            check_commit_within(&chart, &entries, &paths)?;
+        }
+    }
     // 1. Items that are not stored yet (or whose stored copy has no valid header).
     let mut order: Vec<&[u8; 32]> = sources.keys().collect();
     order.sort();
@@ -976,24 +1287,60 @@ fn commit_into(
         list: list_digest,
     });
     chart.tip = next;
-    write_atomic(&dir.join(CHART_FILE), render_chart(&chart).as_bytes())?;
+    let signed = match &gate {
+        Some(g) => Some(sign_and_write(&chart, g, sha256(&sealed))?),
+        None => {
+            write_atomic(&dir.join(CHART_FILE), render_chart(&chart).as_bytes())?;
+            None
+        }
+    };
     Ok(CommitReport {
         version: next,
         digest: tree,
         size: total,
         skipped: false,
         note: None,
-        signed_by: None,
-        head: None,
+        signed_by: signed.map(|s| s.0),
+        head: signed.map(|s| s.1),
     })
+}
+
+/// A writer limited to `paths` may commit only when every file outside them is exactly
+/// as in the tip (none added, deleted, renamed, changed or given other permissions).
+fn check_commit_within(c: &SharedChart, now: &[Entry], paths: &[String]) -> Result<()> {
+    let tip = version(c, None)?;
+    let before = held_of(&read_list_checked(c, tip)?.0);
+    let only = paths
+        .iter()
+        .map(|p| crate::shown::name(p))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match crate::vault::outside_change(&before, &held_of(now), paths) {
+        None => Ok(()),
+        Some((rel, what)) => Err(err(format!(
+            "{} {what}: outside your paths ({only}); nothing was written",
+            crate::shown::name(&rel)
+        ))),
+    }
 }
 
 // ---------------------------------------------------------------- read side
 
 /// Rebuild version `v` into the new folder `stage` and check it against the chart.
 /// Returns how many stored objects were mended on the way.
-fn build_tree(dir: &Path, v: &SharedVersion, stage: &Path) -> Result<usize> {
-    let (entries, list_mended) = read_list(dir, v)?;
+fn build_tree(c: &SharedChart, v: &SharedVersion, stage: &Path) -> Result<usize> {
+    let dir = c.dir.as_path();
+    let (entries, list_mended) = read_list_checked(c, v)?;
+    let file_count = entries
+        .iter()
+        .filter(|e| matches!(e, Entry::File { .. }))
+        .count() as u64;
+    if file_count != v.files {
+        return Err(err(format!(
+            "version list for v{} holds {file_count} files but the SHARED chart says {}; nothing was written",
+            v.n, v.files
+        )));
+    }
     let mut mended = usize::from(list_mended);
     fs::create_dir(stage).map_err(io)?;
     let mut written: HashMap<[u8; 32], PathBuf> = HashMap::new();
@@ -1098,8 +1445,11 @@ pub fn status(path: &Path) -> Result<StatusReport> {
 
 /// The version stack, in the shape `vault versions` prints.
 pub fn versions(path: &Path) -> Result<Chart> {
-    let c = load(path)?;
-    Ok(Chart {
+    Ok(to_chart(&load(path)?))
+}
+
+fn to_chart(c: &SharedChart) -> Chart {
+    Chart {
         live: c.live.clone(),
         vault_dir: c.dir.clone(),
         tip: c.tip,
@@ -1119,8 +1469,8 @@ pub fn versions(path: &Path) -> Result<Chart> {
         kind: ChartKind::Folder,
         recipients: Vec::new(),
         plain_ok: false,
-        signed: false,
-    })
+        signed: c.access.is_some(),
+    }
 }
 
 fn stage_beside(target: &Path, tag: &str) -> PathBuf {
@@ -1130,20 +1480,33 @@ fn stage_beside(target: &Path, tag: &str) -> PathBuf {
 /// Restore the tip (or `version`) over the live folder. Refuses when the live folder has
 /// edits that match no saved version, unless `force`.
 pub fn restore(path: &Path, version_n: Option<u32>, force: bool) -> Result<RestoreReport> {
+    restore_keys(path, version_n, force, &[])
+}
+
+/// Like [`restore`]. In a vault with write rights, edits that match no saved version are
+/// saved first only with a writer among `identities` (otherwise nothing is restored),
+/// and the versions up to the one restored must pass the write-limit check.
+pub fn restore_keys(
+    path: &Path,
+    version_n: Option<u32>,
+    force: bool,
+    identities: &[Identity],
+) -> Result<RestoreReport> {
     let c = load(path)?;
     let v = version(&c, version_n)?.clone();
+    check_limits_upto(&c, v.n, "; nothing was restored")?;
     let live = c.live.clone();
     if live.exists() && !live.is_dir() {
         return Err(err(format!("live path {} is not a folder", shown(&live))));
     }
     let stage = stage_beside(&live, "sigil-restore");
     let res = (|| -> Result<(usize, Option<u32>)> {
-        let m = build_tree(&c.dir, &v, &stage)?;
+        let m = build_tree(&c, &v, &stage)?;
         // Only after the version rebuilt and checked: save edits that match no version.
         let saved_first = if force {
             None
         } else {
-            save_unsaved(&live, &c)?
+            save_unsaved(&live, &c, identities)?
         };
         crate::vault::sync_tree(&stage, &live)?;
         Ok((m, saved_first))
@@ -1163,7 +1526,7 @@ pub fn restore(path: &Path, version_n: Option<u32>, force: bool) -> Result<Resto
 /// When the live folder's files match no saved version, commit them as the next version
 /// so a restore cannot lose them (as the default layout does). If that commit fails,
 /// nothing is restored.
-fn save_unsaved(live: &Path, c: &SharedChart) -> Result<Option<u32>> {
+fn save_unsaved(live: &Path, c: &SharedChart, identities: &[Identity]) -> Result<Option<u32>> {
     if !live.is_dir() {
         return Ok(None);
     }
@@ -1171,7 +1534,12 @@ fn save_unsaved(live: &Path, c: &SharedChart) -> Result<Option<u32>> {
     if files == 0 || c.versions.iter().any(|x| x.tree == d) {
         return Ok(None);
     }
-    let r = commit_into(live, &c.dir, c.clone(), false).map_err(|e| {
+    let signer = c.access.as_ref().and_then(|(_, r)| {
+        identities
+            .iter()
+            .find(|id| r.writers.contains(&crate::access::signer_key(id)))
+    });
+    let r = commit_into(live, &c.dir, c.clone(), false, signer).map_err(|e| {
         err(format!(
             "{} has unsaved edits and they could not be saved as a new version first ({e}); \
              nothing was restored. Save them with `sigil vault commit`, or add --force to discard them",
@@ -1192,10 +1560,11 @@ pub fn export(path: &Path, version_n: Option<u32>, out: &Path) -> Result<ExportR
             shown(out)
         )));
     }
+    check_limits_upto(&c, v.n, "; nothing was written")?;
     let stage = stage_beside(out, "sigil-export");
     let part = crate::folder::scratch_beside(out, "part");
     let res = (|| -> Result<()> {
-        build_tree(&c.dir, &v, &stage)?;
+        build_tree(&c, &v, &stage)?;
         crate::folder::inscribe_dir_to(
             &stage,
             &part,
@@ -1224,6 +1593,62 @@ pub fn export(path: &Path, version_n: Option<u32>, out: &Path) -> Result<ExportR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A changed build lets a writer limited to `photos` sign a version that changes
+    /// another file: every reader refuses it before writing anything, with no key needed.
+    #[test]
+    fn forged_version_by_a_limited_writer_is_refused_on_read() {
+        use crate::vault::{access_change, access_start, AccessChange, SKIP_LIMIT_CHECK};
+        let d = crate::test_tmp::scratch("shared-limits-forged");
+        let live = d.join("team");
+        fs::create_dir_all(live.join("photos")).unwrap();
+        fs::create_dir_all(live.join("docs")).unwrap();
+        fs::write(live.join("photos/a.jpg"), b"a").unwrap();
+        fs::write(live.join("docs/plan.md"), b"plan").unwrap();
+        let alice = Identity::generate().unwrap();
+        let bob = Identity::generate().unwrap();
+        track(&live).unwrap();
+        access_start(&live, &alice).unwrap();
+        access_change(
+            &live,
+            &alice,
+            &[AccessChange::LimitWriter("photos".into(), bob.public())],
+        )
+        .unwrap();
+        fs::write(live.join("photos/a.jpg"), b"a2").unwrap();
+        assert_eq!(commit_signed(&live, false, Some(&bob)).unwrap().version, 2);
+        fs::write(live.join("docs/plan.md"), b"evil").unwrap();
+        let e = commit_signed(&live, false, Some(&bob))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("outside your paths"), "{e}");
+        SKIP_LIMIT_CHECK.with(|c| c.set(true));
+        let n = commit_signed(&live, false, Some(&bob)).unwrap().version;
+        SKIP_LIMIT_CHECK.with(|c| c.set(false));
+        assert_eq!(n, 3);
+        let codex = d.join("team.sigil");
+        let before = fs::read(codex.join(CHART_FILE)).unwrap();
+        let out = d.join("v3.sg1");
+        for e in [
+            restore(&live, Some(3), true).unwrap_err(),
+            export(&live, Some(3), &out).unwrap_err(),
+            check_limits(&live, crate::vault::LimitScope::All, "").unwrap_err(),
+        ] {
+            let e = e.to_string();
+            assert!(
+                e.contains(
+                    "v3 was saved by a writer limited to paths but docs/plan.md was changed"
+                ),
+                "{e}"
+            );
+        }
+        assert!(!out.exists());
+        assert_eq!(fs::read(live.join("docs/plan.md")).unwrap(), b"evil");
+        assert_eq!(fs::read(codex.join(CHART_FILE)).unwrap(), before);
+        // Versions before the forged one still read.
+        restore(&live, Some(2), true).unwrap();
+        assert_eq!(fs::read(live.join("docs/plan.md")).unwrap(), b"plan");
+    }
 
     #[test]
     fn escape_round_trips() {
@@ -1272,6 +1697,7 @@ mod tests {
                     list: [9; 32],
                 })
                 .collect(),
+            access: None,
         };
         let back = parse_chart(&render_chart(&c), p, p).unwrap();
         assert_eq!(back.versions, c.versions);

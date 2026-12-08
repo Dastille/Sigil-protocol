@@ -1018,7 +1018,7 @@ fn read_scopes(chart: &Chart) -> Result<Vec<(String, PublicIdentity)>> {
 
 /// What one side of a write-limit check holds: path -> (contents hash, mode) when the
 /// key opened it, `None` when the file is there but locked for this key.
-type Held = std::collections::BTreeMap<String, Option<([u8; 32], u32)>>;
+pub(crate) type Held = std::collections::BTreeMap<String, Option<([u8; 32], u32)>>;
 
 #[cfg(test)]
 thread_local! {
@@ -1026,7 +1026,7 @@ thread_local! {
     pub(crate) static SKIP_LIMIT_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn skip_limit_check() -> bool {
+pub(crate) fn skip_limit_check() -> bool {
     #[cfg(test)]
     {
         SKIP_LIMIT_CHECK.with(|c| c.get())
@@ -1101,7 +1101,11 @@ fn held_in_version(
 
 /// The first file outside `paths` that differs between `before` and `after`: (path,
 /// what happened). "unknown" when this key cannot open it on one side.
-fn outside_change(before: &Held, after: &Held, paths: &[String]) -> Option<(String, &'static str)> {
+pub(crate) fn outside_change(
+    before: &Held,
+    after: &Held,
+    paths: &[String],
+) -> Option<(String, &'static str)> {
     let mut names: Vec<&String> = before.keys().chain(after.keys()).collect();
     names.sort();
     names.dedup();
@@ -1257,7 +1261,7 @@ pub fn check_limits(
     then: &str,
 ) -> Result<()> {
     if crate::shared::detect(path).is_some() {
-        return Ok(());
+        return crate::shared::check_limits(path, scope, then);
     }
     let (_live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
@@ -1805,7 +1809,7 @@ pub fn commit_signed(
 ) -> Result<CommitReport> {
     if crate::shared::detect(path).is_some() {
         shared_options_ok(mode, pass, recipients, wards)?;
-        return crate::shared::commit(path, force);
+        return crate::shared::commit_signed(path, force, signer);
     }
     let (live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
@@ -2355,7 +2359,7 @@ pub fn restore_ex(
 ) -> Result<RestoreReport> {
     if crate::shared::detect(path).is_some() {
         shared_options_ok(Mode::Reflection, pass, &[], wards)?;
-        return crate::shared::restore(path, version, force);
+        return crate::shared::restore_keys(path, version, force, identities);
     }
     let (live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
@@ -3103,7 +3107,9 @@ fn scopes_json(list: &[(String, [u8; 32])]) -> String {
 }
 
 fn checked_chart(path: &Path) -> Result<Chart> {
-    crate::shared::refuse_if_shared(path, "vault access")?;
+    if crate::shared::detect(path).is_some() {
+        return crate::shared::access_chart(path);
+    }
     let (_live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
         return Err(crate::Error::Msg(format!(
@@ -3162,9 +3168,28 @@ pub fn access_report(path: &Path, pin: Option<&str>) -> Result<AccessReport> {
     }
 }
 
+/// The signed record of chart version `v`, whose seal file hashes to `file`.
+fn signed_version_of(
+    v: &VersionEntry,
+    file: [u8; 32],
+    to: [u8; 32],
+) -> crate::access::SignedVersion {
+    crate::access::SignedVersion {
+        n: v.n,
+        seal: v.seal.clone(),
+        digest: v.digest,
+        size: v.size,
+        time: v.time,
+        modes: v.modes,
+        file,
+        to,
+    }
+}
+
 /// Turn write rights on: `id` becomes the first admin and writer, and signs every version
-/// already in the vault (vouching for them). Refused for a vault that already has them, a
-/// shared-file vault, light retention, or a version whose seal file is missing.
+/// already in the vault (vouching for them). Refused for a vault that already has them,
+/// light retention, a version whose seal file is missing, or (shared-file layout) a
+/// version whose list does not open or does not match the chart.
 pub fn access_start(path: &Path, id: &Identity) -> Result<AccessReport> {
     let chart = checked_chart(path)?;
     if access_file_present(&chart.vault_dir) {
@@ -3181,24 +3206,35 @@ pub fn access_start(path: &Path, id: &Identity) -> Result<AccessReport> {
     }
     let to = crate::access::recipients_digest(&chart.recipients);
     let mut adopt = Vec::with_capacity(chart.versions.len());
-    for v in &chart.versions {
-        let seal = seal_path_in(&chart.vault_dir, &v.seal);
-        if v.seal != seal_name(v.n) || !seal.is_file() {
-            return Err(crate::Error::Msg(format!(
-                "v{}: seal file {} is missing; nothing was changed",
-                v.n, v.seal
-            )));
+    if crate::shared::is_shared_codex(&chart.vault_dir) {
+        // Shared-file layout: each version is its list `lists/vN.sg1` (which names every
+        // stored item by fingerprint); each list must open and match the chart first.
+        let files = crate::shared::list_files_to_vouch(path)?;
+        let same = files.len() == chart.versions.len()
+            && files
+                .iter()
+                .zip(&chart.versions)
+                .all(|((n, _), v)| *n == v.n);
+        if !same {
+            return Err(crate::Error::Msg(
+                "the SHARED chart changed while write rights were being turned on; nothing was changed"
+                    .into(),
+            ));
         }
-        adopt.push(crate::access::SignedVersion {
-            n: v.n,
-            seal: v.seal.clone(),
-            digest: v.digest,
-            size: v.size,
-            time: v.time,
-            modes: v.modes,
-            file: crate::sha256_path(&seal)?,
-            to,
-        });
+        for (v, (_, file)) in chart.versions.iter().zip(files) {
+            adopt.push(signed_version_of(v, file, to));
+        }
+    } else {
+        for v in &chart.versions {
+            let seal = seal_path_in(&chart.vault_dir, &v.seal);
+            if v.seal != seal_name(v.n) || !seal.is_file() {
+                return Err(crate::Error::Msg(format!(
+                    "v{}: seal file {} is missing; nothing was changed",
+                    v.n, v.seal
+                )));
+            }
+            adopt.push(signed_version_of(v, crate::sha256_path(&seal)?, to));
+        }
     }
     let (a, r) = crate::access::start(id, adopt)?;
     crate::access::check_chart(&r, &chart_versions(&chart), chart.tip)?;
@@ -3239,6 +3275,7 @@ pub fn access_change(path: &Path, id: &Identity, changes: &[AccessChange]) -> Re
                 .into(),
         ));
     };
+    let shared = crate::shared::is_shared_codex(&chart.vault_dir);
     let me = crate::access::signer_key(id);
     if !r.admins.contains(&me) {
         return Err(crate::Error::Msg(format!(
@@ -3275,6 +3312,12 @@ pub fn access_change(path: &Path, id: &Identity, changes: &[AccessChange]) -> Re
                     )));
                 }
                 v
+            }
+            AccessChange::AddReader(..) | AccessChange::RemoveReader(..) if shared => {
+                return Err(crate::Error::Msg(
+                    "read scopes are not available for a shared-file vault yet; nothing was changed"
+                        .into(),
+                ));
             }
             AccessChange::AddReader(p, k) => {
                 let p = p.trim().trim_start_matches("./").trim_end_matches('/');

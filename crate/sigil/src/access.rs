@@ -20,6 +20,10 @@
 //! own. Cutting versions off the end, rolling back and replacing are caught only against a
 //! head the reader pinned earlier ([`PinCheck`]); without a pin they are "not checkable".
 //!
+//! A shared-file vault keeps the same list beside its `SHARED` chart (see `shared.rs`); a
+//! version entry there names `lists/vN.sg1` as `vN.sg1` and its tree digest as the contents
+//! digest.
+//!
 //! The `CHART` format is unchanged, and so is every `.sg1`. A vault without `ACCESS` reads
 //! and writes exactly as before. An older sigil ignores `ACCESS` (it neither checks nor
 //! updates it), so a version it adds to a vault with write rights is refused by every

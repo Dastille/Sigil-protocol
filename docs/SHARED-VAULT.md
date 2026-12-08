@@ -126,6 +126,10 @@ These are refused with "not available for a shared-file vault yet" rather than g
   `--cold` and `--force-drop`, `gc`, `detect` and `tidy`.
 * `mount`, so there is no export folder to bring back with `commit --from-export`.
 
+Write rights (`sigil vault access`: signed writers, admins and write limits) work as in the
+default layout, with `ACCESS` beside `SHARED`; see [ACCESS-RIGHTS.md](ACCESS-RIGHTS.md).
+Read scopes are refused (this layout has no locks).
+
 Other limits:
 
 * `SHARED` itself has no repair data, the same as `CHART` in the default layout. If it is
