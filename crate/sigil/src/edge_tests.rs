@@ -38,9 +38,9 @@ fn verdict_matches_repair(hurt: &[u8], data: &[u8]) -> Result<(), String> {
     let c = assess_seal(hurt, MendMode::Deep, &mut ProbeBudget::with_secs(60));
     let ok = recovers(hurt, data, None);
     match (&c, ok) {
-        (Condition::Unrecoverable(why), true) => {
-            Err(format!("mend restores the original but verdict is NOT recoverable ({why})"))
-        }
+        (Condition::Unrecoverable(why), true) => Err(format!(
+            "mend restores the original but verdict is NOT recoverable ({why})"
+        )),
         (Condition::Healthy | Condition::Torn(_) | Condition::Repairable(_), false) => {
             Err(format!("verdict {c:?} but the original does not come back"))
         }
@@ -62,9 +62,18 @@ fn damage_cases(sg: &[u8], seed: u64) -> Vec<(String, Vec<u8>)> {
         ("crc-trailers-all".into(), edge::flip_crc_trailers(sg)),
         ("wipe-spare".into(), edge::wipe_shards(sg, &first)),
         ("wipe-past-capacity".into(), edge::wipe_shards(sg, &past)),
-        ("bitflip-spare".into(), edge::flip_body_bits(sg, &first, seed)),
-        ("bitflip-past-capacity".into(), edge::flip_body_bits(sg, &past, seed)),
-        ("bitflip-every-shard".into(), edge::flip_body_bits(sg, &all, seed)),
+        (
+            "bitflip-spare".into(),
+            edge::flip_body_bits(sg, &first, seed),
+        ),
+        (
+            "bitflip-past-capacity".into(),
+            edge::flip_body_bits(sg, &past, seed),
+        ),
+        (
+            "bitflip-every-shard".into(),
+            edge::flip_body_bits(sg, &all, seed),
+        ),
     ]
 }
 
@@ -91,8 +100,17 @@ fn encrypted_edge_inputs_round_trip_and_the_wrong_key_fails_closed() {
                 data: edge::bytes(fill, len, 11),
             };
             let sg = seal_of(&e, Mode::Reflection, Some(PASS));
-            assert_eq!(crate::unseal(&sg, Some(PASS)).unwrap(), e.data, "{}", e.label);
-            assert!(crate::unseal(&sg, Some("wrong-passphrase")).is_err(), "{}", e.label);
+            assert_eq!(
+                crate::unseal(&sg, Some(PASS)).unwrap(),
+                e.data,
+                "{}",
+                e.label
+            );
+            assert!(
+                crate::unseal(&sg, Some("wrong-passphrase")).is_err(),
+                "{}",
+                e.label
+            );
             assert!(crate::unseal(&sg, None).is_err(), "{}", e.label);
         }
     }
@@ -140,7 +158,11 @@ fn damage_within_capacity_is_repaired_for_every_edge_input() {
             }
         }
     }
-    assert!(failures.is_empty(), "not repaired:\n{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "not repaired:\n{}",
+        failures.join("\n")
+    );
 }
 
 /// Tamper fails closed: a flipped bit, a cut-off tail, or the wrong key gives an error or
@@ -166,11 +188,19 @@ fn tamper_and_truncation_fail_closed() {
         let step = (sg.len() / 48).max(1);
         let never_wrong = |what: &str, bytes: &[u8]| {
             if let Ok(p) = crate::unseal(bytes, pass) {
-                assert_eq!(p, e.data, "{}: {what}: unseal returned different bytes", e.label);
+                assert_eq!(
+                    p, e.data,
+                    "{}: {what}: unseal returned different bytes",
+                    e.label
+                );
             }
             if let Ok((healed, _)) = crate::mend_bytes_ex(bytes, true) {
                 if let Ok(p) = crate::unseal(&healed, pass) {
-                    assert_eq!(p, e.data, "{}: {what}: mend produced different bytes", e.label);
+                    assert_eq!(
+                        p, e.data,
+                        "{}: {what}: mend produced different bytes",
+                        e.label
+                    );
                 }
             }
         };

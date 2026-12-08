@@ -116,7 +116,7 @@ pub(crate) fn large_corpus() -> Vec<Edge> {
     edges(&large_sizes(), &[Fill::Zeros, Fill::Random])
 }
 
-/// Where the shards of a classic seal sit: `(shard_len, bodies)` with the file offset of
+/// Where the shards of a classic seal sit: the header and the file offset of
 /// each present shard body. A shard's 4-byte CRC trailer follows its body.
 pub(crate) fn shard_offsets(seal: &[u8]) -> Option<(Header, Vec<usize>)> {
     let (h, prefix, _) = crate::locate_header(seal).ok()?;
@@ -184,7 +184,10 @@ mod tests {
         assert!(has(0, Fill::Zeros), "empty");
         assert!(has(1, Fill::Same), "one byte");
         for fill in Fill::ALL {
-            assert!(has(15, fill) && has(16, fill) && has(17, fill), "block {fill:?}");
+            assert!(
+                has(15, fill) && has(16, fill) && has(17, fill),
+                "block {fill:?}"
+            );
         }
         // k * 3 for each default k, one either side.
         for k in [8usize, 12, 16] {
