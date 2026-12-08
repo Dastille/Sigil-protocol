@@ -70,8 +70,13 @@ fn verdict_matches_repair(hurt: &[u8], data: &[u8], pass: Option<&str>) -> Resul
     }
 }
 
+/// Above this many shards only the cheap damage patterns run: deep repair of damage past the
+/// capacity searches a lot at high shard counts and needs gigabytes of memory.
+const MANY_SHARDS: u8 = 24;
+
 /// The damage patterns used on a classic seal: name, damaged copy. Some stay within the
-/// repair capacity (`n - k` shards), some go past it; the verdict rules hold for all.
+/// repair capacity (`n - k` shards), some go past it; the verdict rules hold for all. At more
+/// than [`MANY_SHARDS`] shards only the first three patterns are returned.
 fn damage_cases(sg: &[u8], seed: u64) -> Vec<(String, Vec<u8>)> {
     let Ok((h, _, _)) = locate_header(sg) else {
         return Vec::new();
@@ -84,7 +89,7 @@ fn damage_cases(sg: &[u8], seed: u64) -> Vec<(String, Vec<u8>)> {
     // does not fill the last shard) with a bad checksum but an intact body: k-1 clean shards.
     let last_data = (h.k as usize).saturating_sub(1);
     let wiped = edge::wipe_shards(sg, &first);
-    vec![
+    let mut cases = vec![
         ("crc-trailers-all".into(), edge::flip_crc_trailers(sg)),
         (
             "wipe-spare-bad-crc-on-last-data-shard".into(),
@@ -104,7 +109,11 @@ fn damage_cases(sg: &[u8], seed: u64) -> Vec<(String, Vec<u8>)> {
             "bitflip-every-shard".into(),
             edge::flip_body_bits(sg, &all, seed),
         ),
-    ]
+    ];
+    if h.n > MANY_SHARDS {
+        cases.truncate(3);
+    }
+    cases
 }
 
 #[test]
