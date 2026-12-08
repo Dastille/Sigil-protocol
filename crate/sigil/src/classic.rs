@@ -1811,7 +1811,6 @@ pub fn mend_plan(
             let run = longest_run(&mut src, &l, i)?;
             crate::repair_scan::Grade::Damaged {
                 wiped: run >= crate::repair_scan::WIPE_RUN.min(l.sl.max(1) as usize),
-                blank: crate::repair_scan::blank_body(run, l.sl as usize),
             }
         });
     }
