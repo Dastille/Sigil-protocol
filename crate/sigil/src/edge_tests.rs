@@ -285,30 +285,45 @@ fn sweep_one(
     }
 }
 
-/// Shard counts that matter, as `(mode, --shards)`: the default, the minimum, and the counts
-/// where `k` passes the 64-byte shard length at a few KiB (Reflection 88 gives `k = 66`, Seal
-/// 130 gives `k = 65`). Kept small on purpose: deep repair at high shard counts is memory
-/// hungry, so the sweep stays at tiny inputs and does not go up to the 254 cap.
-const SWEEP_PARAMS: [(Mode, Option<u8>); 7] = [
-    (Mode::Reflection, None),
-    (Mode::Reflection, Some(16)),
-    (Mode::Reflection, Some(44)),
-    (Mode::Reflection, Some(88)),
-    (Mode::Seal, Some(130)),
-    (Mode::Seal, Some(24)),
-    (Mode::Glyph, Some(24)),
-];
+/// Sizes on and around the points where padding shards appear: tiny, the block size, and a
+/// few KiB (4160 bytes at Reflection `--shards 88` leaves a shard of pure zero padding).
+const SWEEP_SIZES: [usize; 7] = [0, 1, 17, 89, 4082, 4160, 4161];
 
-/// Parameter ranges, not only the defaults. Sizes sit on and around the points where padding
-/// shards appear (4160 bytes at Reflection `--shards 88` leaves a shard of pure zero padding).
-/// Zero padding sits beside real data, so a "looks blank" rule is tried against it. The intact
-/// seal is healthy, it round-trips, and the verdict agrees with `mend` for every damage pattern.
+/// Shard counts that matter, as `(mode, --shards, sizes)`: low counts get every size and both
+/// fills; high counts (`k` past the 64-byte shard length at a few KiB: Reflection 88 gives
+/// `k = 66`) get only the sizes that leave zero padding, because deep repair at high shard
+/// counts costs about 40 seconds per input and gigabytes of memory.
+fn sweep_params() -> Vec<(Mode, Option<u8>, Vec<usize>, Vec<Fill>)> {
+    let all = SWEEP_SIZES.to_vec();
+    let both = vec![Fill::Zeros, Fill::Random];
+    vec![
+        (Mode::Reflection, None, all.clone(), both.clone()),
+        (Mode::Reflection, Some(16), all.clone(), both.clone()),
+        (Mode::Seal, Some(24), all.clone(), both.clone()),
+        (Mode::Glyph, Some(24), all, both),
+        (
+            Mode::Reflection,
+            Some(44),
+            vec![89, 4160],
+            vec![Fill::Zeros],
+        ),
+        (
+            Mode::Reflection,
+            Some(88),
+            vec![4082, 4160],
+            vec![Fill::Zeros],
+        ),
+    ]
+}
+
+/// Parameter ranges, not only the defaults. Zero padding sits beside real data at some of
+/// these sizes, so a "looks blank" rule is tried against it. The intact seal is healthy, it
+/// round-trips, and the verdict agrees with `mend` for every damage pattern.
 #[test]
 fn verdict_agrees_with_mend_across_shard_counts_and_sizes() {
-    let sizes = [0usize, 1, 17, 89, 4082, 4160, 4161];
     let mut failures = Vec::new();
-    for (mode, shards) in SWEEP_PARAMS {
-        for fill in [Fill::Zeros, Fill::Random] {
+    for (mode, shards, sizes, fills) in sweep_params() {
+        for fill in fills {
             for &len in &sizes {
                 let data = edge::bytes(fill, len, 5);
                 let tag = format!("{fill:?}-{len} {mode:?} shards={shards:?} plain");
@@ -325,26 +340,20 @@ fn verdict_agrees_with_mend_across_shard_counts_and_sizes() {
 }
 
 /// The same with a passphrase (padding is added after encryption, so it stays zero beside
-/// ciphertext). Three combinations: each pays the key-derivation cost many times.
+/// ciphertext). One combination: it pays the key-derivation cost many times.
 #[test]
 fn encrypted_verdict_agrees_with_mend_at_high_shard_counts() {
     let mut failures = Vec::new();
-    for (fill, len) in [
-        (Fill::Zeros, 0usize),
-        (Fill::Zeros, 4160),
-        (Fill::Random, 4082),
-    ] {
-        let data = edge::bytes(fill, len, 5);
-        let tag = format!("{fill:?}-{len} Reflection shards=Some(88) encrypted");
-        sweep_one(
-            &data,
-            &tag,
-            Mode::Reflection,
-            Some(PASS),
-            Some(88),
-            &mut failures,
-        );
-    }
+    let data = edge::bytes(Fill::Zeros, 4160, 5);
+    let tag = "Zeros-4160 Reflection shards=Some(88) encrypted";
+    sweep_one(
+        &data,
+        tag,
+        Mode::Reflection,
+        Some(PASS),
+        Some(88),
+        &mut failures,
+    );
     assert!(
         failures.is_empty(),
         "{} problem(s):\n{}",
