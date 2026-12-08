@@ -226,7 +226,10 @@ fn too_much_damage_is_reported_never_passed() {
     let f = v.findings().unwrap().expect("findings");
     assert!(f.contains("could not be rebuilt"), "{f}");
     assert!(v.report.blocks_lost > 0 && v.report.words_failed > 0);
-    assert_eq!(v.report.words_deep_tried, 0, "far past the repair data, no deep retry runs");
+    assert_eq!(
+        v.report.words_deep_tried, 0,
+        "far past the repair data, no deep retry runs"
+    );
     assert!(!v.report.lost_ranges.is_empty());
 }
 
