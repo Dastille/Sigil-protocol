@@ -454,7 +454,7 @@ fn chart_view<'a>(c: &'a SharedChart, names: &'a [String]) -> Vec<crate::access:
 /// changed, removed or added, the tip the newest signed version.
 fn check_signed_chart(r: &crate::access::Rights, c: &SharedChart) -> Result<()> {
     let names: Vec<String> = c.versions.iter().map(|v| signed_seal_name(v.n)).collect();
-    crate::access::check_chart(r, &chart_view(c, &names), c.tip)
+    crate::access::check_chart_named(r, &chart_view(c, &names), c.tip, CHART_FILE)
 }
 
 /// The Codex's signed list, replayed and checked against the chart; `None` when the vault

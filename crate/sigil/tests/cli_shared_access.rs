@@ -132,7 +132,8 @@ fn every_command_refuses(d: &Path, want: &str) {
             "bob.sgk",
         ],
     ] {
-        fails(d, args, want);
+        let t = fails(d, args, want);
+        assert!(!t.contains("CHART"), "shared-vault errors say SHARED: {t}");
     }
     assert!(!d.join("out.sg1").exists(), "export wrote nothing");
     assert_eq!(both(d), before, "nothing was changed");
@@ -289,7 +290,7 @@ fn tampered_chart_lines_are_refused() {
         }
         assert_ne!(out, c, "{tag}: edited");
         fs::write(d.join("album.sigil/SHARED"), out).expect("w");
-        every_command_refuses(&d, "changed after signing");
+        every_command_refuses(&d, "SHARED details differ from the signed record");
     }
 }
 
