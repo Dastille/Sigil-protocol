@@ -321,9 +321,14 @@ fn assess_seal_from_counts(
         if mode == MendMode::QuickOnly {
             return Condition::Unrecoverable(damaged);
         }
-        // The deeper repair needs `k` shards that still hold data (CRC-failed counts).
+        // The deeper repair needs `k` shards that still hold data. A shard whose
+        // whole body is one repeated byte holds none, so it does not count. That
+        // check is a walk over shard bodies and does not start the timed probe.
+        // A short run of one byte can still be real payload, so only a fully
+        // blank body is dropped; the probe still runs when enough shards remain
+        // and when the budget is what stops a slow repair.
         match crate::repair_scan::scan_seal(seal) {
-            Ok(s) if s.clean + s.damaged >= k => {}
+            Ok(s) if s.clean + s.damaged.saturating_sub(s.fully_blank) >= k => {}
             Ok(_) => return Condition::Unrecoverable(damaged),
             Err(e) => return Condition::Unrecoverable(format!("unreadable: {e}")),
         }
@@ -1379,6 +1384,25 @@ mod tests {
         );
         // The limit was scoped to the probe: nothing is left behind on this thread.
         assert!(crate::repair_ctl::current_deadline().is_none());
+    }
+
+    /// A wiped stretch that leaves fewer than `k` shards with any data is not
+    /// recoverable. The verdict is reached from the shard count, so an already
+    /// expired probe budget must not turn it into "ran out of time".
+    #[test]
+    fn wiped_past_capacity_is_unrecoverable_before_the_time_limit() {
+        let mut dead = seal(80_000);
+        let n = dead.len();
+        dead[n * 30 / 100..n * 90 / 100].fill(0);
+        let mut budget = ProbeBudget {
+            deadline: Some(Instant::now()),
+        };
+        let c = assess_seal(&dead, MendMode::Deep, &mut budget);
+        assert!(
+            matches!(c, Condition::Unrecoverable(_)),
+            "past repair capacity must not wait on the probe: {c:?}"
+        );
+        assert!(crate::pieces::mend_bytes_ex(&dead, true).is_err());
     }
 
     #[test]

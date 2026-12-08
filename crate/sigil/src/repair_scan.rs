@@ -130,6 +130,10 @@ pub struct SealScan {
     /// No vow copy can be trusted: none parse, or the ones that parse disagree.
     /// One bad copy with the others still agreeing is [`Self::copies_torn`] only.
     pub vow_lost: bool,
+    /// CRC-failed shards whose entire body is one repeated byte. Unlike
+    /// [`Self::wiped_looking`] (a run of 64 bytes, which real payload can contain),
+    /// these hold no other symbol for the deeper repair to use.
+    pub fully_blank: usize,
     /// The damage kind.
     pub kind: DamageKind,
     /// The repair path.
@@ -209,9 +213,13 @@ fn grade(file: &[u8], h: &Header, prefix: usize) -> SealScan {
         .iter()
         .map(|g| match g {
             GradedShard::Hard(_) => Grade::Clean,
-            GradedShard::Soft(b, _) => Grade::Damaged {
-                wiped: longest_run(b) >= WIPE_RUN.min(b.len().max(1)),
-            },
+            GradedShard::Soft(b, _) => {
+                let run = longest_run(b);
+                Grade::Damaged {
+                    wiped: run >= WIPE_RUN.min(b.len().max(1)),
+                    blank: !b.is_empty() && run == b.len(),
+                }
+            }
             GradedShard::Missing => Grade::Missing,
         })
         .collect();
@@ -247,8 +255,9 @@ fn grade(file: &[u8], h: &Header, prefix: usize) -> SealScan {
 pub(crate) enum Grade {
     /// Passes its CRC.
     Clean,
-    /// Present but fails its CRC; `wiped` when it holds a long run of one byte.
-    Damaged { wiped: bool },
+    /// Present but fails its CRC. `wiped` when it holds a long run of one byte.
+    /// `blank` when that run is the whole body.
+    Damaged { wiped: bool, blank: bool },
     /// Not found.
     Missing,
 }
@@ -261,6 +270,7 @@ pub(crate) fn grade_states(h: &Header, grades: &[Grade]) -> SealScan {
     let mut damaged = 0usize;
     let mut missing = 0usize;
     let mut wiped_looking = 0usize;
+    let mut fully_blank = 0usize;
     // Per shard: 0 good, 1 wiped or missing, 2 damaged but holding data.
     let mut state = Vec::with_capacity(n);
     for g in grades {
@@ -269,8 +279,11 @@ pub(crate) fn grade_states(h: &Header, grades: &[Grade]) -> SealScan {
                 clean += 1;
                 state.push(0u8);
             }
-            Grade::Damaged { wiped } => {
+            Grade::Damaged { wiped, blank } => {
                 damaged += 1;
+                if *blank {
+                    fully_blank += 1;
+                }
                 if *wiped {
                     wiped_looking += 1;
                     state.push(1);
@@ -330,6 +343,7 @@ pub(crate) fn grade_states(h: &Header, grades: &[Grade]) -> SealScan {
         wiped_looking,
         copies_torn: false,
         vow_lost: false,
+        fully_blank,
         kind,
         path,
     }
