@@ -40,10 +40,12 @@ pub fn is_work_pack(path: &Path) -> bool {
         // Another Sigil file's own magic is two or more bytes away from the pack magic, so
         // it is that file, not a pack with a damaged head: skip the section lookup.
         // A combined-repair file wrapping a pack is one too (found by its head copies even
-        // when its first bytes are damaged).
+        // when its first bytes are damaged). When its head is refused (a newer layout, or
+        // copies that disagree) it still counts as one, so the pack readers run and show
+        // that refusal rather than the classic reader calling the file damaged.
         Ok(()) => {
             mag == WORK_MAGIC
-                || crate::combined::wraps_pack(path)
+                || crate::combined::wraps_pack(path).unwrap_or(true)
                 || (!OTHER_MAGICS.contains(&mag) && crate::group_repair::repaired_is_pack(path))
         }
         Err(_) => false,
@@ -363,14 +365,6 @@ enum Spread {
     Combined(crate::group_repair::GroupMode),
 }
 
-impl Spread {
-    fn mode(self) -> crate::group_repair::GroupMode {
-        match self {
-            Spread::CrossChunk(m) | Spread::Combined(m) => m,
-        }
-    }
-}
-
 /// Seal `input` (larger than `chunk`) as a version-3 large-file pack with group repair:
 /// parts carry no repair pieces of their own and a group repair section spends the same
 /// share of bytes across the whole pack (see `group_repair`). `mode` is Reflection or Seal.
@@ -526,6 +520,102 @@ fn default_repair_bytes(
     (nt as u64 * st).saturating_sub(n * s)
 }
 
+/// The exact stored size of the file the default layout would write for the same input and
+/// seal options, so the combined layout can be fitted to never exceed it.
+///
+/// A file that fits in one chunk is a single classic seal (no pack framing); a larger one is
+/// a pack: head, then per part an 8-byte length, the seal and a guard, then the facet list.
+/// The seal length of a part depends only on the part's payload, so it is measured by sealing
+/// the part once more in the default mode, and reused for parts whose repair-free seal has
+/// the same length (the key below).
+struct DefaultSize {
+    mode: Mode,
+    single: bool,
+    guard_len: u64,
+    total: u64,
+    seen: std::collections::HashMap<(usize, usize, bool), usize>,
+}
+
+impl DefaultSize {
+    fn new(gm: crate::group_repair::GroupMode, stars: usize, head_bytes: &[u8]) -> Self {
+        let mode = match gm {
+            crate::group_repair::GroupMode::Reflection => Mode::Reflection,
+            crate::group_repair::GroupMode::Seal => Mode::Seal,
+        };
+        let single = stars <= 1;
+        // The guard's length depends only on the head's length.
+        let guard_len = packhead::guard_bytes(0, 0, 0, &[0u8; 16], head_bytes).len() as u64;
+        Self {
+            mode,
+            single,
+            guard_len,
+            total: if single { 0 } else { head_bytes.len() as u64 },
+            seen: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Account for part `i` (`part` bytes) whose repair-free seal is `glyph_len` bytes long.
+    // Justification: the same independent seal options as `write_fixed_pack`.
+    #[allow(clippy::too_many_arguments)]
+    fn add_part(
+        &mut self,
+        i: usize,
+        part: &[u8],
+        glyph_len: usize,
+        name: &str,
+        orig: u64,
+        pass: Option<&str>,
+        covenant: &str,
+        geas: &[[u8; 32]],
+        piece_bytes: u32,
+        recipients: &[PublicIdentity],
+    ) -> Result<()> {
+        let enc = encrypting(pass, recipients);
+        let (seal_name, opts) = if self.single {
+            // `seal_file_classic`: the plain name, no group total.
+            (name.to_string(), crate::privacy::SealOpts::default())
+        } else {
+            (star_name(name, i, enc), star_opts(i, enc, orig))
+        };
+        let key = (glyph_len, seal_name.len(), opts.group_total != 0);
+        let len = match self.seen.get(&key) {
+            Some(&l) => l,
+            None => {
+                let l = crate::seal_kn_to_opts(
+                    part,
+                    self.mode,
+                    pass,
+                    &seal_name,
+                    false,
+                    covenant,
+                    geas,
+                    None,
+                    piece_bytes,
+                    recipients,
+                    &opts,
+                )?
+                .len();
+                self.seen.insert(key, l);
+                l
+            }
+        };
+        self.total = self.total.saturating_add(len as u64);
+        if !self.single {
+            self.total = self.total.saturating_add(8 + self.guard_len);
+        }
+        Ok(())
+    }
+
+    /// The stored size of the whole default-layout file once `stars` parts are added.
+    fn finish(&self, stars: usize) -> u64 {
+        if self.single {
+            self.total
+        } else {
+            self.total.saturating_add(8 + 32 * stars as u64)
+        }
+    }
+}
+
 /// The fixed-chunk pack writer: streams `input` one part at a time. With `group` set the
 /// head says version 3 and a group repair section is appended before the file is put in
 /// place.
@@ -576,8 +666,13 @@ fn write_fixed_pack(
     let mut buf = vec![0u8; chunk as usize];
     let mut facets = Vec::new();
     // Bytes the default layout would spend on per-part repair pieces (a lower bound), the
-    // budget of the group repair section.
+    // budget of the cross-chunk group repair section.
     let mut budget = 0u64;
+    // The exact stored size of the default layout, the target of the combined layout.
+    let mut default_size = match spread {
+        Some(Spread::Combined(gm)) => Some(DefaultSize::new(gm, ranges.len(), &head_bytes)),
+        _ => None,
+    };
     for (i, range) in ranges.iter().enumerate() {
         let n = range.length;
         reader
@@ -597,14 +692,23 @@ fn write_fixed_pack(
             &star_opts(i, enc, orig),
         )?;
         pos = write_star(&mut writer, pos, i as u32, &sealed, &head_bytes, &pack_id)?;
+        if let Some(ds) = default_size.as_mut() {
+            ds.add_part(
+                i,
+                &buf[..n],
+                sealed.len(),
+                name,
+                orig,
+                pass,
+                covenant,
+                geas,
+                piece_bytes,
+                recipients,
+            )?;
+        }
         if let Ok((h, _, _)) = crate::locate_header(&sealed) {
-            if let Some(sp) = spread {
-                budget = budget.saturating_add(default_repair_bytes(
-                    sp.mode(),
-                    &h,
-                    n as u64,
-                    piece_bytes,
-                ));
+            if let Some(Spread::CrossChunk(gm)) = spread {
+                budget = budget.saturating_add(default_repair_bytes(gm, &h, n as u64, piece_bytes));
             }
             facets.push(h.digest);
         } else {
@@ -638,7 +742,10 @@ fn write_fixed_pack(
             crate::group_repair::append_section(&part.0, gm, pc, pack_id)?;
         }
         Some(Spread::Combined(gm)) => {
-            let target = data_len()?.saturating_add(budget);
+            let target = match &default_size {
+                Some(d) => d.finish(ranges.len()),
+                None => data_len()?,
+            };
             let wrapped =
                 crate::folder::Scratch(crate::folder::scratch_beside(output, "sgcb-part"));
             let mode = match gm {

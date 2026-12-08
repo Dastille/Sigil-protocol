@@ -695,7 +695,9 @@ pub fn about(input: &Path) -> Result<About> {
             }
         }
         a
-    } else if magic == Some(&crate::combined::MAGIC4[..]) || crate::combined::wraps_pack(path) {
+    } else if magic == Some(&crate::combined::MAGIC4[..])
+        || crate::combined::wraps_pack(path).unwrap_or(true)
+    {
         // The pack is read through the combined-repair view (repaired where damaged).
         let mut a = About::new(What::LargeFile);
         if let Ok(mut r) = crate::packhead::PackReader::open(path) {

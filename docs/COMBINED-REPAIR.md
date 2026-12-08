@@ -20,7 +20,7 @@ random sector loss. Combined repair uses two codes in series (a concatenated cod
 Reed–Solomon code inside every 512-byte block fixes scattered wrong bytes in place, and a long
 Reed–Solomon code over GF(2^16), with up to 32,768 data blocks per code word, rebuilds the
 blocks the inner code gives up on. The stored file is no larger than the standard seal of the
-same file. Measured results are in "Measurements".
+same file and within 512 bytes of it, except for data that compresses to a few KB (see "Limits"). Measured results are in "Measurements".
 
 ## Problem
 
@@ -75,9 +75,12 @@ contiguous burst of `m` blocks costs each word at most `ceil(m / G)` blocks.
 
 **Outer code.** Each word's `K` data shards and `R` parity shards are a Reed–Solomon erasure
 code over GF(2^16) as implemented by `reed-solomon-simd` 3.1 (Leopard-RS). The writer picks the
-largest `R` whose total stored size `2·16384 + G·(K + R)·512` is at most the bytes the standard
-seal would spend (the pack plus the per-part repair pieces the standard layout would add), and at
-least 1.
+largest `R` whose total stored size `2·16384 + G·(K + R)·512` is at most the exact stored size of
+the standard file for the same input and options, and at least 1. That size is measured, not
+estimated: each part is sealed once more in the standard mode and its length is kept (parts whose
+repair-free seal has the same length share one measurement). A file of one chunk or less is a
+single classic seal in the standard layout, so it has no pack framing to add; a larger file adds
+the pack head, an 8-byte length and a guard per part, and the facet list.
 
 **Inner code.** Each 512-byte block is two code words of the crate's systematic Reed–Solomon
 code over GF(2^8), RS(255, 255 − 2t) with `x_i = i + 1`, then two zero bytes. The two words'
@@ -122,6 +125,11 @@ single-pass repair and is not meant for normal use.
   sealed by default: `unseal`, `mend` and `scry` exit 2 and print `NOT recoverable
   (live=0/16 need=16): too damaged to restore from this copy alone`; no file is written. The
   file is not damaged: this build opens it.
+* A file whose head carries a newer layout version, or whose head copies disagree, is refused by
+  `unseal`, `scry`, `verify` and `mend` with the head's own message ("update Sigil to open it",
+  "head copies disagree; refusing this file"), never called damaged and never written from
+  (`a_newer_head_version_says_update_sigil_everywhere`,
+  `head_copies_that_disagree_are_refused_not_called_damage`).
 * A file sealed by this build without `--standard-repair` needs this build or a later one to
   open. To make a file for an older build, seal it with `--standard-repair`.
 
@@ -147,11 +155,19 @@ single-pass repair and is not meant for normal use.
 
 ## Limits
 
-* The head slots add 32 KiB, so a small file sealed with combined repair can be larger than its
-  standard seal. This is why the default starts at 1 MiB: the test
-  `cli_combined_repair::default_seal_switches_to_combined_at_one_mib` checks that at 1 MiB and
-  1 MiB + 1 byte the combined file is no larger than the standard one, and
-  `round_trips_at_many_sizes_within_the_standard_size` checks it at 1 MiB and 9,000,001 bytes.
+* The head slots add 32 KiB, so a file whose standard seal is small can be larger with combined
+  repair. For input of 1 MiB or more this only happens when the data compresses to a few KB
+  (3,000,000 bytes of repeated text sealed with a passphrase in Seal mode: 18,407 B standard,
+  43,520 B combined; pinned by `highly_compressible_data_pays_the_fixed_head_floor`). For
+  incompressible data the combined file is never larger than the standard one and within 512
+  bytes of it: `combined_is_never_larger_than_standard` checks 1 MiB, 3,000,000 bytes and a
+  two-part file, Reflection and Seal, plain and encrypted; `default_seal_switches_to_combined_at_one_mib`
+  checks the cutoff (1 MiB − 1 byte stays standard, 1 MiB is combined) and
+  `round_trips_at_many_sizes_within_the_standard_size` checks 1 MiB and 9,000,001 bytes.
+* Speed (release build, one run each, random data): sealing 4 GiB took 253 s against 203 s for
+  the standard layout, and mending a healthy 4 GiB file took 169 s against 27 s, because the
+  mended pack is wrapped again. Mending a damaged combined file and encrypted seals were not
+  timed.
 * Two of every 512 bytes are padding.
 * Repair needs inserted or deleted bytes to be absent: a shift moves every later block to a
   different block number, which the inner CRC then rejects. Cross-chunk repair handles small

@@ -85,18 +85,23 @@ pub(crate) fn shared_view(path: &Path, f: &File) -> Result<Option<SharedView>> {
     Ok(Some(v))
 }
 
-/// True when `path` is a combined-repair file whose payload is a large-file pack (found
+/// Whether `path` is a combined-repair file whose payload is a large-file pack (found
 /// through its head copies even when its first bytes are damaged).
-pub(crate) fn wraps_pack(path: &Path) -> bool {
+///
+/// `Err` when the head says the file is a combined-repair file this Sigil must not read: a
+/// newer layout version ("update Sigil") or head copies that disagree. The error is passed
+/// up, never read as "not a combined file", so the caller can show it instead of falling
+/// through to a reader that would call the file damaged.
+pub(crate) fn wraps_pack(path: &Path) -> Result<bool> {
     let Ok(f) = File::open(path) else {
-        return false;
+        return Ok(false);
     };
-    let Ok(Some(v)) = shared_view(path, &f) else {
-        return false;
+    let Some(v) = shared_view(path, &f)? else {
+        return Ok(false);
     };
     let mut v = v.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut m = [0u8; 4];
-    v.read_at(0, &mut m).is_ok() && m == crate::work::WORK_MAGIC
+    Ok(v.read_at(0, &mut m).is_ok() && m == crate::work::WORK_MAGIC)
 }
 
 /// Facts for the summary card, from the head alone (no repair).

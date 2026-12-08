@@ -376,3 +376,143 @@ fn flag_combinations_are_refused_clearly() {
         assert!(!d.join("c.sg1").exists(), "{extra:?}");
     }
 }
+
+/// Rewrite every head record in the head slots numbered `slots` (0–3 at the start of the
+/// file, 4–7 at its end) with `edit`, then fix each record's checksum so it still passes.
+/// Layout: 4 KiB slots of 128-byte records, 96 bytes of fields then their SHA-256.
+fn forge_head(file: &mut [u8], slots: std::ops::Range<usize>, edit: impl Fn(&mut [u8])) {
+    use sha2::{Digest, Sha256};
+    const SLOT: usize = 4096;
+    const REC: usize = 128;
+    let end = file.len() - 4 * SLOT;
+    for s in slots {
+        let base = if s < 4 {
+            s * SLOT
+        } else {
+            end + (s - 4) * SLOT
+        };
+        for rec in file[base..base + SLOT].chunks_mut(REC) {
+            assert_eq!(&rec[..8], b"SGCBWRAP", "slot {s} holds head records");
+            edit(rec);
+            let sum = Sha256::digest(&rec[..96]);
+            rec[96..].copy_from_slice(&sum);
+        }
+    }
+}
+
+/// Every command that reads a seal says the same thing about a refused combined head, and
+/// none of them calls the file damaged or writes anything.
+fn assert_head_refused(d: &Path, name: &str, why: &str) {
+    for args in [
+        vec!["unseal", "-o", "out.bin", name],
+        vec!["scry", name],
+        vec!["verify", name],
+        vec!["mend", name, "-o", "m.sg1", "-y"],
+    ] {
+        let o = sigil(d, &args);
+        let t = text(&o);
+        assert!(t.contains(why), "{args:?} should say {why:?}: {t}");
+        assert!(
+            !t.contains("NOT recoverable") && !t.contains("too damaged"),
+            "{args:?} calls a refused head damage: {t}"
+        );
+        assert!(!d.join("out.bin").exists() && !d.join("m.sg1").exists());
+    }
+}
+
+#[test]
+fn a_newer_head_version_says_update_sigil_everywhere() {
+    let s = common::scratch("cmb-newer");
+    let d = s.path();
+    std::fs::write(d.join("f.bin"), plain(1 << 20, 41)).unwrap();
+    let mut c = seal(d, "f.bin", "c.sg1", &[]);
+    assert_eq!(&c[..8], b"SGCBWRAP");
+    // A well-formed record of layout version 2 in every head slot.
+    forge_head(&mut c, 0..8, |r| r[8] = 2);
+    std::fs::write(d.join("v2.sg1"), &c).unwrap();
+    assert_head_refused(d, "v2.sg1", "update Sigil");
+}
+
+#[test]
+fn head_copies_that_disagree_are_refused_not_called_damage() {
+    let s = common::scratch("cmb-disagree");
+    let d = s.path();
+    std::fs::write(d.join("f.bin"), plain(1 << 20, 42)).unwrap();
+    let mut c = seal(d, "f.bin", "c.sg1", &[]);
+    // The four slots at the start say another seal mode (each record still passes its
+    // checksum); the four at the end are untouched.
+    forge_head(&mut c, 0..4, |r| r[10] = 2);
+    std::fs::write(d.join("split.sg1"), &c).unwrap();
+    assert_head_refused(d, "split.sg1", "head copies disagree");
+}
+
+/// The combined file is never larger than the standard file for the same input and
+/// options: at the 1 MiB cutoff, at 3,000,000 bytes (not a multiple of any block) and one
+/// byte past a chunk (a second part), for Reflection and Seal, plain and encrypted. It is
+/// also within one 512-byte block of it: nothing is left unspent.
+#[test]
+fn combined_is_never_larger_than_standard() {
+    let s = common::scratch("cmb-size");
+    let d = s.path();
+    let pass = ["--pass", "right horse"];
+    let cases: [(&str, usize, Vec<&str>); 7] = [
+        ("cutoff reflection", 1 << 20, vec![]),
+        ("cutoff seal", 1 << 20, vec!["--mode", "seal"]),
+        ("cutoff reflection encrypted", 1 << 20, pass.to_vec()),
+        ("3,000,000 reflection", 3_000_000, vec![]),
+        ("3,000,000 seal", 3_000_000, vec!["--mode", "seal"]),
+        (
+            "3,000,000 seal encrypted",
+            3_000_000,
+            ["--mode", "seal", "--pass", "right horse"].to_vec(),
+        ),
+        (
+            "two parts seal encrypted",
+            4_194_305,
+            ["--mode", "seal", "--pass", "right horse"].to_vec(),
+        ),
+    ];
+    for (i, (label, n, extra)) in cases.into_iter().enumerate() {
+        std::fs::write(d.join("f.bin"), plain(n, 51 + i as u64)).unwrap();
+        let _ = std::fs::remove_file(d.join("s.sg1"));
+        let _ = std::fs::remove_file(d.join("c.sg1"));
+        let std_args = [&["--standard-repair"][..], &extra[..]].concat();
+        let std_len = seal(d, "f.bin", "s.sg1", &std_args).len();
+        let c = seal(d, "f.bin", "c.sg1", &extra);
+        assert_eq!(&c[..8], b"SGCBWRAP", "{label}");
+        assert!(c.len() <= std_len, "{label}: {} > {std_len}", c.len());
+        assert!(std_len - c.len() < 512, "{label}: {} < {std_len}", c.len());
+    }
+}
+
+/// The one exception to "never larger": the combined layout has a floor of two 16 KiB head
+/// areas plus its repair data, so data that compresses to a few KB (the standard file is
+/// then under about 24 KB) is stored a little over 32 KiB larger. Pinned here so the
+/// documented bound stays true.
+#[test]
+fn highly_compressible_data_pays_the_fixed_head_floor() {
+    let s = common::scratch("cmb-floor");
+    let d = s.path();
+    let data: Vec<u8> = b"hello sigil, hello sigil\n"
+        .iter()
+        .cycle()
+        .take(3_000_000)
+        .copied()
+        .collect();
+    std::fs::write(d.join("f.bin"), &data).unwrap();
+    let extra = ["--mode", "seal", "--pass", "right horse"];
+    let std_args = [&["--standard-repair"][..], &extra[..]].concat();
+    let std_len = seal(d, "f.bin", "s.sg1", &std_args).len();
+    let c = seal(d, "f.bin", "c.sg1", &extra);
+    assert_eq!(&c[..8], b"SGCBWRAP");
+    assert!(std_len < 24 * 1024, "the standard file is tiny: {std_len}");
+    assert!(
+        c.len() > std_len && c.len() <= std_len + 32 * 1024 + 4096,
+        "{} vs {std_len}",
+        c.len()
+    );
+    assert_eq!(
+        unseal(d, "c.sg1", &["--pass", "right horse"]).as_deref(),
+        Some(&data[..])
+    );
+}

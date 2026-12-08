@@ -403,10 +403,15 @@ What you can try:
 `sigil seal FILE` protects a single file of 1 MiB (1,048,576 bytes) or more with combined
 repair: a small code inside every 512-byte block fixes scattered bit rot in place, and repair
 data spread across the whole file rebuilds lost sectors, bursts and a cut-off end. The stored
-file is no larger than the standard layout's. `unseal`, `verify`, `scry` and `mend` use it on
+file is no larger than the standard layout's for the same file and options, and within 512
+bytes of it (tests at 1 MiB, 3,000,000 bytes and two parts; Reflection and Seal; plain and
+encrypted). The one exception is data that compresses to a few KB: the head copies add a fixed
+32 KiB, so such a file is stored larger (about 25 KB larger in the measured case, a 3,000,000-byte repetitive text). `unseal`, `verify`, `scry` and `mend` use it on
 their own; `mend` tries each layer in turn and keeps the file's repair when it writes the
 repaired copy. Smaller files and folders keep the standard layout, and so does any seal given
 an option combined repair does not take (such as `--cross-chunk-repair` or `--mode glyph`).
+Mending a healthy 4 GiB file took 169 s, against 27 s for the standard layout (one run on
+random data), because the mended pack is wrapped again.
 
 ```
 $ sigil seal -o film.sg1 film.mp4          # 1 MiB or more: combined repair

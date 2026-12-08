@@ -555,7 +555,7 @@ enum Cmd {
         cross_chunk_repair: bool,
         /// Combined repair: a code inside every 512-byte block fixes scattered bit rot in
         /// place, and parity spread across the whole file rebuilds lost sectors, bursts and a
-        /// cut-off end, at the standard stored size. The default for a single file of 1 MiB or
+        /// cut-off end, at no more than the standard stored size. The default for a single file of 1 MiB or
         /// more; this flag also asks for it on a smaller file. Older builds refuse the file.
         #[arg(long = "combined-repair", conflicts_with = "standard_repair")]
         combined_repair: bool,
