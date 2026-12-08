@@ -21,7 +21,9 @@ pub mod card;
 mod cdc;
 mod chaos;
 mod combined;
-pub use combined::{CombinedFacts, CombinedReport, HeadFound};
+pub use combined::{
+    combined_by_default, CombinedFacts, CombinedReport, HeadFound, COMBINED_DEFAULT_MIN_BYTES,
+};
 mod classic;
 mod constellation;
 pub mod container;

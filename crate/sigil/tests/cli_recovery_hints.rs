@@ -842,7 +842,10 @@ fn large_file_archive_hints_run() {
     let d = common::scratch("rec-work");
     let big = noise(5_000_000, 0x3333_4444);
     fs::write(d.join("big.bin"), &big).unwrap();
-    ok(&d, &["seal", "-o", "big.sg1", "big.bin"]);
+    ok(
+        &d,
+        &["seal", "--standard-repair", "-o", "big.sg1", "big.bin"],
+    );
     assert!(sigil::is_work_pack(&d.join("big.sg1")));
     let mut pack = fs::read(d.join("big.sg1")).unwrap();
     let (_, locs) = sigil::index_pack(&d.join("big.sg1")).unwrap();

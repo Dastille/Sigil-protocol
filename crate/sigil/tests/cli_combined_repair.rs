@@ -1,10 +1,13 @@
-//! `seal --combined-repair` (opt-in): a large-file pack whose parts carry no repair pieces,
-//! wrapped in two layers of Reed–Solomon coding (a code inside every 512-byte block, and
-//! long parity across the whole file). The default seal is unchanged. Checked here: round
-//! trips at many sizes (empty to several parts), the default stored size is not exceeded,
-//! sector loss, bit rot, a burst, a cut-off end and a wiped front come back exactly through
-//! `unseal` and `mend`; a wrong key, forged repair data and too much damage fail closed with
-//! nothing written, and the failure says what could not be rebuilt.
+//! Combined repair: a large-file pack whose parts carry no repair pieces, wrapped in two
+//! layers of Reed–Solomon coding (a code inside every 512-byte block, and long parity across
+//! the whole file). `sigil seal` picks it by default for a single file of at least 1 MiB;
+//! `--standard-repair` keeps the standard layout and `--combined-repair` asks for it on a
+//! smaller file. Checked here: the cutoff (one byte below stays standard, the cutoff itself
+//! is combined), round trips at many sizes (empty to several parts), the standard stored
+//! size is not exceeded, sector loss, bit rot, a burst, a cut-off end and a wiped front come
+//! back exactly through `unseal` and `mend`; a wrong key, forged repair data, truncation and
+//! too much damage fail closed with nothing written, and the failure says what could not be
+//! rebuilt.
 mod common;
 use std::path::Path;
 use std::process::Command;
@@ -89,7 +92,7 @@ fn wipe_sectors(b: &mut [u8], pct: u64, seed: u64) {
 }
 
 #[test]
-fn opt_in_round_trips_at_many_sizes_within_the_default_size() {
+fn round_trips_at_many_sizes_within_the_standard_size() {
     let s = common::scratch("cmb-rt");
     let d = s.path();
     for (i, n) in [0usize, 1, 511, 70_001, 1 << 20, 9_000_001]
@@ -98,10 +101,14 @@ fn opt_in_round_trips_at_many_sizes_within_the_default_size() {
     {
         let p = plain(n, 11 + i as u64);
         std::fs::write(d.join("f.bin"), &p).unwrap();
-        let def = seal(d, "f.bin", "d.sg1", &[]);
+        let def = seal(d, "f.bin", "d.sg1", &["--standard-repair"]);
         let c = seal(d, "f.bin", "c.sg1", &["--combined-repair"]);
         assert_eq!(&c[..8], b"SGCBWRAP", "size {n}");
-        assert_ne!(&def[..4], b"SGCB", "the default seal is unchanged");
+        assert_ne!(
+            &def[..4],
+            b"SGCB",
+            "--standard-repair keeps the standard layout"
+        );
         if n >= 1 << 20 {
             assert!(
                 c.len() <= def.len(),
@@ -245,6 +252,110 @@ fn wrong_key_forged_repair_data_and_too_much_damage_fail_closed() {
     assert!(out.contains("could not be rebuilt"), "{out}");
 }
 
+/// The default seal of a single file: standard below `COMBINED_DEFAULT_MIN_BYTES`, combined
+/// from it on, and every way out of the default still works.
+#[test]
+fn default_seal_switches_to_combined_at_one_mib() {
+    let s = common::scratch("cmb-cut");
+    let d = s.path();
+    let cut = sigil::COMBINED_DEFAULT_MIN_BYTES;
+    assert_eq!(cut, 1_048_576);
+    assert!(!sigil::combined_by_default(cut - 1));
+    assert!(sigil::combined_by_default(cut));
+    let cut = usize::try_from(cut).unwrap();
+    for (n, combined) in [(cut - 1, false), (cut, true), (cut + 1, true)] {
+        let p = plain(n, 51);
+        std::fs::write(d.join("f.bin"), &p).unwrap();
+        let b = seal(d, "f.bin", "a.sg1", &[]);
+        assert_eq!(&b[..8] == b"SGCBWRAP", combined, "size {n}");
+        assert_eq!(unseal(d, "a.sg1", &[]).as_deref(), Some(&p[..]), "size {n}");
+        // The old flag still works and changes nothing at or over the cutoff.
+        let c = seal(d, "f.bin", "c.sg1", &["--combined-repair"]);
+        assert_eq!(&c[..8], b"SGCBWRAP", "size {n}");
+        assert_eq!(unseal(d, "c.sg1", &[]).as_deref(), Some(&p[..]), "size {n}");
+        let st = seal(d, "f.bin", "s.sg1", &["--standard-repair"]);
+        assert_ne!(&st[..4], b"SGCB", "size {n}");
+        assert_eq!(unseal(d, "s.sg1", &[]).as_deref(), Some(&p[..]), "size {n}");
+        if combined {
+            assert!(b.len() <= st.len(), "size {n}: {} > {}", b.len(), st.len());
+        }
+        for f in ["a.sg1", "c.sg1", "s.sg1"] {
+            std::fs::remove_file(d.join(f)).unwrap();
+        }
+    }
+    // Options combined repair does not take keep the layout they ask for, by default.
+    let p = plain(cut, 52);
+    std::fs::write(d.join("f.bin"), &p).unwrap();
+    for extra in [
+        &["--cross-chunk-repair", "--chunk", "262144"][..],
+        &["--mode", "glyph"][..],
+        &["--even-chunks"][..],
+    ] {
+        let _ = std::fs::remove_file(d.join("o.sg1"));
+        let b = seal(d, "f.bin", "o.sg1", extra);
+        assert_ne!(&b[..4], b"SGCB", "{extra:?}");
+        assert_eq!(
+            unseal(d, "o.sg1", &[]).as_deref(),
+            Some(&p[..]),
+            "{extra:?}"
+        );
+    }
+    // The file's type is the mode its repair was sized for, not the repair-free parts'
+    // Glyph, and a mend keeps it.
+    for mode in ["reflection", "seal"] {
+        let style = format!("\"style\":\"{mode}\"");
+        let _ = std::fs::remove_file(d.join("x.sg1"));
+        seal(d, "f.bin", "x.sg1", &["--mode", mode]);
+        let o = sigil(d, &["scry", "--json", "x.sg1"]);
+        assert!(text(&o).contains(&style), "{mode}: {}", text(&o));
+        let (made, out) = mend(d, "x.sg1");
+        assert!(made, "{out}");
+        let o = sigil(d, &["scry", "--json", "m.sg1"]);
+        assert!(text(&o).contains(&style), "mended {mode}: {}", text(&o));
+    }
+    // A folder is never combined.
+    std::fs::create_dir(d.join("dir")).unwrap();
+    std::fs::write(d.join("dir").join("big.bin"), &p).unwrap();
+    let b = seal(d, "dir", "dir.sg1", &[]);
+    assert_ne!(&b[..4], b"SGCB");
+}
+
+/// The new default path fails closed: wrong key, bit flips past repair, truncation past the
+/// repair share. Nothing is written and no wrong bytes come out.
+#[test]
+fn default_path_fails_closed_on_tamper() {
+    let s = common::scratch("cmb-def-closed");
+    let d = s.path();
+    let p = plain(2_000_000, 61);
+    std::fs::write(d.join("f.bin"), &p).unwrap();
+    let c = seal(d, "f.bin", "c.sg1", &["--pass", "right horse"]);
+    assert_eq!(&c[..8], b"SGCBWRAP");
+    assert_eq!(unseal(d, "c.sg1", &["--pass", "wrong horse"]), None);
+    // Heavy bit flips (about 1 in 50 bits) are past every layer.
+    let mut f = c.clone();
+    let mut r = xorshift(62);
+    let bits = f.len() as u64 * 8;
+    for _ in 0..bits / 50 {
+        let j = (r() % bits) as usize;
+        f[j / 8] ^= 1 << (j % 8);
+    }
+    std::fs::write(d.join("f.sg1"), &f).unwrap();
+    assert_eq!(unseal(d, "f.sg1", &["--pass", "right horse"]), None);
+    assert!(!mend(d, "f.sg1").0);
+    // Cut to half: more is missing than the repair share can rebuild.
+    std::fs::write(d.join("t.sg1"), &c[..c.len() / 2]).unwrap();
+    assert_eq!(unseal(d, "t.sg1", &["--pass", "right horse"]), None);
+    assert!(!mend(d, "t.sg1").0);
+    // A light flip is repaired and the right key still opens it.
+    let mut l = c.clone();
+    l[c.len() / 2] ^= 0x10;
+    std::fs::write(d.join("l.sg1"), &l).unwrap();
+    assert_eq!(
+        unseal(d, "l.sg1", &["--pass", "right horse"]).as_deref(),
+        Some(&p[..])
+    );
+}
+
 #[test]
 fn flag_combinations_are_refused_clearly() {
     let s = common::scratch("cmb-flags");
@@ -254,6 +365,8 @@ fn flag_combinations_are_refused_clearly() {
         &["--combined-repair", "--cross-chunk-repair"][..],
         &["--combined-repair", "--mode", "glyph"][..],
         &["--combined-repair", "--even-chunks"][..],
+        &["--combined-repair", "--standard-repair"][..],
+        &["--standard-repair", "--cross-chunk-repair"][..],
     ] {
         let mut a = vec!["seal"];
         a.extend_from_slice(extra);

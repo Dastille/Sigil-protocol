@@ -111,12 +111,13 @@ can edit the file can rewrite every copy of the Vow.
 
 Work packs (magic SGWK) concatenate sequential .sg1 stars for large payloads.
 
-COMBINED REPAIR FILE (opt-in: sigil seal --combined-repair; docs/COMBINED-REPAIR.md)
+COMBINED REPAIR FILE (default for one file of 1 MiB or more; docs/COMBINED-REPAIR.md)
   A whole work pack (version 2, stars sealed with no repair pieces, k = n = 16)
-  wrapped in two Reed-Solomon codes. Builds without it refuse the file.
+  wrapped in two Reed-Solomon codes. Builds without it write nothing for the
+  file but report it as damaged (NOT recoverable).
     4 head slots | body: B = G*(K+R) blocks of 512 B | 4 head slots
   Head slot (4096 B) = a 128-byte record repeated 32 times:
-    "SGCBWRAP" | ver=1 | t | 0 0 | block=512 u32 | slot=4096 u32 | 4 u32 |
+    "SGCBWRAP" | ver=1 | t | mode (0 none,1 Reflection,2 Seal,3 Glyph) | 0 | block=512 u32 | slot=4096 u32 | 4 u32 |
     L u64 | file_id (16) | SHA-256(payload) (32) | G u32 | K u32 | R u32 |
     0 0 0 0 | SHA-256(bytes 0..96) at 96.
     Readers take records whose digest, fixed fields and derived G, K match;

@@ -32,7 +32,7 @@ fn sealed(d: &Path, payload: &[u8], extra: f64) -> (PathBuf, Shape) {
     let out = d.join("wrapped.sgcb");
     let _ = std::fs::remove_file(&out);
     let target = (payload.len() as f64 * (1.0 + extra)) as u64;
-    let shape = wrap_file(&input, &out, DEFAULT_T, target).unwrap();
+    let shape = wrap_file(&input, &out, DEFAULT_T, target, None).unwrap();
     assert_eq!(std::fs::metadata(&out).unwrap().len(), shape.stored());
     (out, shape)
 }
@@ -306,6 +306,7 @@ fn head_copies_vote_and_refuse() {
         shape: s,
         file_id: v.head_file_id(),
         payload_sha: [7u8; 32],
+        mode: None,
     }
     .to_slot();
     edit(&out, |b| b[SLOT..2 * SLOT].swap_with_slice(&mut other));

@@ -37,6 +37,30 @@ pub(crate) struct Head {
     pub(crate) file_id: [u8; 16],
     /// SHA-256 of the payload.
     pub(crate) payload_sha: [u8; 32],
+    /// The seal mode the repair share was sized for (`None`: not recorded). Shown as the
+    /// file's type; the pack's own parts are repair-free (Glyph).
+    pub(crate) mode: Option<crate::Mode>,
+}
+
+/// Byte 10 of the record: the seal mode.
+fn mode_byte(m: Option<crate::Mode>) -> u8 {
+    match m {
+        None => 0,
+        Some(crate::Mode::Reflection) => 1,
+        Some(crate::Mode::Seal) => 2,
+        Some(crate::Mode::Glyph) => 3,
+    }
+}
+
+/// The seal mode in byte 10, or `Err` for a value this layout does not define.
+fn mode_of(b: u8) -> std::result::Result<Option<crate::Mode>, ()> {
+    match b {
+        0 => Ok(None),
+        1 => Ok(Some(crate::Mode::Reflection)),
+        2 => Ok(Some(crate::Mode::Seal)),
+        3 => Ok(Some(crate::Mode::Glyph)),
+        _ => Err(()),
+    }
 }
 
 /// How the head was found.
@@ -72,6 +96,7 @@ impl Head {
         r[0..8].copy_from_slice(&MAGIC);
         r[8] = VERSION;
         r[9] = s.t;
+        r[10] = mode_byte(self.mode);
         r[12..16].copy_from_slice(&(BLOCK as u32).to_le_bytes());
         r[16..20].copy_from_slice(&(SLOT as u32).to_le_bytes());
         r[20..24].copy_from_slice(&(SLOTS_PER_END as u32).to_le_bytes());
@@ -101,7 +126,10 @@ impl Head {
         if r[8] != VERSION {
             return Parsed::Newer(r[8]);
         }
-        let fixed_ok = r[10..12] == [0, 0]
+        let Ok(mode) = mode_of(r[10]) else {
+            return Parsed::Bad;
+        };
+        let fixed_ok = r[11] == 0
             && u32_at(r, 12) == BLOCK as u32
             && u32_at(r, 16) == SLOT as u32
             && u32_at(r, 20) == SLOTS_PER_END as u32
@@ -127,6 +155,7 @@ impl Head {
             shape,
             file_id,
             payload_sha,
+            mode,
         })
     }
 }
@@ -269,4 +298,49 @@ fn majority(records: &[Vec<u8>]) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+
+    fn head(mode: Option<crate::Mode>) -> Head {
+        Head {
+            shape: Shape::new(4, 100_000, 7).expect("shape"),
+            file_id: [1; 16],
+            payload_sha: [2; 32],
+            mode,
+        }
+    }
+
+    #[test]
+    fn the_seal_mode_round_trips_and_unknown_values_are_refused() {
+        use crate::Mode;
+        for m in [
+            None,
+            Some(Mode::Reflection),
+            Some(Mode::Seal),
+            Some(Mode::Glyph),
+        ] {
+            let h = head(m);
+            match Head::parse(&h.to_record()) {
+                Parsed::Head(p) => assert_eq!(p, h),
+                _ => panic!("{m:?} did not parse"),
+            }
+        }
+        // A value the layout does not define is refused even with a valid checksum.
+        for bad in [4u8, 0xFF] {
+            let mut r = head(None).to_record();
+            r[10] = bad;
+            let d = Sha256::digest(&r[..FIELDS]);
+            r[FIELDS..].copy_from_slice(&d);
+            assert!(matches!(Head::parse(&r), Parsed::Bad), "mode byte {bad}");
+        }
+        // Byte 11 stays zero.
+        let mut r = head(None).to_record();
+        r[11] = 1;
+        let d = Sha256::digest(&r[..FIELDS]);
+        r[FIELDS..].copy_from_slice(&d);
+        assert!(matches!(Head::parse(&r), Parsed::Bad));
+    }
 }

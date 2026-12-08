@@ -551,21 +551,25 @@ enum Cmd {
         /// groups of parts instead of inside each part, so a burst, a lost front or end, or
         /// dense sector loss bigger than one part can be repaired. Same stored size.
         /// Needs a build that reads it (older builds refuse the file). Off by default.
-        #[arg(long = "cross-chunk-repair", conflicts_with = "combined_repair")]
+        #[arg(long = "cross-chunk-repair", conflicts_with_all = ["combined_repair", "standard_repair"])]
         cross_chunk_repair: bool,
-        /// Single file only: two-layer repair at the default stored size. A code inside every
-        /// 512-byte block fixes scattered bit rot in place, and parity spread across the whole
-        /// file rebuilds lost sectors, bursts and a cut-off end. `sigil mend` tries every layer
-        /// in turn. Needs a build that reads it (older builds refuse the file). Off by default.
-        #[arg(long = "combined-repair")]
+        /// Combined repair: a code inside every 512-byte block fixes scattered bit rot in
+        /// place, and parity spread across the whole file rebuilds lost sectors, bursts and a
+        /// cut-off end, at the standard stored size. The default for a single file of 1 MiB or
+        /// more; this flag also asks for it on a smaller file. Older builds refuse the file.
+        #[arg(long = "combined-repair", conflicts_with = "standard_repair")]
         combined_repair: bool,
+        /// Keep the standard layout (repair pieces inside each part) for a file that would
+        /// get combined repair by default, e.g. for builds from before combined repair.
+        #[arg(long = "standard-repair")]
+        standard_repair: bool,
         /// Single file only: split a large file into parts of equal size (at most --chunk
         /// each) instead of full parts plus a small last part. Same number of parts and
         /// stored size; a cut-off end then removes less of the last part. Off by default.
         #[arg(long = "even-chunks")]
         even_chunks: bool,
         /// Target size of one part in MiB (auto count). Default 4.
-        #[arg(long, default_value_t = 4)]
+        #[arg(long, default_value_t = DEFAULT_PIECE_MB)]
         piece_mb: u32,
         /// Force number of parts (16–254). Overrides auto.
         #[arg(long)]
@@ -4519,6 +4523,10 @@ fn try_parse_cli() -> Result<Cli, clap::Error> {
 
 const KEEP_REFUSED: &str = "--keep is not available for a vault with write rights: readers check every signed version, so none can be dropped; nothing was written";
 
+/// Default `seal --piece-mb`. A different value asks for the standard layout's part size, so
+/// it also turns off the default combined repair.
+const DEFAULT_PIECE_MB: u32 = 4;
+
 fn main() {
     show_brand_banner();
     // Parse once without asking for a passphrase, to refuse a missing, empty, too-short,
@@ -5387,6 +5395,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             chunk,
             cross_chunk_repair,
             combined_repair,
+            standard_repair,
             even_chunks,
             piece_mb,
             shards,
@@ -5471,7 +5480,23 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             };
             let piece_bytes = piece_mb.saturating_mul(1024 * 1024).max(64 * 1024);
             let mds_be = resolve_mds(&mds)?;
-            if combined_repair {
+            // Combined repair is the default for one .sg1 of a single file of at least
+            // `COMBINED_DEFAULT_MIN_BYTES`, unless a layout or an option it does not combine
+            // with was asked for.
+            let combined_auto = !standard_repair
+                && !cross_chunk_repair
+                && !matches!(mode, ModeArg::Glyph)
+                && !input.is_dir()
+                && cdc.is_none()
+                && pieces.is_none()
+                && !even_chunks
+                && pad == Pad::Off
+                && shards.is_none()
+                && piece_mb == DEFAULT_PIECE_MB
+                && mds_be.name() == "vandermonde"
+                && fs::metadata(&input)
+                    .is_ok_and(|m| m.is_file() && sigil::combined_by_default(m.len()));
+            if combined_repair || combined_auto {
                 if input.is_dir()
                     || cdc.is_some()
                     || pieces.is_some()

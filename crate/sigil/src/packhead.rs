@@ -173,6 +173,13 @@ impl FileSrc {
         lock_cmb(c).ok().map(|v| v.shape())
     }
 
+    /// The seal mode a combined-repair head records (`None` without combined repair or
+    /// when the head does not record one).
+    pub(crate) fn combined_mode(&self) -> Option<crate::Mode> {
+        let c = self.cmb.as_ref()?;
+        lock_cmb(c).ok().and_then(|v| v.mode())
+    }
+
     /// What group repair did so far (`None` for a pack without a group repair section).
     pub(crate) fn group_report(&self) -> Option<crate::group_repair::GroupRepairReport> {
         let g = self.grp.as_ref()?;

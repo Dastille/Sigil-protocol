@@ -1,8 +1,14 @@
-# Combined repair (`sigil seal --combined-repair`)
+# Combined repair
 
-**Status: built, opt-in, off by default.** Seals made without the flag are unchanged. A file
-sealed with the flag is a *combined-repair file* (magic `SGCBWRAP`, layout version 1) that
-wraps a large-file pack. Older builds do not read it. Byte layout: below and
+**Status: the default for a single file of 1 MiB (1,048,576 bytes) or more.** `sigil seal`
+writes a *combined-repair file* (magic `SGCBWRAP`, layout version 1, wrapping a large-file pack)
+when the input is one file at least `COMBINED_DEFAULT_MIN_BYTES` long (`combined/mod.rs`) and
+no option combined repair does not take was given (`--cross-chunk-repair`, `--mode glyph`,
+`--cdc`, `--pieces`, `--even-chunks`, `--pad`, `--shards`, `--piece-mb`, a non-default `--mds`). Smaller files
+and folders keep the standard layout. `--standard-repair` keeps the standard layout for any
+file; `--combined-repair` asks for combined repair on a smaller file too. Older builds do not
+read a combined-repair file and write nothing (below, "Compatibility"); files made the old ways
+read exactly as before. Byte layout: below and
 `docs/sigil-v1.txt`, section "COMBINED REPAIR FILE". Code: `crate/sigil/src/combined/`.
 
 ## Abstract
@@ -13,13 +19,13 @@ codes 136-symbol words over GF(2^8), whose share of lost sectors varies too much
 random sector loss. Combined repair uses two codes in series (a concatenated code): a short
 Reed–Solomon code inside every 512-byte block fixes scattered wrong bytes in place, and a long
 Reed–Solomon code over GF(2^16), with up to 32,768 data blocks per code word, rebuilds the
-blocks the inner code gives up on. The stored file is no larger than the default seal of the
+blocks the inner code gives up on. The stored file is no larger than the standard seal of the
 same file. Measured results are in "Measurements".
 
 ## Problem
 
 One layout should survive random sector loss (512 B or 4 KiB sectors), scattered bit rot, the
-two together, bursts and a cut-off end, at the stored size of the default seal, and refuse
+two together, bursts and a cut-off end, at the stored size of the standard seal, and refuse
 rather than write wrong bytes when it cannot.
 
 ## Layout
@@ -39,7 +45,8 @@ pieces of their own (Glyph parts). The pack keeps its own part headers, digests,
 | 0..8 | magic `SGCBWRAP` |
 | 8 | layout version (1) |
 | 9 | inner strength `t` (this build writes 4; readers accept 1..=16) |
-| 10..12 | zero |
+| 10 | seal mode the repair share was sized for: 0 not recorded, 1 Reflection, 2 Seal, 3 Glyph (other values: record refused); shown as the file's type |
+| 11 | zero |
 | 12..16 | block size, 512 |
 | 16..20 | slot size, 4096 |
 | 20..24 | slots per end, 4 |
@@ -68,8 +75,8 @@ contiguous burst of `m` blocks costs each word at most `ceil(m / G)` blocks.
 
 **Outer code.** Each word's `K` data shards and `R` parity shards are a Reed–Solomon erasure
 code over GF(2^16) as implemented by `reed-solomon-simd` 3.1 (Leopard-RS). The writer picks the
-largest `R` whose total stored size `2·16384 + G·(K + R)·512` is at most the bytes the default
-seal would spend (the pack plus the per-part repair pieces the default layout would add), and at
+largest `R` whose total stored size `2·16384 + G·(K + R)·512` is at most the bytes the standard
+seal would spend (the pack plus the per-part repair pieces the standard layout would add), and at
 least 1.
 
 **Inner code.** Each 512-byte block is two code words of the crate's systematic Reed–Solomon
@@ -105,6 +112,19 @@ A file made the old ways is repaired exactly as before; it carries no combined-r
 `SIGIL_COMBINED_NO_DEEP_RETRY=1` turns step 3 off. It exists to measure the deep retry against
 single-pass repair and is not meant for normal use.
 
+## Compatibility
+
+* Files sealed before this change, and files sealed with `--standard-repair`, are read and
+  mended exactly as before.
+* A build without combined repair writes nothing for a combined-repair file, but its message
+  is misleading: it finds the first part's label inside the wrap and reports the file as
+  damaged. Checked with the v0.9.0 release binary (and main before this change) on a 2 MB file
+  sealed by default: `unseal`, `mend` and `scry` exit 2 and print `NOT recoverable
+  (live=0/16 need=16): too damaged to restore from this copy alone`; no file is written. The
+  file is not damaged: this build opens it.
+* A file sealed by this build without `--standard-repair` needs this build or a later one to
+  open. To make a file for an older build, seal it with `--standard-repair`.
+
 ## Threat model
 
 * **Covered: accidental damage.** Sector loss, bit rot, bursts, a cut-off end, blocks read from
@@ -128,7 +148,10 @@ single-pass repair and is not meant for normal use.
 ## Limits
 
 * The head slots add 32 KiB, so a small file sealed with combined repair can be larger than its
-  default seal (the size limit is met from about 1 MiB up in the tests).
+  standard seal. This is why the default starts at 1 MiB: the test
+  `cli_combined_repair::default_seal_switches_to_combined_at_one_mib` checks that at 1 MiB and
+  1 MiB + 1 byte the combined file is no larger than the standard one, and
+  `round_trips_at_many_sizes_within_the_standard_size` checks it at 1 MiB and 9,000,001 bytes.
 * Two of every 512 bytes are padding.
 * Repair needs inserted or deleted bytes to be absent: a shift moves every later block to a
   different block number, which the inner CRC then rejects. Cross-chunk repair handles small
@@ -148,12 +171,12 @@ damage; stored size includes each method's detection data. Sector loss zeroes wh
 random; flips are independent bit flips; bursts zero one contiguous run. 16 MiB random: 200
 trials per cell; 16 MiB text, 256 MiB and 1 GiB: fewer (see the trial counts). Upper bounds are
 one-sided 95% Clopper–Pearson. Wrong output (a recovered-looking file that differs): 0 in every
-trial of every run. Stored size, 16 MiB random: combined 22,383,616 B, default seal 22,384,040 B,
+trial of every run. Stored size, 16 MiB random: combined 22,383,616 B, standard seal 22,384,040 B,
 cross-chunk 22,315,008 B.
 
 16 MiB random, failures per 200 trials (95% upper bound):
 
-| damage | combined | cross-chunk | default |
+| damage | combined | cross-chunk | standard |
 |---|---|---|---|
 | 512 B sectors lost 10% / 15% / 20% | 0 / 0 / 0 (≤1.5%) | 3 / 191 / 200 | 200 / 200 / 200 |
 | 4 KiB sectors lost 10% / 15% / 20% | 0 / 0 / 0 (≤1.5%) | 21 / 132 / 200 | 200 / 200 / 200 |

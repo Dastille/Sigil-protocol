@@ -705,6 +705,11 @@ pub fn about(input: &Path) -> Result<About> {
             }
         }
         a.combined = crate::combined::peek(path);
+        // The parts are repair-free (Glyph); the file's type is the mode its repair share
+        // was sized for.
+        if let (Some(l), Some(m)) = (a.label.as_mut(), a.combined.and_then(|c| c.mode)) {
+            l.mode = m;
+        }
         a
     } else if magic == Some(&crate::work::WORK_MAGIC[..]) {
         let mut a = About::new(What::LargeFile);
@@ -910,7 +915,9 @@ pub fn rows(a: &About) -> Vec<(&'static str, String)> {
             let n = lf
                 .map(|f| named(f.name.as_deref(), f.size, f.name.is_none()))
                 .unwrap_or_default();
-            let parts = lf.map(|f| format!(", {} parts", f.parts)).unwrap_or_default();
+            let parts = lf
+                .map(|f| format!(", {}", crate::pretty::count(u64::from(f.parts), "part", "parts")))
+                .unwrap_or_default();
             r.push(("What it is", format!("Sigil file (large file{parts}){n}")));
         }
         What::Tome => {

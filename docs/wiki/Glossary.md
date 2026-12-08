@@ -15,6 +15,7 @@
 | **Deeper repair** | Fixes small errors inside each piece, byte by byte; used automatically when the quick repair is not enough. Also called soft repair. |
 | **Scan** | A look before repairing: kind of damage, which repair, rough time (`mend --scan`). |
 | **Reflection** | The default mode: about 1.3 times the size; any 12 of 16 pieces rebuild it. |
+| **Combined repair** | How a single file of 1 MiB or more is protected by default: a small code inside every 512-byte block fixes scattered bit rot, and repair data spread across the whole file rebuilds lost or wiped areas. Same size as the standard layout for the mode; `--standard-repair` asks for the standard layout. |
 | **Seal (mode)** | The stronger mode: about 2 times the size; any 8 of 16 pieces rebuild it. |
 | **Glyph** | A mode with no repair data (any damage is fatal). |
 | **Shard / piece** | One of the (usually 16) parts a Sigil is split into. A shard saved as its own file has the extension `.sgp`. |

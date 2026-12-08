@@ -45,7 +45,12 @@ fn threads() -> usize {
 
 /// Write the combined-repair image of `src` to `out` (an empty file opened for writing)
 /// with the geometry `shape` (whose payload length must be the length of `src`).
-pub(crate) fn wrap(src: &mut File, out: &mut File, shape: Shape) -> Result<Head> {
+pub(crate) fn wrap(
+    src: &mut File,
+    out: &mut File,
+    shape: Shape,
+    mode: Option<crate::Mode>,
+) -> Result<Head> {
     let len = src.metadata().map_err(io)?.len();
     if len != shape.payload_len {
         return Err(Error::Msg(
@@ -120,6 +125,7 @@ pub(crate) fn wrap(src: &mut File, out: &mut File, shape: Shape) -> Result<Head>
         shape,
         file_id,
         payload_sha: hasher.finalize().into(),
+        mode,
     };
     let slot = head.to_slot();
     for i in 0..SLOTS_PER_END as u64 {

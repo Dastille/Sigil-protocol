@@ -39,6 +39,16 @@ use std::sync::{Arc, Mutex};
 /// First four bytes of a combined-repair file (the start of its head magic).
 pub(crate) const MAGIC4: [u8; 4] = *b"SGCB";
 
+/// Smallest single file, in bytes (1 MiB), that `sigil seal` protects with combined repair
+/// when no repair layout is asked for. Smaller files keep the standard layout: the 32 KiB of
+/// head copies would make a combined-repair file larger than the standard one.
+pub const COMBINED_DEFAULT_MIN_BYTES: u64 = 1 << 20;
+
+/// `true` when a single file of `len` bytes gets combined repair by default.
+pub fn combined_by_default(len: u64) -> bool {
+    len >= COMBINED_DEFAULT_MIN_BYTES
+}
+
 /// A view shared by every open of the same unchanged file in this process, so one command
 /// (which may open a pack several times) repairs each word once.
 pub(crate) type SharedView = Arc<Mutex<CombinedView>>;
@@ -100,14 +110,19 @@ pub struct CombinedFacts {
     pub data: u32,
     /// Parity blocks per outer word.
     pub parity: u32,
+    /// The seal mode the repair share was sized for, when the head records it.
+    pub mode: Option<crate::Mode>,
 }
 
 impl CombinedFacts {
     /// One plain line for summaries and the details view.
     pub fn describe(&self) -> String {
         format!(
-            "combined: every 512-byte block fixes up to {} wrong bytes per half; {} repair blocks for every {} data blocks ({} groups), spread across the file",
-            self.inner_t, self.parity, self.data, self.words
+            "combined: every 512-byte block fixes up to {} wrong bytes per half; {} repair blocks for every {} data blocks ({}), spread across the file",
+            self.inner_t,
+            self.parity,
+            self.data,
+            crate::pretty::count(u64::from(self.words), "group", "groups")
         )
     }
 }
@@ -122,16 +137,23 @@ pub(crate) fn peek(path: &Path) -> Option<CombinedFacts> {
         words: h.shape.groups,
         data: h.shape.orig,
         parity: h.shape.rec,
+        mode: h.mode,
     })
 }
 
 /// Wrap the file `input` as a combined-repair file at `output` (created, never an existing
 /// file) at inner strength `t`, with the most outer parity that keeps the stored size at
-/// most `target` bytes.
-pub(crate) fn wrap_file(input: &Path, output: &Path, t: u8, target: u64) -> Result<Shape> {
+/// most `target` bytes. `mode` is recorded in the head as the file's seal mode.
+pub(crate) fn wrap_file(
+    input: &Path,
+    output: &Path,
+    t: u8,
+    target: u64,
+    mode: Option<crate::Mode>,
+) -> Result<Shape> {
     let len = std::fs::metadata(input).map_err(io)?.len();
     let shape = shape::fit(len, t, target)?;
-    wrap_with(input, output, shape)?;
+    wrap_with(input, output, shape, mode)?;
     Ok(shape)
 }
 
@@ -148,8 +170,13 @@ pub(crate) fn same_strength(old: Shape, new_len: u64) -> Result<Shape> {
 }
 
 /// Write `input` (a payload) as a combined-repair file at `output` (created, never an
-/// existing file) with the geometry `shape`.
-pub(crate) fn wrap_with(input: &Path, output: &Path, shape: Shape) -> Result<()> {
+/// existing file) with the geometry `shape`, recording `mode` as its seal mode.
+pub(crate) fn wrap_with(
+    input: &Path,
+    output: &Path,
+    shape: Shape,
+    mode: Option<crate::Mode>,
+) -> Result<()> {
     let mut src = File::open(input).map_err(io)?;
     drop(crate::staging::create_private(output)?);
     let mut out = std::fs::OpenOptions::new()
@@ -157,7 +184,7 @@ pub(crate) fn wrap_with(input: &Path, output: &Path, shape: Shape) -> Result<()>
         .write(true)
         .open(output)
         .map_err(io)?;
-    wrap::wrap(&mut src, &mut out, shape).map(|_| ())
+    wrap::wrap(&mut src, &mut out, shape, mode).map(|_| ())
 }
 
 fn io(e: std::io::Error) -> Error {

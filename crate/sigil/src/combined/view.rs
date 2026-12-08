@@ -153,6 +153,11 @@ impl CombinedView {
         self.head.shape
     }
 
+    /// The seal mode recorded in the head (`None` when not recorded).
+    pub(crate) fn mode(&self) -> Option<crate::Mode> {
+        self.head.mode
+    }
+
     fn read_blocks(&mut self, first: u64, n: usize) -> Vec<u8> {
         let mut b = vec![0u8; n * BLOCK];
         let pos = Shape::block_pos(first);

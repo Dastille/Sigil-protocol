@@ -637,11 +637,21 @@ fn write_fixed_pack(
             let pc = crate::group_repair::fit_parity(gm, data_len()?, budget)?;
             crate::group_repair::append_section(&part.0, gm, pc, pack_id)?;
         }
-        Some(Spread::Combined(_)) => {
+        Some(Spread::Combined(gm)) => {
             let target = data_len()?.saturating_add(budget);
             let wrapped =
                 crate::folder::Scratch(crate::folder::scratch_beside(output, "sgcb-part"));
-            crate::combined::wrap_file(&part.0, &wrapped.0, crate::combined::DEFAULT_T, target)?;
+            let mode = match gm {
+                crate::group_repair::GroupMode::Reflection => Mode::Reflection,
+                crate::group_repair::GroupMode::Seal => Mode::Seal,
+            };
+            crate::combined::wrap_file(
+                &part.0,
+                &wrapped.0,
+                crate::combined::DEFAULT_T,
+                target,
+                Some(mode),
+            )?;
             drop(writer);
             std::fs::rename(&wrapped.0, output).map_err(|e| crate::Error::Msg(e.to_string()))?;
             return Ok((orig, stars, true));
@@ -1724,6 +1734,7 @@ pub fn mend_pack_path(input: &Path, output: &Path, soft: bool) -> Result<PackMen
     } else {
         None
     };
+    let combined_mode = src.combined_mode();
     let combined = src.combined_shape().zip(src.combined_report());
     let lost_parts = match (&result, &combined) {
         (Err(_), Some((_, r))) if !r.lost_ranges.is_empty() => mend_layout(&mut src)
@@ -1737,7 +1748,7 @@ pub fn mend_pack_path(input: &Path, output: &Path, soft: bool) -> Result<PackMen
         // same strength.
         (Ok(mut rep), Some((shape, report))) => {
             rep.combined = Some(report);
-            rewrap_combined(&tmp, shape).map(|_| rep)
+            rewrap_combined(&tmp, shape, combined_mode).map(|_| rep)
         }
         (Err(e), Some((_, report))) => Err(crate::Error::Msg(format!(
             "{e}\n{}",
@@ -1779,8 +1790,9 @@ pub fn mend_pack_path(input: &Path, output: &Path, soft: bool) -> Result<PackMen
     }
 }
 
-/// Wrap the mended pack at `tmp` in combined repair again, at the strength of `old`.
-fn rewrap_combined(tmp: &Path, old: crate::combined::Shape) -> Result<()> {
+/// Wrap the mended pack at `tmp` in combined repair again, at the strength of `old`, keeping
+/// the recorded seal mode.
+fn rewrap_combined(tmp: &Path, old: crate::combined::Shape, mode: Option<Mode>) -> Result<()> {
     let len = std::fs::metadata(tmp)
         .map_err(|e| crate::Error::Msg(e.to_string()))?
         .len();
@@ -1788,7 +1800,7 @@ fn rewrap_combined(tmp: &Path, old: crate::combined::Shape) -> Result<()> {
     let mut wrapped = tmp.as_os_str().to_os_string();
     wrapped.push(".sgcb");
     let wrapped = crate::folder::Scratch(std::path::PathBuf::from(wrapped));
-    crate::combined::wrap_with(tmp, &wrapped.0, shape)?;
+    crate::combined::wrap_with(tmp, &wrapped.0, shape, mode)?;
     std::fs::rename(&wrapped.0, tmp).map_err(|e| crate::Error::Msg(e.to_string()))
 }
 

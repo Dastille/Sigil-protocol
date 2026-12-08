@@ -60,7 +60,15 @@ fn frames(p: &[u8]) -> Vec<(usize, usize)> {
 fn sealed(dir: &Path, extra: &[&str]) -> (Vec<u8>, Vec<u8>) {
     let plain = noise(8 << 20, 7);
     std::fs::write(dir.join("film.bin"), &plain).unwrap();
-    let mut args = vec!["seal", "--chunk", "1048576", "-o", "film.sg1"];
+    // The standard large-file pack (SGWK): the cut handling under test is its own.
+    let mut args = vec![
+        "seal",
+        "--standard-repair",
+        "--chunk",
+        "1048576",
+        "-o",
+        "film.sg1",
+    ];
     args.extend_from_slice(extra);
     args.push("film.bin");
     let o = sigil(dir, &args);
@@ -386,7 +394,15 @@ fn the_default_view_of_a_forty_megabyte_pack_sees_each_kind_of_cut() {
     std::fs::write(d.join("film.bin"), &plain).unwrap();
     let o = sigil(
         &d,
-        &["seal", "--chunk", "4194304", "-o", "film.sg1", "film.bin"],
+        &[
+            "seal",
+            "--standard-repair",
+            "--chunk",
+            "4194304",
+            "-o",
+            "film.sg1",
+            "film.bin",
+        ],
     );
     assert!(o.status.success(), "{}", text(&o));
     let pack = std::fs::read(d.join("film.sg1")).unwrap();
