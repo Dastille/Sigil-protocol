@@ -1022,7 +1022,12 @@ pub fn rows(a: &About) -> Vec<(&'static str, String)> {
             // A card's own repair data is not the files' repair data.
         } else {
             let line = repair_line(l);
+            let line = match (a.what, a.combined) {
+                (What::LargeFile, Some(cf)) => cf.describe(),
+                _ => line,
+            };
             let line = match a.what {
+                What::LargeFile if a.combined.is_some() => line,
                 What::LargeFile => format!("each part: {line}"),
                 What::Tome if a.large.is_some() => format!("each part: {line}"),
                 What::Tome if a.tome_version == Some(1) => format!("each file: {line}"),

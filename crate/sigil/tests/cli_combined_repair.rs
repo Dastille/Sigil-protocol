@@ -111,6 +111,20 @@ fn opt_in_round_trips_at_many_sizes_within_the_default_size() {
             );
         }
         assert_eq!(unseal(d, "c.sg1", &[]).as_deref(), Some(&p[..]), "size {n}");
+        // The summary names the file's real repair, not the parts' (which have none).
+        let o = Command::new(env!("CARGO_BIN_EXE_sigil"))
+            .current_dir(d)
+            .env("SIGIL_SUMMARY", "1")
+            .args(["scry", "c.sg1"])
+            .output()
+            .expect("run sigil");
+        let s = text(&o);
+        assert!(o.status.success(), "size {n}: {s}");
+        // An empty file has no part label, so its summary has no repair row.
+        assert!(
+            n == 0 || s.contains("Repair data:         combined: every 512-byte block"),
+            "size {n}: {s}"
+        );
         // A healthy file mends to a healthy file that still has combined repair.
         let (made, out) = mend(d, "c.sg1");
         assert!(made, "size {n}: {out}");

@@ -135,7 +135,8 @@ single-pass repair and is not meant for normal use.
   shifts; combined repair does not.
 * The deep retry only helps words a few blocks short of their parity and costs up to about a
   second per retried block.
-* Scry shows the repair geometry; the `--json` card has no combined-repair field yet.
+* `scry` names the combined repair in its summary; the `--json` card has no combined-repair
+  field yet (cross-chunk repair has none either).
 
 ## Measurements
 

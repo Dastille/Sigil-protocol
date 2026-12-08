@@ -102,6 +102,16 @@ pub struct CombinedFacts {
     pub parity: u32,
 }
 
+impl CombinedFacts {
+    /// One plain line for summaries and the details view.
+    pub fn describe(&self) -> String {
+        format!(
+            "combined: every 512-byte block fixes up to {} wrong bytes per half; {} repair blocks for every {} data blocks ({} groups), spread across the file",
+            self.inner_t, self.parity, self.data, self.words
+        )
+    }
+}
+
 /// The combined-repair geometry of `path`, or `None` when it is not a combined-repair file.
 pub(crate) fn peek(path: &Path) -> Option<CombinedFacts> {
     let mut f = File::open(path).ok()?;

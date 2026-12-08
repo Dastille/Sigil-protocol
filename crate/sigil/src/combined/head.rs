@@ -66,7 +66,7 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 
 impl Head {
     /// The 128-byte record.
-    pub(crate) fn to_record(&self) -> [u8; REC_LEN] {
+    pub(crate) fn to_record(self) -> [u8; REC_LEN] {
         let s = &self.shape;
         let mut r = [0u8; REC_LEN];
         r[0..8].copy_from_slice(&MAGIC);
@@ -87,7 +87,7 @@ impl Head {
     }
 
     /// One full head slot: the record repeated.
-    pub(crate) fn to_slot(&self) -> Vec<u8> {
+    pub(crate) fn to_slot(self) -> Vec<u8> {
         self.to_record().repeat(PER_SLOT)
     }
 

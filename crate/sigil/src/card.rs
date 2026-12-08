@@ -2815,10 +2815,7 @@ fn combined_caption(cf: crate::combined::CombinedFacts) -> String {
 
 /// Details view: the combined repair of a large file.
 fn combined_text(cf: crate::combined::CombinedFacts) -> String {
-    format!(
-        "combined: every 512-byte block fixes up to {} wrong bytes per half; {} repair blocks for every {} data blocks ({} groups), spread across the file",
-        cf.inner_t, cf.parity, cf.data, cf.words
-    )
+    cf.describe()
 }
 
 fn repair_caption(l: &Label, _what: &str) -> String {

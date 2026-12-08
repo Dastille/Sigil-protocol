@@ -105,6 +105,7 @@ fn round_trips_at_many_sizes() {
             v.report,
             CombinedReport {
                 head: v.report.head,
+                words_total: u64::from(s.groups),
                 ..Default::default()
             }
         );
@@ -155,7 +156,7 @@ fn bit_rot_is_fixed_in_place_and_sector_loss_rebuilt() {
     let d = crate::test_tmp::scratch("cmb-damage");
     let mut r = Rng(0x5eed_0002);
     let p = r.bytes(3 << 20);
-    let (out, s) = sealed(d.path(), &p, 0.33);
+    let (out, _) = sealed(d.path(), &p, 0.33);
     // Bit rot at 1e-3 per bit over the body.
     edit(&out, |b| {
         for i in END as usize..b.len() - END as usize {
