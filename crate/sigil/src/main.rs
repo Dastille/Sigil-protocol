@@ -519,6 +519,16 @@ enum Cmd {
         /// Without it those paths are listed on stderr and the Tome is written.
         #[arg(long = "fail-on-skip")]
         fail_on_skip: bool,
+        /// Folder only: leave out paths matching PATTERN, relative to the folder (repeatable;
+        /// the `log add --exclude` patterns, e.g. --exclude '*.tmp' --exclude build/). A
+        /// matching folder is not entered. Left-out paths are listed on stderr;
+        /// --fail-on-skip does not count them
+        #[arg(long = "exclude", value_name = "PATTERN")]
+        exclude: Vec<String>,
+        /// Folder only: read --exclude patterns from FILE, one per line (blank lines and
+        /// lines starting with # are ignored; at most 256 KiB and 4096 patterns)
+        #[arg(long = "exclude-from", value_name = "FILE")]
+        exclude_from: Option<PathBuf>,
         /// Folder only: write the older Tome layout that older sigil builds can read: v1
         /// (folder list outside the repair data) without --pass / --to, v2 with them; no file
         /// details. By default a new unlocked Tome keeps its folder list inside the
@@ -4049,6 +4059,22 @@ impl Drop for RepairWatch {
 /// Most skipped paths printed by name; the rest are summarised as a count.
 const SKIPS_SHOWN: usize = 50;
 
+/// Compile `seal --exclude` patterns, then those of `--exclude-from FILE`. A bad pattern or
+/// an unusable file refuses the seal before the folder is read.
+fn exclude_patterns(
+    cli: &[String],
+    from: Option<&Path>,
+) -> Result<Vec<sigil::seglog::ExcludePattern>, Box<dyn std::error::Error>> {
+    let mut pats = cli
+        .iter()
+        .map(|c| sigil::seglog::ExcludePattern::parse(c.as_bytes(), "--exclude"))
+        .collect::<Result<Vec<_>, String>>()?;
+    if let Some(f) = from {
+        pats.extend(sigil::seglog::read_pattern_file(f)?);
+    }
+    Ok(pats)
+}
+
 /// Tell the user, on stderr, every path a folder Inscribe leaves out of the Tome and, when
 /// the Tome keeps no file details, that file permissions are not stored. Silent when
 /// nothing is left out and no file is executable. With `refusing`, the closing hint says
@@ -4066,8 +4092,11 @@ fn report_skips(
             .iter()
             .map(|(r, n)| format!("{n} {}", r.label()))
             .collect();
+        // Only paths the person asked to leave out: a plain note, not a warning.
+        let unasked = skips.total - skips.excluded;
         eprintln!(
-            "WARNING: {} in {} {} not packed into the Tome ({}):",
+            "{}: {} in {} {} not packed into the Tome ({}):",
+            if unasked > 0 { "WARNING" } else { "note" },
             sigil::pretty::count(skips.total, "path", "paths"),
             root.display(),
             if skips.total == 1 { "is" } else { "are" },
@@ -4077,6 +4106,7 @@ fn report_skips(
             let tail = match s.reason {
                 sigil::SkipReason::HiddenFolder => "/  (not entered: nothing under it is packed)",
                 sigil::SkipReason::EmptyFolder => "/",
+                sigil::SkipReason::Excluded if root.join(&s.rel).is_dir() => "/",
                 _ => "",
             };
             eprintln!("  {:<14} {}{tail}", s.reason.label(), s.rel);
@@ -4094,7 +4124,7 @@ fn report_skips(
         if hidden && !dotfiles {
             eprintln!("  (dotfiles are left out by default; add --dotfiles to pack them)");
         }
-        if !refusing {
+        if !refusing && unasked > 0 {
             eprintln!("  (add --fail-on-skip to refuse instead of packing without them)");
         }
     }
@@ -5367,6 +5397,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             ward_names_visible,
             for_,
             fail_on_skip,
+            exclude,
+            exclude_from,
             old_tome_layout,
             dotfiles,
             no_file_details,
@@ -5416,6 +5448,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if fail_on_skip && !input.is_dir() {
                 return Err("--fail-on-skip applies to a folder Inscribe only".into());
             }
+            if (!exclude.is_empty() || exclude_from.is_some()) && !input.is_dir() {
+                return Err("--exclude and --exclude-from apply to a folder Inscribe only".into());
+            }
+            let exclude = exclude_patterns(&exclude, exclude_from.as_deref())?;
             if old_tome_layout && !input.is_dir() {
                 return Err("--old-tome-layout applies to a folder Inscribe only".into());
             }
@@ -5541,19 +5577,25 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 let tree_opts = sigil::TreeOpts {
                     dotfiles,
                     details: !no_file_details,
+                    exclude: &exclude,
                 };
                 let details_written = tree_opts.details && !old_layout;
                 let skips = sigil::tree_skips_opts(&input, tree_opts, details_written)?;
                 report_skips(&input, &skips, fail_on_skip, details_written, dotfiles);
-                if fail_on_skip && skips.total > 0 {
+                // Paths left out by --exclude were asked for, so they never refuse the seal.
+                let unasked = skips.total - skips.excluded;
+                if fail_on_skip && unasked > 0 {
                     return Err(format!(
                         "--fail-on-skip: {} in {} would be left out of the Tome (listed above). Nothing was written",
-                        sigil::pretty::count(skips.total, "path", "paths"),
+                        sigil::pretty::count(unasked, "path", "paths"),
                         input.display()
                     )
                     .into());
                 }
                 json_extra(&format!(",\"not_packed\":{}", skips.total));
+                if !exclude.is_empty() {
+                    json_extra(&format!(",\"excluded\":{}", skips.excluded));
+                }
                 if ward_names_visible {
                     eprintln!(
                         "WARNING: --ward-names-visible: every file name and size in {} is readable without a key; only the warded files' contents are locked",

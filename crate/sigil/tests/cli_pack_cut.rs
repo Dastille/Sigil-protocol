@@ -6,9 +6,15 @@ mod common;
 use std::path::Path;
 use std::process::{Command, Output};
 
+/// Time limit for scry's in-memory repair check, well above its 3 s default: under load
+/// the default can run out, and scry then reports "repair not checked" instead of the
+/// verdict these tests compare with `unseal` and `mend`.
+const PROBE_SECS: &str = "120";
+
 fn sigil(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_sigil"))
         .current_dir(dir)
+        .env("SIGIL_SCRY_PROBE_SECS", PROBE_SECS)
         .env_remove("NO_COLOR")
         .env_remove("SIGIL_SUMMARY")
         .args(common::pass_via_file(args))
@@ -146,6 +152,7 @@ fn verdict(dir: &Path, bad: &[u8], plain: &[u8], key: &[&str]) -> Verdict {
     let o = Command::new(env!("CARGO_BIN_EXE_sigil"))
         .current_dir(dir)
         .env("SIGIL_SUMMARY", "minimal")
+        .env("SIGIL_SCRY_PROBE_SECS", PROBE_SECS)
         .args(["scry", "x.sg1"])
         .output()
         .expect("run sigil");
@@ -366,6 +373,7 @@ fn the_default_view_of_a_whole_pack_is_unchanged_and_still_says_the_label_checks
     let o = Command::new(env!("CARGO_BIN_EXE_sigil"))
         .current_dir(&d)
         .env("SIGIL_SUMMARY", "minimal")
+        .env("SIGIL_SCRY_PROBE_SECS", PROBE_SECS)
         .args(["scry", "x.sg1"])
         .output()
         .expect("run sigil");
@@ -397,6 +405,7 @@ fn the_default_view_of_a_forty_megabyte_pack_sees_each_kind_of_cut() {
         Command::new(env!("CARGO_BIN_EXE_sigil"))
             .current_dir(&d)
             .env("SIGIL_SUMMARY", "minimal")
+            .env("SIGIL_SCRY_PROBE_SECS", PROBE_SECS)
             .args(["scry", "x.sg1"])
             .output()
             .expect("run sigil")

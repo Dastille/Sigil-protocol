@@ -33,6 +33,13 @@ purpose: they often hold passwords, keys or history nobody meant to share, and a
 has been sent cannot be taken back. Add `--dotfiles` to pack them. To stop instead of
 packing without them, add `--fail-on-skip`: nothing is written and the exit code is 1.
 
+**Can I leave some files or folders out of a Tome?**
+Yes: `sigil seal DIR --exclude PATTERN` (repeatable, e.g. `--exclude build/ --exclude '*.tmp'`)
+or `--exclude-from FILE` with one pattern per line. The patterns are the same as for
+`sigil log add --exclude`. Every excluded path is listed when the Tome is made, and
+`--fail-on-skip` does not count them. `seal` does not read a `.sigilignore` on its own; give
+it with `--exclude-from`.
+
 **Does a Tome keep permissions and dates?**
 Yes, for Tomes made with this version or later: each file's permissions and modified time,
 and empty folders, are kept (a few bytes per file). A script comes back executable and a

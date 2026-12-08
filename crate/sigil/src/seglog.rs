@@ -1599,7 +1599,10 @@ pub use cardproof::*;
 pub use compact::*;
 pub use consistency::*;
 pub use epoch::*;
-pub use exclude::{parse_ignore_file, ExcludePattern, Excluder, IGNORE_FILE};
+pub use exclude::{
+    parse_ignore_file, read_pattern_file, ExcludePattern, Excluder, IGNORE_FILE,
+    MAX_PATTERN_FILE_BYTES, MAX_PATTERN_FILE_LINES,
+};
 use keyring::RingCache;
 pub use keyring::{shard_of as keyring_shard_of, shard_path as keyring_shard_path};
 pub use overview::{check_fast, excluded_kept, live_files, resolve_name, LiveFile, LiveSet};

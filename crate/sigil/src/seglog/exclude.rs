@@ -1,5 +1,7 @@
 //! Skip rules for `sigil log add`: `--exclude PATTERN` (repeatable) and a `.sigilignore` file at
-//! the top of the source folder. In-house glob matcher, no dependency.
+//! the top of the source folder. The same patterns leave paths out of a Tome
+//! (`sigil seal DIR --exclude PATTERN`, `--exclude-from FILE`; no ignore file is read there).
+//! In-house glob matcher, no dependency.
 //!
 //! **Pattern language** (a small, documented subset of `.gitignore`; matched against the path
 //! relative to the source folder, `/`-separated, byte for byte, case-sensitive):
@@ -43,7 +45,7 @@ enum Tok {
 }
 
 /// One compiled pattern.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExcludePattern {
     toks: Vec<Tok>,
     anchored: bool,
@@ -337,6 +339,55 @@ impl Excluder {
 
 /// Parse the body of a `.sigilignore` file (see the module docs).
 pub fn parse_ignore_file(body: &[u8]) -> std::result::Result<Vec<ExcludePattern>, String> {
+    parse_pattern_lines(body, IGNORE_FILE)
+}
+
+/// Largest pattern file [`read_pattern_file`] reads.
+pub const MAX_PATTERN_FILE_BYTES: u64 = 256 * 1024;
+
+/// Most patterns [`read_pattern_file`] accepts from one file.
+pub const MAX_PATTERN_FILE_LINES: usize = 4096;
+
+/// Read a pattern file named on the command line (`seal --exclude-from FILE`): the same
+/// line format as a `.sigilignore` file. Refused, before any folder is read, when it is not
+/// a regular file, is over [`MAX_PATTERN_FILE_BYTES`], holds more than
+/// [`MAX_PATTERN_FILE_LINES`] patterns, or holds a bad pattern.
+pub fn read_pattern_file(path: &Path) -> std::result::Result<Vec<ExcludePattern>, String> {
+    use std::io::Read;
+    let shown = path.display();
+    let md = std::fs::metadata(path).map_err(|e| format!("{shown}: {e}"))?;
+    if !md.is_file() {
+        return Err(format!("{shown} is not a regular file"));
+    }
+    let mut body = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_PATTERN_FILE_BYTES + 1).read_to_end(&mut body))
+        .map_err(|e| format!("{shown}: {e}"))?;
+    if body.len() as u64 > MAX_PATTERN_FILE_BYTES {
+        return Err(format!(
+            "{shown} is over {} KiB; a pattern file is limited to that size",
+            MAX_PATTERN_FILE_BYTES / 1024
+        ));
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| shown.to_string());
+    let pats = parse_pattern_lines(&body, &name)?;
+    if pats.len() > MAX_PATTERN_FILE_LINES {
+        return Err(format!(
+            "{shown} holds {} patterns; at most {MAX_PATTERN_FILE_LINES} are accepted",
+            pats.len()
+        ));
+    }
+    Ok(pats)
+}
+
+/// One pattern per line (see the module docs); `name` labels each pattern's origin.
+fn parse_pattern_lines(
+    body: &[u8],
+    name: &str,
+) -> std::result::Result<Vec<ExcludePattern>, String> {
     let mut out = Vec::new();
     for (n, raw) in body.split(|&b| b == b'\n').enumerate() {
         let mut line = raw.strip_suffix(b"\r").unwrap_or(raw);
@@ -355,7 +406,7 @@ pub fn parse_ignore_file(body: &[u8]) -> std::result::Result<Vec<ExcludePattern>
         }
         out.push(ExcludePattern::parse(
             line,
-            &format!("{IGNORE_FILE} line {}", n + 1),
+            &format!("{name} line {}", n + 1),
         )?);
     }
     Ok(out)
@@ -491,5 +542,47 @@ mod tests {
         std::fs::write(d.join(IGNORE_FILE), "a\n# c\nb/\n").unwrap();
         let x = Excluder::new(&["z".into()], &d, true).unwrap();
         assert_eq!((x.patterns.len(), x.from_file), (3, 2));
+    }
+    #[test]
+    fn pattern_file_reads_lines_and_names_its_origin() {
+        let d = crate::test_tmp::scratch("excl-from");
+        let f = d.join("leave-out.txt");
+        std::fs::write(&f, "# build output\n*.o\n\ntarget/\n").unwrap();
+        let pats = read_pattern_file(&f).unwrap();
+        let texts: Vec<&str> = pats.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(texts, ["*.o", "target/"]);
+        assert_eq!(pats[1].origin, "leave-out.txt line 4");
+        std::fs::write(&f, "ok\n[bad\n").unwrap();
+        let e = read_pattern_file(&f).unwrap_err();
+        assert!(
+            e.contains("leave-out.txt line 2") && e.contains("not closed"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn pattern_file_limits_are_enforced() {
+        let d = crate::test_tmp::scratch("excl-from-limits");
+        let big = d.join("big");
+        let body = vec![b'#'; MAX_PATTERN_FILE_BYTES as usize + 1];
+        std::fs::write(&big, body).unwrap();
+        let e = read_pattern_file(&big).unwrap_err();
+        assert!(e.contains("is over 256 KiB"), "{e}");
+        let exact = d.join("exact");
+        std::fs::write(&exact, vec![b'#'; MAX_PATTERN_FILE_BYTES as usize]).unwrap();
+        assert!(
+            read_pattern_file(&exact).unwrap().is_empty(),
+            "at the limit is fine"
+        );
+        let many = d.join("many");
+        let lines: String = (0..=MAX_PATTERN_FILE_LINES)
+            .map(|i| format!("p{i}\n"))
+            .collect();
+        std::fs::write(&many, lines).unwrap();
+        let e = read_pattern_file(&many).unwrap_err();
+        assert!(e.contains("at most 4096"), "{e}");
+        let e = read_pattern_file(&d).unwrap_err();
+        assert!(e.contains("not a regular file"), "{e}");
+        assert!(read_pattern_file(&d.join("absent")).is_err());
     }
 }

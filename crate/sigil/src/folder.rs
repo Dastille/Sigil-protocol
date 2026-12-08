@@ -20,6 +20,7 @@
 
 use crate::keys::{Identity, PublicIdentity};
 use crate::packhead::{self, Src};
+use crate::seglog::ExcludePattern;
 use crate::staging::Staging;
 use crate::{seal_kn_to, unseal_ex_keys, Mode, Result, DEFAULT_PIECE};
 use std::fs::{self, File};
@@ -58,22 +59,26 @@ pub(crate) fn is_warded(ver: u8) -> bool {
     ver == DIR_VER_SEALED || ver == DIR_VER_SEALED_DETAILS
 }
 
-/// What a folder Inscribe stores besides file contents.
+/// What a folder Inscribe stores besides file contents, and what it leaves out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TreeOpts {
+pub struct TreeOpts<'a> {
     /// Store dotfiles and dot-folders too (`--dotfiles`). Off by default: a folder often
     /// holds `.git`, `.env` or `.ssh`, which a person sharing the Tome may not expect in it.
     pub dotfiles: bool,
     /// Store file details: permissions, modified times and empty folders (on by
     /// default; a few bytes per file). Only Tomes with a body (v4, v5) can hold them.
     pub details: bool,
+    /// Paths to leave out (`--exclude`), matched against the path relative to the folder.
+    /// A matching folder is not entered. Empty by default.
+    pub exclude: &'a [ExcludePattern],
 }
 
-impl Default for TreeOpts {
+impl Default for TreeOpts<'_> {
     fn default() -> Self {
         TreeOpts {
             dotfiles: false,
             details: true,
+            exclude: &[],
         }
     }
 }
@@ -93,7 +98,7 @@ fn io(e: std::io::Error) -> crate::Error {
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    walk_noting(dir, dir, out, &mut None, &mut None, false)
+    walk_noting(dir, dir, out, &mut None, &mut None, &TreeOpts::default())
 }
 
 /// Why a path under a folder was not packed into a Tome.
@@ -109,6 +114,8 @@ pub enum SkipReason {
     BrokenLink,
     /// A folder with nothing stored under it (kept only when file details are stored).
     EmptyFolder,
+    /// A file or folder an `--exclude` pattern matches; a folder is not entered.
+    Excluded,
 }
 
 impl SkipReason {
@@ -120,6 +127,7 @@ impl SkipReason {
             SkipReason::Special => "special file",
             SkipReason::BrokenLink => "broken link",
             SkipReason::EmptyFolder => "empty folder",
+            SkipReason::Excluded => "excluded",
         }
     }
 }
@@ -147,6 +155,9 @@ pub struct SkipReport {
     /// Regular files that will be stored and have an executable bit set. Without file
     /// details (older layouts) permissions are not stored, so these restore without it.
     pub executables: u64,
+    /// Exact number of the skipped paths left out by an `--exclude` pattern (part of
+    /// `total`). The person sealing asked for these, so `--fail-on-skip` does not count them.
+    pub excluded: u64,
 }
 
 impl SkipReport {
@@ -169,6 +180,7 @@ impl SkipReport {
             SkipReason::Special,
             SkipReason::BrokenLink,
             SkipReason::EmptyFolder,
+            SkipReason::Excluded,
         ];
         order
             .iter()
@@ -184,39 +196,38 @@ impl SkipReport {
 }
 
 /// What a folder Inscribe of `root` would leave out: dotfiles and dot-folders, special
-/// files, broken links and empty folders. Uses the same walk as the Inscribe itself, so
-/// the report matches what is packed. Reads directory entries and metadata only.
+/// files, broken links, empty folders and (with [`TreeOpts::exclude`]) excluded paths.
+/// Uses the same walk as the Inscribe itself, so the report matches what is packed.
+/// Reads directory entries and metadata only.
 pub fn tree_skips(root: &Path) -> Result<SkipReport> {
     tree_skips_opts(root, TreeOpts::default(), false)
 }
 
 /// [`tree_skips`] for a folder Inscribe with `opts`; `details_written` says whether the
 /// Tome will hold file details (then empty folders are kept, not skipped).
-pub fn tree_skips_opts(root: &Path, opts: TreeOpts, details_written: bool) -> Result<SkipReport> {
+pub fn tree_skips_opts(
+    root: &Path,
+    opts: TreeOpts<'_>,
+    details_written: bool,
+) -> Result<SkipReport> {
     let mut files = Vec::new();
     let mut report = Some(SkipReport::default());
     let mut empties = details_written.then(Vec::new);
-    walk_noting(
-        root,
-        root,
-        &mut files,
-        &mut report,
-        &mut empties,
-        opts.dotfiles,
-    )?;
+    walk_noting(root, root, &mut files, &mut report, &mut empties, &opts)?;
     Ok(report.unwrap_or_default())
 }
 
-/// The folder walk every Inscribe uses (sorted, dot-names skipped, links followed),
-/// noting each left-out path in `skips` when it is `Some`. Returns nothing extra so
-/// the packed list is identical with or without a report.
+/// The folder walk every Inscribe uses (sorted, dot-names skipped unless
+/// `opts.dotfiles`, `opts.exclude` matches skipped, links followed), noting each
+/// left-out path in `skips` when it is `Some`. Returns nothing extra so the packed list
+/// is identical with or without a report.
 fn walk_noting(
     root: &Path,
     dir: &Path,
     out: &mut Vec<PathBuf>,
     skips: &mut Option<SkipReport>,
     empties: &mut Option<Vec<PathBuf>>,
-    dotfiles: bool,
+    opts: &TreeOpts<'_>,
 ) -> Result<()> {
     crate::repair_ctl::check()?;
     let rd = fs::read_dir(dir).map_err(io)?;
@@ -227,7 +238,7 @@ fn walk_noting(
         let p = e.path();
         let name = e.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with('.') && !dotfiles {
+        if name.starts_with('.') && !opts.dotfiles {
             if let Some(r) = skips.as_mut() {
                 let reason = if p.is_dir() {
                     SkipReason::HiddenFolder
@@ -238,8 +249,19 @@ fn walk_noting(
             }
             continue;
         }
+        if !opts.exclude.is_empty() {
+            let is_dir = p.is_dir();
+            let r = rel(root, &p);
+            if opts.exclude.iter().any(|x| x.matches(r.as_bytes(), is_dir)) {
+                if let Some(rep) = skips.as_mut() {
+                    rep.excluded += 1;
+                    rep.note(root, &p, SkipReason::Excluded);
+                }
+                continue;
+            }
+        }
         if p.is_dir() {
-            walk_noting(root, &p, out, skips, empties, dotfiles)?;
+            walk_noting(root, &p, out, skips, empties, opts)?;
         } else if p.is_file() {
             if let Some(r) = skips.as_mut() {
                 if is_executable(&p) {
@@ -313,7 +335,14 @@ pub(crate) type RelPaths = Vec<(String, PathBuf)>;
 pub(crate) fn tree_files_and_empties(root: &Path) -> Result<(RelPaths, RelPaths)> {
     let mut files = Vec::new();
     let mut empties = Some(Vec::new());
-    walk_noting(root, root, &mut files, &mut None, &mut empties, false)?;
+    walk_noting(
+        root,
+        root,
+        &mut files,
+        &mut None,
+        &mut empties,
+        &TreeOpts::default(),
+    )?;
     let mut f: Vec<(String, PathBuf)> = files.into_iter().map(|p| (rel(root, &p), p)).collect();
     f.sort_by(|a, b| a.0.cmp(&b.0));
     let mut e: Vec<(String, PathBuf)> = empties
@@ -474,7 +503,7 @@ pub fn inscribe_dir_protected(
     wards: &[(String, String)],
     recipients: &[PublicIdentity],
     names_visible: bool,
-    opts: TreeOpts,
+    opts: TreeOpts<'_>,
 ) -> Result<(u32, u64)> {
     if !names_visible && ward_only(pass, wards, recipients) {
         return Err(crate::Error::Msg(WARD_ONLY_REFUSED.into()));
@@ -547,7 +576,7 @@ pub fn inscribe_dir_old_layout(
     wards: &[(String, String)],
     recipients: &[PublicIdentity],
     names_visible: bool,
-    opts: TreeOpts,
+    opts: TreeOpts<'_>,
 ) -> Result<(u32, u64)> {
     if !names_visible && ward_only(pass, wards, recipients) {
         return Err(crate::Error::Msg(WARD_ONLY_REFUSED.into()));
@@ -582,7 +611,7 @@ fn inscribe_dir_any(
     recipients: &[PublicIdentity],
     readers_for: &[(String, PublicIdentity)],
     protect: bool,
-    opts: TreeOpts,
+    opts: TreeOpts<'_>,
 ) -> Result<(u32, u64)> {
     crate::refuse_empty_seal_pass(pass)?;
     let encrypted = pass.is_some() || !recipients.is_empty();
@@ -595,16 +624,14 @@ fn inscribe_dir_any(
     let with_details = protect && opts.details;
     let mut files = Vec::new();
     let mut empties = with_details.then(Vec::new);
-    walk_noting(
-        root,
-        root,
-        &mut files,
-        &mut None,
-        &mut empties,
-        opts.dotfiles,
-    )?;
+    walk_noting(root, root, &mut files, &mut None, &mut empties, &opts)?;
     if files.is_empty() {
-        return Err(crate::Error::Msg("folder is empty".into()));
+        let why = if opts.exclude.is_empty() {
+            "folder is empty"
+        } else {
+            "folder is empty once the --exclude patterns are applied"
+        };
+        return Err(crate::Error::Msg(why.into()));
     }
     refuse_unrestorable_names(root, &files, empties.as_deref())?;
     let ver = match (encrypted, with_details) {
@@ -914,14 +941,14 @@ pub fn inscribe_dir_for(
     wards: &[(String, String)],
     recipients: &[PublicIdentity],
     readers_for: &[(String, PublicIdentity)],
-    opts: TreeOpts,
+    opts: TreeOpts<'_>,
 ) -> Result<(u32, u64)> {
     if pass.is_none() && recipients.is_empty() {
         return Err(crate::Error::Msg(FOR_NEEDS_OWNER.into()));
     }
     if !readers_for.is_empty() {
         let mut files = Vec::new();
-        walk_noting(root, root, &mut files, &mut None, &mut None, opts.dotfiles)?;
+        walk_noting(root, root, &mut files, &mut None, &mut None, &opts)?;
         let rels: Vec<String> = files.iter().map(|f| rel(root, f)).collect();
         for (p, _) in readers_for {
             if !rels.iter().any(|r| covers(p, r)) {
@@ -3631,8 +3658,8 @@ mod tests {
         );
         let pack = d.join("t.sg1");
         let opts = TreeOpts {
-            dotfiles: false,
             details: false,
+            ..TreeOpts::default()
         };
         inscribe_dir_for(
             &src,
@@ -3725,8 +3752,8 @@ mod tests {
         let (d, o, b, c, _) = for_tome("for-all");
         let src = d.join("src");
         let opts = TreeOpts {
-            dotfiles: false,
             details: false,
+            ..TreeOpts::default()
         };
         let fa = d.join("fa.sg1");
         let fb = d.join("fb.sg1");
@@ -3830,8 +3857,8 @@ mod tests {
         let (o, b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
         let pack = d.join("t.sg1");
         let opts = TreeOpts {
-            dotfiles: false,
             details: false,
+            ..TreeOpts::default()
         };
         inscribe_dir_for(
             &src,
@@ -4207,6 +4234,100 @@ mod tests {
         // A clean folder reports nothing.
         let clean = tree_skips(&src.join("sub")).unwrap();
         assert_eq!(clean, SkipReport::default());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// `--exclude` matches are left out, listed with their own reason and counted apart
+    /// (so `--fail-on-skip` can ignore them); a matching folder is not entered, and the
+    /// Tome holds exactly the files the report does not list.
+    #[test]
+    fn excluded_paths_are_listed_apart_and_left_out() {
+        use crate::seglog::ExcludePattern;
+        let root = scratch("skips-excl");
+        let src = root.join("src");
+        fs::create_dir_all(src.join("build/deep")).unwrap();
+        fs::create_dir_all(src.join("docs")).unwrap();
+        fs::create_dir_all(src.join(".git")).unwrap();
+        fs::write(src.join("a.txt"), b"a").unwrap();
+        fs::write(src.join("x.tmp"), b"x").unwrap();
+        fs::write(src.join("build/out.bin"), b"o").unwrap();
+        fs::write(src.join("build/deep/d"), b"d").unwrap();
+        fs::write(src.join("docs/n.tmp"), b"n").unwrap();
+        fs::write(src.join("docs/r.md"), b"r").unwrap();
+        fs::write(src.join(".git/HEAD"), b"h").unwrap();
+        let pats: Vec<ExcludePattern> = ["build/", "*.tmp", ".git/"]
+            .iter()
+            .map(|p| ExcludePattern::parse(p.as_bytes(), "test").unwrap())
+            .collect();
+        let opts = TreeOpts {
+            exclude: &pats,
+            ..TreeOpts::default()
+        };
+        let rep = tree_skips_opts(&src, opts, true).unwrap();
+        let got: Vec<(&str, SkipReason)> = rep
+            .listed
+            .iter()
+            .map(|s| (s.rel.as_str(), s.reason))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (".git", SkipReason::HiddenFolder),
+                ("build", SkipReason::Excluded),
+                ("docs/n.tmp", SkipReason::Excluded),
+                ("x.tmp", SkipReason::Excluded),
+            ],
+            "hidden stays hidden; the folder is listed once, not its contents"
+        );
+        assert_eq!((rep.total, rep.excluded), (4, 3));
+        let pack = root.join("t.sg1");
+        let (n, _) = inscribe_dir_protected(
+            &src,
+            &pack,
+            Mode::Seal,
+            None,
+            "",
+            &[],
+            0,
+            &[],
+            &[],
+            false,
+            opts,
+        )
+        .unwrap();
+        assert_eq!(n, 2);
+        let mut listed: Vec<String> = list_dir_pack(&pack)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        listed.sort();
+        assert_eq!(listed, ["a.txt", "docs/r.md"]);
+        // Without patterns nothing changes: the default report has no exclusions.
+        let plain = tree_skips_opts(&src, TreeOpts::default(), true).unwrap();
+        assert_eq!((plain.total, plain.excluded), (1, 0));
+        // Everything excluded: refused, nothing written.
+        let all = [ExcludePattern::parse(b"*", "test").unwrap()];
+        let none = root.join("none.sg1");
+        let e = inscribe_dir_protected(
+            &src,
+            &none,
+            Mode::Seal,
+            None,
+            "",
+            &[],
+            0,
+            &[],
+            &[],
+            false,
+            TreeOpts {
+                exclude: &all,
+                ..TreeOpts::default()
+            },
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("--exclude"), "{e}");
+        assert!(!none.exists());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -5007,7 +5128,7 @@ mod details_tests {
         src
     }
 
-    fn seal(src: &Path, out: &Path, pass: Option<&str>, opts: TreeOpts) {
+    fn seal(src: &Path, out: &Path, pass: Option<&str>, opts: TreeOpts<'_>) {
         inscribe_dir_protected(
             src,
             out,
@@ -5105,7 +5226,7 @@ mod details_tests {
             None,
             TreeOpts {
                 dotfiles: true,
-                details: true,
+                ..TreeOpts::default()
             },
         );
         let out = d.join("out");
@@ -5119,7 +5240,7 @@ mod details_tests {
             &src,
             TreeOpts {
                 dotfiles: true,
-                details: true,
+                ..TreeOpts::default()
             },
             true,
         )
@@ -5133,8 +5254,8 @@ mod details_tests {
         let d = scratch("nodet");
         let src = tree(&d);
         let opts = TreeOpts {
-            dotfiles: false,
             details: false,
+            ..TreeOpts::default()
         };
         seal(&src, &d.join("p.sg1"), None, opts);
         seal(&src, &d.join("w.sg1"), Some("pw-x"), opts);

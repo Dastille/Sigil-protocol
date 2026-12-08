@@ -610,6 +610,22 @@ $ sigil seal --dotfiles -o album.sg1 album
 folder 4 files, 18 bytes → album.sg1
 ```
 
+To leave out more, add `--exclude PATTERN` (repeatable) or `--exclude-from FILE` (one
+pattern per line, `#` comments; at most 256 KiB and 4096 patterns). The patterns are the
+same as for `sigil log add --exclude` and match the path relative to the folder: `*.tmp`
+at any depth, `build/` for folders only, `raw/**/*.dng` anchored at the top. A matching
+folder is not entered. Excluded paths are listed with the others, and `--fail-on-skip`
+does not count them, since they were asked for. A bad pattern or pattern file is refused
+before anything is read. Without `--exclude` the output is unchanged.
+
+```
+$ sigil seal --exclude build/ --exclude '*.tmp' -o proj.sg1 proj
+note: 2 paths in proj are not packed into the Tome (2 excluded):
+  excluded       build/
+  excluded       notes.tmp
+folder 3 files, 2048 bytes → proj.sg1 (2 not packed: listed on stderr)
+```
+
 When a Tome with file details is opened, permissions and modified times are put back, and
 empty folders are created. Restoring is careful by default:
 
@@ -1194,6 +1210,9 @@ signature check above: a swapped binary can also fake its own self-test.
   [docs/research/GCM-LIMITS.md](docs/research/GCM-LIMITS.md)). Unverified: the cost for `mount`
   and range reads (the piece is decoded whole) and any other upper size limit. Details:
   [docs/CHUNK-LOCAL-REPAIR-DESIGN.md](docs/CHUNK-LOCAL-REPAIR-DESIGN.md).
+- `sigil seal` does not read a folder's `.sigilignore` (only `log add` does), so nothing is
+  left out of a Tome without a flag on the command line; give the file with
+  `--exclude-from DIR/.sigilignore`. As in `log add`, a leading `!` (re-include) is refused.
 - "is not a Sigil Archive" looks for Sigil markers only in the first and last 1 MiB of a
   file, and only after the normal read and header recovery failed; a heavily damaged
   archive renamed to a non-Sigil name, with its markers only in the middle, would get that
