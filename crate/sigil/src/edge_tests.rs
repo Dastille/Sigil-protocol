@@ -286,7 +286,8 @@ fn sweep_one(
 }
 
 /// Sizes on and around the points where padding shards appear: tiny, the block size, and a
-/// few KiB (4160 bytes at Reflection `--shards 88` leaves a shard of pure zero padding).
+/// few KiB (4159 and 4160 random bytes at Reflection `--shards 88` leave a shard of pure zero
+/// padding; 4080 does too once encrypted).
 const SWEEP_SIZES: [usize; 7] = [0, 1, 17, 89, 4082, 4160, 4161];
 
 /// Shard counts that matter, as `(mode, --shards, sizes)`: low counts get every size and both
@@ -305,13 +306,13 @@ fn sweep_params() -> Vec<(Mode, Option<u8>, Vec<usize>, Vec<Fill>)> {
             Mode::Reflection,
             Some(44),
             vec![89, 4160],
-            vec![Fill::Zeros],
+            vec![Fill::Random],
         ),
         (
             Mode::Reflection,
             Some(88),
-            vec![4082, 4160],
-            vec![Fill::Zeros],
+            vec![4159, 4160],
+            vec![Fill::Random],
         ),
     ]
 }
@@ -344,8 +345,8 @@ fn verdict_agrees_with_mend_across_shard_counts_and_sizes() {
 #[test]
 fn encrypted_verdict_agrees_with_mend_at_high_shard_counts() {
     let mut failures = Vec::new();
-    let data = edge::bytes(Fill::Zeros, 4160, 5);
-    let tag = "Zeros-4160 Reflection shards=Some(88) encrypted";
+    let data = edge::bytes(Fill::Random, 4080, 5);
+    let tag = "Random-4080 Reflection shards=Some(88) encrypted";
     sweep_one(
         &data,
         tag,
