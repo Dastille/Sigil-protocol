@@ -4236,6 +4236,100 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// `--exclude` matches are left out, listed with their own reason and counted apart
+    /// (so `--fail-on-skip` can ignore them); a matching folder is not entered, and the
+    /// Tome holds exactly the files the report does not list.
+    #[test]
+    fn excluded_paths_are_listed_apart_and_left_out() {
+        use crate::seglog::ExcludePattern;
+        let root = scratch("skips-excl");
+        let src = root.join("src");
+        fs::create_dir_all(src.join("build/deep")).unwrap();
+        fs::create_dir_all(src.join("docs")).unwrap();
+        fs::create_dir_all(src.join(".git")).unwrap();
+        fs::write(src.join("a.txt"), b"a").unwrap();
+        fs::write(src.join("x.tmp"), b"x").unwrap();
+        fs::write(src.join("build/out.bin"), b"o").unwrap();
+        fs::write(src.join("build/deep/d"), b"d").unwrap();
+        fs::write(src.join("docs/n.tmp"), b"n").unwrap();
+        fs::write(src.join("docs/r.md"), b"r").unwrap();
+        fs::write(src.join(".git/HEAD"), b"h").unwrap();
+        let pats: Vec<ExcludePattern> = ["build/", "*.tmp", ".git/"]
+            .iter()
+            .map(|p| ExcludePattern::parse(p.as_bytes(), "test").unwrap())
+            .collect();
+        let opts = TreeOpts {
+            exclude: &pats,
+            ..TreeOpts::default()
+        };
+        let rep = tree_skips_opts(&src, opts, true).unwrap();
+        let got: Vec<(&str, SkipReason)> = rep
+            .listed
+            .iter()
+            .map(|s| (s.rel.as_str(), s.reason))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (".git", SkipReason::HiddenFolder),
+                ("build", SkipReason::Excluded),
+                ("docs/n.tmp", SkipReason::Excluded),
+                ("x.tmp", SkipReason::Excluded),
+            ],
+            "hidden stays hidden; the folder is listed once, not its contents"
+        );
+        assert_eq!((rep.total, rep.excluded), (4, 3));
+        let pack = root.join("t.sg1");
+        let (n, _) = inscribe_dir_protected(
+            &src,
+            &pack,
+            Mode::Seal,
+            None,
+            "",
+            &[],
+            0,
+            &[],
+            &[],
+            false,
+            opts,
+        )
+        .unwrap();
+        assert_eq!(n, 2);
+        let mut listed: Vec<String> = list_dir_pack(&pack)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        listed.sort();
+        assert_eq!(listed, ["a.txt", "docs/r.md"]);
+        // Without patterns nothing changes: the default report has no exclusions.
+        let plain = tree_skips_opts(&src, TreeOpts::default(), true).unwrap();
+        assert_eq!((plain.total, plain.excluded), (1, 0));
+        // Everything excluded: refused, nothing written.
+        let all = [ExcludePattern::parse(b"*", "test").unwrap()];
+        let none = root.join("none.sg1");
+        let e = inscribe_dir_protected(
+            &src,
+            &none,
+            Mode::Seal,
+            None,
+            "",
+            &[],
+            0,
+            &[],
+            &[],
+            false,
+            TreeOpts {
+                exclude: &all,
+                ..TreeOpts::default()
+            },
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("--exclude"), "{e}");
+        assert!(!none.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// Past [`MAX_SKIPS_LISTED`] names the report only counts, and the count stays exact.
     #[test]
     fn tree_skips_caps_the_list_but_not_the_count() {

@@ -543,4 +543,46 @@ mod tests {
         let x = Excluder::new(&["z".into()], &d, true).unwrap();
         assert_eq!((x.patterns.len(), x.from_file), (3, 2));
     }
+    #[test]
+    fn pattern_file_reads_lines_and_names_its_origin() {
+        let d = crate::test_tmp::scratch("excl-from");
+        let f = d.join("leave-out.txt");
+        std::fs::write(&f, "# build output\n*.o\n\ntarget/\n").unwrap();
+        let pats = read_pattern_file(&f).unwrap();
+        let texts: Vec<&str> = pats.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(texts, ["*.o", "target/"]);
+        assert_eq!(pats[1].origin, "leave-out.txt line 4");
+        std::fs::write(&f, "ok\n[bad\n").unwrap();
+        let e = read_pattern_file(&f).unwrap_err();
+        assert!(
+            e.contains("leave-out.txt line 2") && e.contains("not closed"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn pattern_file_limits_are_enforced() {
+        let d = crate::test_tmp::scratch("excl-from-limits");
+        let big = d.join("big");
+        let body = vec![b'#'; MAX_PATTERN_FILE_BYTES as usize + 1];
+        std::fs::write(&big, body).unwrap();
+        let e = read_pattern_file(&big).unwrap_err();
+        assert!(e.contains("is over 256 KiB"), "{e}");
+        let exact = d.join("exact");
+        std::fs::write(&exact, vec![b'#'; MAX_PATTERN_FILE_BYTES as usize]).unwrap();
+        assert!(
+            read_pattern_file(&exact).unwrap().is_empty(),
+            "at the limit is fine"
+        );
+        let many = d.join("many");
+        let lines: String = (0..=MAX_PATTERN_FILE_LINES)
+            .map(|i| format!("p{i}\n"))
+            .collect();
+        std::fs::write(&many, lines).unwrap();
+        let e = read_pattern_file(&many).unwrap_err();
+        assert!(e.contains("at most 4096"), "{e}");
+        let e = read_pattern_file(&d).unwrap_err();
+        assert!(e.contains("not a regular file"), "{e}");
+        assert!(read_pattern_file(&d.join("absent")).is_err());
+    }
 }
