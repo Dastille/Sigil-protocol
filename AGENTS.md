@@ -89,6 +89,13 @@ the lock-file check; build and clippy with `--features lab`; the lab smoke test;
 the typecheck; the release build; and the web test. Everything must pass.
 Workflows in `.github/workflows` stay manual-only; do not add triggers.
 
+Keep memory bounded. The script runs under a memory cap (12 GB, no swap) with
+`CARGO_BUILD_JOBS=4` and `RUST_TEST_THREADS=2`. Run any other build or test command the
+same way, for example `systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0 nice -n 19 cargo test -- --test-threads=2`.
+Run one such job at a time. Keep tests small: tiny inputs, a bounded number of cases, and
+no deep repair at high shard counts unless the case needs it. If a capped run hits the limit,
+shrink the test; do not raise the cap.
+
 ## Public text
 
 This repository is public. Code, tests, docs, commit messages, and pull request text must

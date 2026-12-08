@@ -9,10 +9,24 @@
 #   CARGO_TARGET_DIR          build folder (default: <repo>/target). Keep one per project.
 #   SIGIL_CHECK_MIN_FREE_GB   refuse to start with less free space than this (default 20).
 #   SIGIL_PRIVACY_DENY_EXTRA  optional extra deny-list file for the privacy test.
+#   SIGIL_CHECK_MEMORY_MAX    memory cap for the whole run when systemd-run is available
+#                             (default 12G, no swap). If a step hits it, shrink the test;
+#                             do not raise the cap.
+#   CARGO_BUILD_JOBS (4) and RUST_TEST_THREADS (2) are set unless you set them.
 #
 # Needs: the rustc in Cargo.toml's rust-version or newer, cargo-audit, node and npm, libudev headers and pkg-config
 # (passkey build), xvfb-run (lab smoke test).
 set -u
+
+# Run under a memory cap and at low priority, so a heavy test cannot take the machine down.
+if [ -z "${SIGIL_CHECKS_CAPPED:-}" ] && command -v systemd-run >/dev/null 2>&1 \
+  && systemd-run --user --scope -q true >/dev/null 2>&1; then
+  export SIGIL_CHECKS_CAPPED=1
+  exec systemd-run --user --scope -q -p "MemoryMax=${SIGIL_CHECK_MEMORY_MAX:-12G}" \
+    -p MemorySwapMax=0 nice -n 19 "$0" "$@"
+fi
+export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
+export RUST_TEST_THREADS=${RUST_TEST_THREADS:-2}
 
 ROOT=$(git rev-parse --show-toplevel) || exit 99
 cd "$ROOT" || exit 99
