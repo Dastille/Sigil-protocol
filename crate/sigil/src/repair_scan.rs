@@ -130,9 +130,9 @@ pub struct SealScan {
     /// No vow copy can be trusted: none parse, or the ones that parse disagree.
     /// One bad copy with the others still agreeing is [`Self::copies_torn`] only.
     pub vow_lost: bool,
-    /// CRC-failed shards whose entire body is one repeated byte. Unlike
-    /// [`Self::wiped_looking`] (a run of 64 bytes, which real payload can contain),
-    /// these hold no other symbol for the deeper repair to use.
+    /// CRC-failed shards whose entire body is one repeated byte and at least
+    /// [`WIPE_RUN`] bytes long ([`blank_body`]). Shorter bodies are not counted: a
+    /// 1-byte body is always one repeated byte, and real shards can be that short.
     pub fully_blank: usize,
     /// The damage kind.
     pub kind: DamageKind,
@@ -185,6 +185,19 @@ const DEEPER_HARD_BPS: f64 = 5e6;
 /// Padding on top of the model, so finishing early is the usual surprise.
 const PAD: f64 = 1.5;
 
+/// Whether a CRC-failed shard body reads as holding no data: it is one repeated byte from
+/// end to end, and at least [`WIPE_RUN`] bytes long.
+///
+/// The length floor matters because short bodies carry no such evidence. A 1-byte body is
+/// one repeated byte by definition, and real shards get that short: a tiny plain file, or a
+/// plain all-zero file that deflate shrinks to a few bytes, is stored as 1- to 2-byte
+/// shards. Damage to only the shard's 4-byte CRC trailer makes such a shard fail its CRC
+/// with its body intact, so counting it as empty would call a repairable copy not
+/// recoverable. Short bodies keep their place in the count, and the timed probe decides.
+pub(crate) fn blank_body(run: usize, len: usize) -> bool {
+    len >= WIPE_RUN && run == len
+}
+
 fn longest_run(b: &[u8]) -> usize {
     let mut best = 0usize;
     let mut cur = 0usize;
@@ -217,7 +230,7 @@ fn grade(file: &[u8], h: &Header, prefix: usize) -> SealScan {
                 let run = longest_run(b);
                 Grade::Damaged {
                     wiped: run >= WIPE_RUN.min(b.len().max(1)),
-                    blank: !b.is_empty() && run == b.len(),
+                    blank: blank_body(run, b.len()),
                 }
             }
             GradedShard::Missing => Grade::Missing,
@@ -256,7 +269,7 @@ pub(crate) enum Grade {
     /// Passes its CRC.
     Clean,
     /// Present but fails its CRC. `wiped` when it holds a long run of one byte.
-    /// `blank` when that run is the whole body.
+    /// `blank` when that run is the whole body and the body is at least [`WIPE_RUN`] long.
     Damaged { wiped: bool, blank: bool },
     /// Not found.
     Missing,

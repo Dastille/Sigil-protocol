@@ -321,12 +321,11 @@ fn assess_seal_from_counts(
         if mode == MendMode::QuickOnly {
             return Condition::Unrecoverable(damaged);
         }
-        // The deeper repair needs `k` shards that still hold data. A shard whose
-        // whole body is one repeated byte holds none, so it does not count. That
-        // check is a walk over shard bodies and does not start the timed probe.
-        // A short run of one byte can still be real payload, so only a fully
-        // blank body is dropped; the probe still runs when enough shards remain
-        // and when the budget is what stops a slow repair.
+        // The deeper repair needs `k` shards that still hold data. A CRC-failed shard
+        // whose whole body (at least `WIPE_RUN` bytes) is one repeated byte reads as
+        // holding none, so it does not count. That check is a walk over shard bodies
+        // and does not start the timed probe. Shorter bodies can be real payload even
+        // when constant, so they still count and the probe decides.
         match crate::repair_scan::scan_seal(seal) {
             Ok(s) if s.clean + s.damaged.saturating_sub(s.fully_blank) >= k => {}
             Ok(_) => return Condition::Unrecoverable(damaged),
@@ -1403,6 +1402,45 @@ mod tests {
             "past repair capacity must not wait on the probe: {c:?}"
         );
         assert!(crate::pieces::mend_bytes_ex(&dead, true).is_err());
+    }
+
+    /// Regression: real seals whose shard bodies are one repeated byte (tiny plain files,
+    /// and plain all-zero files that deflate to a few bytes) with only the 4-byte CRC
+    /// trailers damaged. The bodies are intact, so `mend` restores the original and the
+    /// verdict must not be "not recoverable".
+    #[test]
+    fn crc_trailer_damage_on_constant_shards_is_not_unrecoverable() {
+        for size in [0usize, 1, 10, 24, 50] {
+            for trial in 0..8 {
+                let data = vec![0u8; size];
+                let sg = crate::seal(&data, crate::Mode::Reflection, None, "z.bin", false).unwrap();
+                let (h, prefix, _) = crate::locate_header(&sg).unwrap();
+                // The case under test: shards shorter than the floor.
+                assert!((h.shard_len as usize) < crate::repair_scan::WIPE_RUN);
+                let offs = crate::header::gather_graded_shards_at(&sg, &h, prefix).1;
+                let mut hurt = sg.clone();
+                let sl = h.shard_len as usize;
+                for off in offs.iter().flatten() {
+                    if let Some(crc) = hurt.get_mut(off + sl..off + sl + 4) {
+                        for b in crc {
+                            *b ^= 0xff;
+                        }
+                    }
+                }
+                let restored = crate::pieces::mend_bytes_ex(&hurt, true)
+                    .ok()
+                    .and_then(|(healed, _)| crate::unseal(&healed, None).ok())
+                    .is_some_and(|p| p == data);
+                assert!(restored, "size {size} trial {trial}: mend should restore");
+                let mut budget = ProbeBudget::with_secs(30);
+                let c = assess_seal(&hurt, MendMode::Deep, &mut budget);
+                assert!(
+                    !matches!(c, Condition::Unrecoverable(_)),
+                    "size {size} trial {trial}: shard_len {}: {c:?}",
+                    h.shard_len
+                );
+            }
+        }
     }
 
     #[test]
