@@ -551,8 +551,14 @@ enum Cmd {
         /// groups of parts instead of inside each part, so a burst, a lost front or end, or
         /// dense sector loss bigger than one part can be repaired. Same stored size.
         /// Needs a build that reads it (older builds refuse the file). Off by default.
-        #[arg(long = "cross-chunk-repair")]
+        #[arg(long = "cross-chunk-repair", conflicts_with = "combined_repair")]
         cross_chunk_repair: bool,
+        /// Single file only: two-layer repair at the default stored size. A code inside every
+        /// 512-byte block fixes scattered bit rot in place, and parity spread across the whole
+        /// file rebuilds lost sectors, bursts and a cut-off end. `sigil mend` tries every layer
+        /// in turn. Needs a build that reads it (older builds refuse the file). Off by default.
+        #[arg(long = "combined-repair")]
+        combined_repair: bool,
         /// Single file only: split a large file into parts of equal size (at most --chunk
         /// each) instead of full parts plus a small last part. Same number of parts and
         /// stored size; a cut-off end then removes less of the last part. Off by default.
@@ -5380,6 +5386,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             bind,
             chunk,
             cross_chunk_repair,
+            combined_repair,
             even_chunks,
             piece_mb,
             shards,
@@ -5464,6 +5471,42 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             };
             let piece_bytes = piece_mb.saturating_mul(1024 * 1024).max(64 * 1024);
             let mds_be = resolve_mds(&mds)?;
+            if combined_repair {
+                if input.is_dir()
+                    || cdc.is_some()
+                    || pieces.is_some()
+                    || even_chunks
+                    || pad != Pad::Off
+                    || shards.is_some()
+                    || mds_be.name() != "vandermonde"
+                {
+                    return Err("--combined-repair applies to one .sg1 of a single file (no folder, --cdc, --pieces, --even-chunks, --pad, --shards or Cauchy --mds)".into());
+                }
+                let (orig, stars, _) = sigil::inscribe_path_combined_to(
+                    &input,
+                    &work_out,
+                    mode.into(),
+                    pass.as_deref(),
+                    cov,
+                    &geas,
+                    chunk,
+                    overture_mb,
+                    &recipients,
+                )?;
+                outs.place()?;
+                say!(
+                    "work pack {stars} {} with combined repair, {orig} bytes → {}{}",
+                    if stars == 1 { "star" } else { "stars" },
+                    output.display(),
+                    if recipients.is_empty() {
+                        ""
+                    } else {
+                        " (encrypt-to)"
+                    },
+                );
+                dispatch(&output, &rsync, &rclone, wormhole, false)?;
+                return Ok(());
+            }
             if cross_chunk_repair {
                 if input.is_dir()
                     || cdc.is_some()

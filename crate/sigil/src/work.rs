@@ -16,9 +16,20 @@ pub const DEFAULT_OVERTURE_MB: u32 = 64;
 
 /// Magics of other Sigil files (seals, Tomes, lists, keys, pieces) none of which is within one
 /// byte of [`WORK_MAGIC`].
-const OTHER_MAGICS: [[u8; 4]; 12] = [
-    *b"SGIL", *b"SGDR", *b"SIGG", *b"ATLS", *b"SGAT", *b"SGMT", *b"SGPC", *b"SGFT", *b"SGIP",
-    *b"SGTO", *b"SGKP", *b"SGKW",
+const OTHER_MAGICS: [[u8; 4]; 13] = [
+    *b"SGIL",
+    *b"SGDR",
+    *b"SIGG",
+    *b"ATLS",
+    *b"SGAT",
+    *b"SGMT",
+    *b"SGPC",
+    *b"SGFT",
+    *b"SGIP",
+    *b"SGTO",
+    *b"SGKP",
+    *b"SGKW",
+    crate::combined::MAGIC4,
 ];
 
 pub fn is_work_pack(path: &Path) -> bool {
@@ -28,8 +39,11 @@ pub fn is_work_pack(path: &Path) -> bool {
         // section rebuilds them.
         // Another Sigil file's own magic is two or more bytes away from the pack magic, so
         // it is that file, not a pack with a damaged head: skip the section lookup.
+        // A combined-repair file wrapping a pack is one too (found by its head copies even
+        // when its first bytes are damaged).
         Ok(()) => {
             mag == WORK_MAGIC
+                || crate::combined::wraps_pack(path)
                 || (!OTHER_MAGICS.contains(&mag) && crate::group_repair::repaired_is_pack(path))
         }
         Err(_) => false,
@@ -339,6 +353,24 @@ pub fn inscribe_path_to(
     )
 }
 
+/// How a single-file pack spends its repair share across the whole file instead of inside
+/// each part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spread {
+    /// Pack head version 3 with a group repair section (`group_repair`).
+    CrossChunk(crate::group_repair::GroupMode),
+    /// A version-2 pack wrapped in the combined repair layout (`combined`).
+    Combined(crate::group_repair::GroupMode),
+}
+
+impl Spread {
+    fn mode(self) -> crate::group_repair::GroupMode {
+        match self {
+            Spread::CrossChunk(m) | Spread::Combined(m) => m,
+        }
+    }
+}
+
 /// Seal `input` (larger than `chunk`) as a version-3 large-file pack with group repair:
 /// parts carry no repair pieces of their own and a group repair section spends the same
 /// share of bytes across the whole pack (see `group_repair`). `mode` is Reflection or Seal.
@@ -355,25 +387,87 @@ pub fn inscribe_path_group_to(
     overture_mb: u32,
     recipients: &[PublicIdentity],
 ) -> Result<(u64, u32, bool)> {
-    crate::refuse_empty_seal_pass(pass)?;
-    let group = match mode {
-        Mode::Reflection => crate::group_repair::GroupMode::Reflection,
-        Mode::Seal => crate::group_repair::GroupMode::Seal,
-        Mode::Glyph => {
-            return Err(crate::Error::Msg(
-                "--cross-chunk-repair needs --mode reflection or seal (Glyph has no repair data to spread)".into(),
-            ))
-        }
-    };
+    let gm = spread_mode(mode, "--cross-chunk-repair")?;
     let orig = std::fs::metadata(input)
         .map_err(|e| crate::Error::Msg(e.to_string()))?
         .len();
-    let chunk = chunk.max(64 * 1024);
-    if orig <= chunk as u64 {
+    if orig <= chunk.max(64 * 1024) as u64 {
         return Err(crate::Error::Msg(
             "--cross-chunk-repair needs a file larger than one part (--chunk); seal this file without it".into(),
         ));
     }
+    inscribe_spread_to(
+        input,
+        output,
+        Spread::CrossChunk(gm),
+        pass,
+        covenant,
+        geas,
+        chunk,
+        overture_mb,
+        recipients,
+    )
+}
+
+/// Seal `input` (any size) as a large-file pack whose parts carry no repair pieces, wrapped
+/// in the combined repair layout (inner per-block code under a long outer code, see
+/// `combined`) at the stored size the default layout would use. `mode` is Reflection or
+/// Seal.
+// Justification: same independent seal options as `inscribe_path_to`.
+#[allow(clippy::too_many_arguments)]
+pub fn inscribe_path_combined_to(
+    input: &Path,
+    output: &Path,
+    mode: Mode,
+    pass: Option<&str>,
+    covenant: &str,
+    geas: &[[u8; 32]],
+    chunk: u32,
+    overture_mb: u32,
+    recipients: &[PublicIdentity],
+) -> Result<(u64, u32, bool)> {
+    let gm = spread_mode(mode, "--combined-repair")?;
+    inscribe_spread_to(
+        input,
+        output,
+        Spread::Combined(gm),
+        pass,
+        covenant,
+        geas,
+        chunk,
+        overture_mb,
+        recipients,
+    )
+}
+
+fn spread_mode(mode: Mode, flag: &str) -> Result<crate::group_repair::GroupMode> {
+    match mode {
+        Mode::Reflection => Ok(crate::group_repair::GroupMode::Reflection),
+        Mode::Seal => Ok(crate::group_repair::GroupMode::Seal),
+        Mode::Glyph => Err(crate::Error::Msg(format!(
+            "{flag} needs --mode reflection or seal (Glyph has no repair data to spread)"
+        ))),
+    }
+}
+
+// Justification: same independent seal options as `inscribe_path_to`.
+#[allow(clippy::too_many_arguments)]
+fn inscribe_spread_to(
+    input: &Path,
+    output: &Path,
+    spread: Spread,
+    pass: Option<&str>,
+    covenant: &str,
+    geas: &[[u8; 32]],
+    chunk: u32,
+    overture_mb: u32,
+    recipients: &[PublicIdentity],
+) -> Result<(u64, u32, bool)> {
+    crate::refuse_empty_seal_pass(pass)?;
+    let orig = std::fs::metadata(input)
+        .map_err(|e| crate::Error::Msg(e.to_string()))?
+        .len();
+    let chunk = chunk.max(64 * 1024);
     let name = input
         .file_name()
         .and_then(|s| s.to_str())
@@ -404,7 +498,7 @@ pub fn inscribe_path_group_to(
         DEFAULT_PIECE,
         overture_mb,
         recipients,
-        Some(group),
+        Some(spread),
     )
 }
 
@@ -452,7 +546,7 @@ fn write_fixed_pack(
     piece_bytes: u32,
     overture_mb: u32,
     recipients: &[PublicIdentity],
-    group: Option<crate::group_repair::GroupMode>,
+    spread: Option<Spread>,
 ) -> Result<(u64, u32, bool)> {
     let chunk = chunk.max(64 * 1024);
     let stars = ranges.len() as u32;
@@ -462,7 +556,11 @@ fn write_fixed_pack(
     let enc = encrypting(pass, recipients);
     let (outer_name, outer_total) = outer_head(name, orig, enc);
     let head_bytes = packhead::head_to_bytes(&WorkHead {
-        version: if group.is_some() { 3 } else { 2 },
+        version: if matches!(spread, Some(Spread::CrossChunk(_))) {
+            3
+        } else {
+            2
+        },
         chunk_size: chunk,
         orig_total: outer_total,
         name: outer_name,
@@ -500,8 +598,13 @@ fn write_fixed_pack(
         )?;
         pos = write_star(&mut writer, pos, i as u32, &sealed, &head_bytes, &pack_id)?;
         if let Ok((h, _, _)) = crate::locate_header(&sealed) {
-            if let Some(gm) = group {
-                budget = budget.saturating_add(default_repair_bytes(gm, &h, n as u64, piece_bytes));
+            if let Some(sp) = spread {
+                budget = budget.saturating_add(default_repair_bytes(
+                    sp.mode(),
+                    &h,
+                    n as u64,
+                    piece_bytes,
+                ));
             }
             facets.push(h.digest);
         } else {
@@ -519,17 +622,31 @@ fn write_fixed_pack(
             .write_all(d)
             .map_err(|e| crate::Error::Msg(e.to_string()))?;
     }
-    if let Some(gm) = group {
+    if spread.is_some() {
         writer
             .flush()
             .map_err(|e| crate::Error::Msg(e.to_string()))?;
-        let data_len = writer
-            .get_ref()
-            .metadata()
+    }
+    let data_len = || -> Result<u64> {
+        Ok(std::fs::metadata(&part.0)
             .map_err(|e| crate::Error::Msg(e.to_string()))?
-            .len();
-        let pc = crate::group_repair::fit_parity(gm, data_len, budget)?;
-        crate::group_repair::append_section(&part.0, gm, pc, pack_id)?;
+            .len())
+    };
+    match spread {
+        Some(Spread::CrossChunk(gm)) => {
+            let pc = crate::group_repair::fit_parity(gm, data_len()?, budget)?;
+            crate::group_repair::append_section(&part.0, gm, pc, pack_id)?;
+        }
+        Some(Spread::Combined(_)) => {
+            let target = data_len()?.saturating_add(budget);
+            let wrapped =
+                crate::folder::Scratch(crate::folder::scratch_beside(output, "sgcb-part"));
+            crate::combined::wrap_file(&part.0, &wrapped.0, crate::combined::DEFAULT_T, target)?;
+            drop(writer);
+            std::fs::rename(&wrapped.0, output).map_err(|e| crate::Error::Msg(e.to_string()))?;
+            return Ok((orig, stars, true));
+        }
+        None => {}
     }
     finish_part(part, writer, output)?;
     Ok((orig, stars, true))
@@ -1450,6 +1567,9 @@ pub struct PackMendReport {
     pub group_cells_rebuilt: u64,
     /// A version-3 pack's cross-chunk repair data was damaged and has been written again.
     pub group_data_rewritten: bool,
+    /// What combined repair did (a combined-repair file only; its repair data is always
+    /// written again over the mended pack).
+    pub combined: Option<crate::combined::CombinedReport>,
 }
 
 /// Plain-English summary of what a pack mend did. This is the only source for
@@ -1457,6 +1577,9 @@ pub struct PackMendReport {
 /// `sigil mend` itself.
 pub fn pack_mend_summary(rep: &PackMendReport) -> String {
     let mut parts: Vec<String> = Vec::new();
+    if let Some(c) = &rep.combined {
+        parts.extend(crate::combined::summary(c));
+    }
     if rep.group_cells_rebuilt > 0 {
         parts.push(format!(
             "cross-chunk repair rebuilt {}",
@@ -1593,12 +1716,35 @@ pub fn mend_pack_path(input: &Path, output: &Path, soft: bool) -> Result<PackMen
     };
     let group = src.group_section();
     let cells = src.group_report().map_or(0, |r| r.cells_rebuilt);
-    let findings = if result.is_ok() {
+    let has_combined = src.combined_shape().is_some();
+    // A full check of the repair data (and, for combined repair, of the payload checksum)
+    // so the report says what was rewritten.
+    let findings = if result.is_ok() && (group.is_some() || has_combined) {
         src.group_findings().ok().flatten()
     } else {
         None
     };
+    let combined = src.combined_shape().zip(src.combined_report());
+    let lost_parts = match (&result, &combined) {
+        (Err(_), Some((_, r))) if !r.lost_ranges.is_empty() => mend_layout(&mut src)
+            .ok()
+            .map(|l| lost_part_list(&l, &r.lost_ranges)),
+        _ => None,
+    };
     drop(src);
+    let result = match (result, combined) {
+        // A combined-repair file keeps its repair: the mended pack is wrapped again at the
+        // same strength.
+        (Ok(mut rep), Some((shape, report))) => {
+            rep.combined = Some(report);
+            rewrap_combined(&tmp, shape).map(|_| rep)
+        }
+        (Err(e), Some((_, report))) => Err(crate::Error::Msg(format!(
+            "{e}\n{}",
+            crate::combined::failure_note(&report, lost_parts.as_deref())
+        ))),
+        (r, _) => r,
+    };
     let result = match (result, group) {
         // A version-3 pack keeps its cross-chunk repair: the section is computed again over
         // the mended bytes, with the same pack id and strength.
@@ -1631,6 +1777,34 @@ pub fn mend_pack_path(input: &Path, output: &Path, soft: bool) -> Result<PackMen
             Err(e)
         }
     }
+}
+
+/// Wrap the mended pack at `tmp` in combined repair again, at the strength of `old`.
+fn rewrap_combined(tmp: &Path, old: crate::combined::Shape) -> Result<()> {
+    let len = std::fs::metadata(tmp)
+        .map_err(|e| crate::Error::Msg(e.to_string()))?
+        .len();
+    let shape = crate::combined::same_strength(old, len)?;
+    let mut wrapped = tmp.as_os_str().to_os_string();
+    wrapped.push(".sgcb");
+    let wrapped = crate::folder::Scratch(std::path::PathBuf::from(wrapped));
+    crate::combined::wrap_with(tmp, &wrapped.0, shape)?;
+    std::fs::rename(&wrapped.0, tmp).map_err(|e| crate::Error::Msg(e.to_string()))
+}
+
+/// Parts (1-based) that overlap the pack byte ranges `lost`, as "3, 7 of 12".
+fn lost_part_list(l: &PackLayout, lost: &[(u64, u64)]) -> String {
+    let hit: Vec<String> = l
+        .stars
+        .iter()
+        .enumerate()
+        .filter(|(_, (off, len))| {
+            let (a, b) = (off.saturating_sub(8), off.saturating_add(*len));
+            lost.iter().any(|(s, e)| *s < b && a < *e)
+        })
+        .map(|(i, _)| (i + 1).to_string())
+        .collect();
+    format!("{} of {}", hit.join(", "), l.stars.len())
 }
 
 /// The check `sigil detect` runs on a large-file pack: the same repair and the same
@@ -1734,6 +1908,7 @@ fn mend_pack_layout_to<S: Src, W: Write>(
         framing_rebuilt: l.framing_rebuilt,
         group_cells_rebuilt: 0,
         group_data_rewritten: false,
+        combined: None,
     })
 }
 
@@ -2763,6 +2938,7 @@ mod tests {
             framing_rebuilt: false,
             group_cells_rebuilt: 0,
             group_data_rewritten: false,
+            combined: None,
         };
         assert_eq!(crate::work::pack_mend_summary(&base), "no damage");
         let mut r = base;

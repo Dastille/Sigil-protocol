@@ -220,10 +220,10 @@ fn file_label(path: &Path, front: &[u8]) -> Option<Label> {
 }
 
 /// Read at most `max` bytes at `off`.
-fn peek(f: &mut File, off: u64, max: u64) -> Option<Vec<u8>> {
+fn peek<R: Read + Seek>(f: &mut R, off: u64, max: u64) -> Option<Vec<u8>> {
     f.seek(SeekFrom::Start(off)).ok()?;
     let mut buf = Vec::new();
-    f.take(max).read_to_end(&mut buf).ok()?;
+    f.by_ref().take(max).read_to_end(&mut buf).ok()?;
     Some(buf)
 }
 
@@ -245,7 +245,11 @@ fn read_text(path: &Path) -> Option<String> {
 }
 
 /// The label of the star (or first part of a large-file star) at `off` in `f`.
-fn star_label(f: &mut File, off: u64, depth: u8) -> Option<(Label, Option<LargeFacts>)> {
+fn star_label<R: Read + Seek>(
+    f: &mut R,
+    off: u64,
+    depth: u8,
+) -> Option<(Label, Option<LargeFacts>)> {
     let w = peek(f, off, PEEK_MAX)?;
     if w.get(0..4) == Some(&crate::work::WORK_MAGIC[..]) && depth == 0 {
         let mut r = std::io::Cursor::new(&w);
@@ -380,6 +384,8 @@ pub struct About {
     pub mana_beside: Option<u64>,
     /// A large file sealed with cross-chunk repair (pack version 3).
     pub cross_chunk: Option<CrossChunk>,
+    /// A large file sealed with combined repair.
+    pub combined: Option<crate::combined::CombinedFacts>,
 }
 
 /// Cross-chunk repair of a large file, as its repair section head says.
@@ -511,6 +517,7 @@ impl About {
             sky: None,
             mana_beside: None,
             cross_chunk: None,
+            combined: None,
         }
     }
 }
@@ -687,6 +694,17 @@ pub fn about(input: &Path) -> Result<About> {
                 }
             }
         }
+        a
+    } else if magic == Some(&crate::combined::MAGIC4[..]) || crate::combined::wraps_pack(path) {
+        // The pack is read through the combined-repair view (repaired where damaged).
+        let mut a = About::new(What::LargeFile);
+        if let Ok(mut r) = crate::packhead::PackReader::open(path) {
+            if let Some((l, large)) = star_label(&mut r, 0, 0) {
+                a.label = Some(l);
+                a.large = large;
+            }
+        }
+        a.combined = crate::combined::peek(path);
         a
     } else if magic == Some(&crate::work::WORK_MAGIC[..]) {
         let mut a = About::new(What::LargeFile);

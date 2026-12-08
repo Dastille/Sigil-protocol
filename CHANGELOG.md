@@ -4,6 +4,14 @@
 
 ### Commands
 
+- New opt-in `sigil seal --combined-repair` (single file, any size): the parts carry no repair
+  pieces and the whole pack is wrapped in two Reed–Solomon codes, one inside every 512-byte
+  block (fixes scattered bit rot in place) and one long code across the file (rebuilds lost
+  sectors, bursts and a cut-off end), at no more than the default stored size from about
+  1 MiB up. `unseal`, `verify` and `mend` repair it on their own, cheapest method first, and a
+  failed mend says what could not be rebuilt and which parts were lost. New file layout
+  (magic `SGCBWRAP`); the default seal is unchanged. See `docs/COMBINED-REPAIR.md`.
+
 - `unseal --mine`, `mount --mine` and `vault restore --mine` no longer print the
   "read access cannot be taken back" note or the "add --mine" hint; the locked files, the
   count and exit code 7 are unchanged, and the explanation is in `--help` and

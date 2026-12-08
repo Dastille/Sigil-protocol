@@ -111,6 +111,29 @@ can edit the file can rewrite every copy of the Vow.
 
 Work packs (magic SGWK) concatenate sequential .sg1 stars for large payloads.
 
+COMBINED REPAIR FILE (opt-in: sigil seal --combined-repair; docs/COMBINED-REPAIR.md)
+  A whole work pack (version 2, stars sealed with no repair pieces, k = n = 16)
+  wrapped in two Reed-Solomon codes. Builds without it refuse the file.
+    4 head slots | body: B = G*(K+R) blocks of 512 B | 4 head slots
+  Head slot (4096 B) = a 128-byte record repeated 32 times:
+    "SGCBWRAP" | ver=1 | t | 0 0 | block=512 u32 | slot=4096 u32 | 4 u32 |
+    L u64 | file_id (16) | SHA-256(payload) (32) | G u32 | K u32 | R u32 |
+    0 0 0 0 | SHA-256(bytes 0..96) at 96.
+    Readers take records whose digest, fixed fields and derived G, K match;
+    disagreeing valid records refuse; else the bitwise majority of all
+    records, checked the same way; a valid record of a higher ver is refused.
+  S = 2*(255-2t)-4; N = max(1, ceil(L/S)); G = ceil(N/32768); K = ceil(N/G).
+  Block b < G*K holds payload shard b (bytes b*S.., zero-padded) and is index
+    b div G of outer word b mod G; parity j of word w is block G*K + j*G + w.
+  Outer word: K data + R parity shards of S bytes, Reed-Solomon erasure code
+    over GF(2^16) (reed-solomon-simd 3.1 / Leopard-RS). R is the largest whose
+    stored size fits the bytes the default seal would use (at least 1).
+  Block = RS(255,255-2t) word | RS(255,255-2t) word | 0 0, the crate's
+    systematic GF(2^8) code (x_i = i+1) over shard | CRC-32(file_id | b u64 |
+    shard). A block failing its inner decode or CRC is an outer erasure.
+  Repair is fail-closed: rebuilt bytes are only offered to the normal pack
+  readers, which check every star and the SGFC list before writing anything.
+
 WORK PACK VERSION 3: CROSS-CHUNK REPAIR (opt-in: sigil seal --cross-chunk-repair)
   Head byte 4 (version) = 3; otherwise the head, the length-framed stars, their
   guards and the SGFC part list are laid out exactly as version 2 (the "data

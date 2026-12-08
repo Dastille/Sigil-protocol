@@ -20,6 +20,8 @@ mod boot;
 pub mod card;
 mod cdc;
 mod chaos;
+mod combined;
+pub use combined::{CombinedFacts, CombinedReport, HeadFound};
 mod classic;
 mod constellation;
 pub mod container;
@@ -31,6 +33,7 @@ pub mod fountain_loss;
 pub mod gc;
 mod gf;
 mod group_repair;
+mod grs;
 mod header;
 pub mod identify;
 pub mod input_check;
@@ -253,8 +256,8 @@ pub use vault::{
 };
 pub use work::{
     check_pack_headers, check_pack_label, choose_overture, even_chunk, index_pack, index_pack_keys,
-    inscribe_path, inscribe_path_group_to, inscribe_path_to, inscribe_stars_dir,
-    inscribe_stars_dir_to, is_damaged_work_pack, is_damaged_work_pack_or_limit,
+    inscribe_path, inscribe_path_combined_to, inscribe_path_group_to, inscribe_path_to,
+    inscribe_stars_dir, inscribe_stars_dir_to, is_damaged_work_pack, is_damaged_work_pack_or_limit,
     is_shifted_work_pack, is_work_pack, lost_pack_front, mend_pack_path, overture_report,
     pack_mend_summary, path_report, path_unrecoverable, payload_label_keys, payload_name,
     read_facet_digests, scry_facets, scry_path, scry_path_brief, scry_path_checked,

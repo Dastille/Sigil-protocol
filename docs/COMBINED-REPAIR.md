@@ -1,0 +1,152 @@
+# Combined repair (`sigil seal --combined-repair`)
+
+**Status: built, opt-in, off by default.** Seals made without the flag are unchanged. A file
+sealed with the flag is a *combined-repair file* (magic `SGCBWRAP`, layout version 1) that
+wraps a large-file pack. Older builds do not read it. Byte layout: below and
+`docs/sigil-v1.txt`, section "COMBINED REPAIR FILE". Code: `crate/sigil/src/combined/`.
+
+## Abstract
+
+Sigil's per-part repair and its opt-in cross-chunk repair each fail on one common kind of
+damage: per-part repair cannot use spare bytes outside a damaged part, and cross-chunk repair
+codes 136-symbol words over GF(2^8), whose share of lost sectors varies too much at 15–20%
+random sector loss. Combined repair uses two codes in series (a concatenated code): a short
+Reed–Solomon code inside every 512-byte block fixes scattered wrong bytes in place, and a long
+Reed–Solomon code over GF(2^16), with up to 32,768 data blocks per code word, rebuilds the
+blocks the inner code gives up on. The stored file is no larger than the default seal of the
+same file. Measured results are in "Measurements".
+
+## Problem
+
+One layout should survive random sector loss (512 B or 4 KiB sectors), scattered bit rot, the
+two together, bursts and a cut-off end, at the stored size of the default seal, and refuse
+rather than write wrong bytes when it cannot.
+
+## Layout
+
+A combined-repair file is
+
+    head slots (4 × 4096 B) | body (B blocks × 512 B) | head slots (4 × 4096 B)
+
+**Payload.** A large-file pack (head version 2) of the input file whose parts carry no repair
+pieces of their own (Glyph parts). The pack keeps its own part headers, digests, AEAD tags
+(when encrypted), guards and SGFC part list.
+
+**Head record** (128 bytes, little endian):
+
+| bytes | field |
+|---|---|
+| 0..8 | magic `SGCBWRAP` |
+| 8 | layout version (1) |
+| 9 | inner strength `t` (this build writes 4; readers accept 1..=16) |
+| 10..12 | zero |
+| 12..16 | block size, 512 |
+| 16..20 | slot size, 4096 |
+| 20..24 | slots per end, 4 |
+| 24..32 | payload length `L` |
+| 32..48 | file id (16 random bytes) |
+| 48..80 | SHA-256 of the payload |
+| 80..84 | outer words `G` |
+| 84..88 | data blocks per word `K` |
+| 88..92 | parity blocks per word `R` |
+| 92..96 | zero |
+| 96..128 | SHA-256 of bytes 0..96 |
+
+Every 4 KiB slot holds 32 copies of the record (256 copies in all). A reader accepts a record
+only when its SHA-256 matches, its fixed fields hold the values above, and `G` and `K` equal the
+values derived from `L` and `t` (below). Copies that pass but disagree make the reader refuse.
+When no copy passes, the bitwise majority of all copies read is tried, and used only if it
+passes the same checks. A record with a valid checksum and a higher version is refused with an
+"update Sigil" message.
+
+**Geometry.** Shard size `S = 2·(255 − 2t) − 4` (490 bytes at `t = 4`). The payload is cut into
+`N = max(1, ceil(L / S))` shards (the last zero-padded), `G = ceil(N / 32768)` words,
+`K = ceil(N / G)` data shards per word, `D = G·K` data blocks. Body block `b < D` holds shard `b`
+(the payload is stored in order) and belongs to word `b mod G`, index `b div G`. Parity shard `j`
+of word `w` is body block `D + j·G + w`. Every word is spread evenly across the whole body, so a
+contiguous burst of `m` blocks costs each word at most `ceil(m / G)` blocks.
+
+**Outer code.** Each word's `K` data shards and `R` parity shards are a Reed–Solomon erasure
+code over GF(2^16) as implemented by `reed-solomon-simd` 3.1 (Leopard-RS). The writer picks the
+largest `R` whose total stored size `2·16384 + G·(K + R)·512` is at most the bytes the default
+seal would spend (the pack plus the per-part repair pieces the default layout would add), and at
+least 1.
+
+**Inner code.** Each 512-byte block is two code words of the crate's systematic Reed–Solomon
+code over GF(2^8), RS(255, 255 − 2t) with `x_i = i + 1`, then two zero bytes. The two words'
+message bytes are `shard ‖ CRC-32(file id ‖ b as u64 ‖ shard)`, so a block holds its shard and a
+check bound to this file and to its own block number.
+
+## Repair
+
+`unseal`, `mend`, `verify` and the other pack readers read the payload through a repairing view
+(`combined/view.rs`). Repair runs per outer word and only where a read needs it, cheapest first:
+
+1. **Inner fix.** Each block read is decoded by its inner code (up to `t` wrong bytes per word
+   are corrected, errors-and-erasures Berlekamp–Massey in `grs.rs`). A clean or corrected block
+   whose CRC passes is used at once.
+2. **Outer rebuild.** When a block is lost (inner decode fails or the CRC fails), its whole word
+   is read and inner-decoded, and lost data blocks are rebuilt by erasure decoding. At most one
+   word is held in memory; rebuilt words go to an unnamed scratch file.
+3. **Deep retry.** When a word has lost at most 64 blocks more than it has parity, up to 128 of
+   its lost blocks are retried by guess-and-check decoding: for a block whose other inner word
+   decodes, every pair of positions of the failing word is erased in turn (a word with `t + 1`
+   wrong bytes decodes when the guess hits two of them) and a guess is kept only when the
+   block's CRC passes; two different passing guesses make it refuse. Wiped or filled sectors
+   are skipped. Then the outer rebuild runs again.
+4. **Head vote** (when the view opens), as above.
+
+A word that still cannot be rebuilt hands its readers the raw bytes of the lost blocks, which
+the pack's own checks refuse. `sigil mend` then reports what was tried, how many blocks could
+not be rebuilt, and (when the pack layout can be read) which parts were lost. A successful mend
+writes the pack again and wraps it again at the same strength (same share of parity per word).
+A file made the old ways is repaired exactly as before; it carries no combined-repair data.
+
+`SIGIL_COMBINED_NO_DEEP_RETRY=1` turns step 3 off. It exists to measure the deep retry against
+single-pass repair and is not meant for normal use.
+
+## Threat model
+
+* **Covered: accidental damage.** Sector loss, bit rot, bursts, a cut-off end, blocks read from
+  the wrong place (the CRC binds the block number), damaged head copies.
+* **Not covered by this layer: an attacker.** CRC-32, Reed–Solomon and the head SHA-256 are not
+  authenticators; anyone who can write the file can write a self-consistent combined-repair file.
+  Integrity and authenticity belong to the pack: every part is checked against its own header,
+  digest (and AEAD tag when encrypted) and the SGFC part list before `unseal` writes or `mend`
+  keeps a byte. Forged or damaged repair data can therefore make a repair fail, but cannot make
+  `unseal` write wrong plaintext or `mend` keep a wrong pack unless it also defeats those checks
+  (`docs/FAIL-CLOSED.md`). Tests: `combined::tests::wrong_place_and_forged_repair_data_*`,
+  `cli_combined_repair::wrong_key_forged_repair_data_and_too_much_damage_fail_closed`.
+* **Confidentiality.** The layer adds the payload SHA-256 and length in clear. For an encrypted
+  pack the payload is ciphertext, so the hash reveals nothing about the plaintext beyond what the
+  ciphertext length already does; the hash does let anyone confirm that two combined-repair
+  files wrap the same pack bytes.
+* **Resource use on hostile input.** Every count comes from a checked head and is bounded by the
+  file size (a head describing a file more than four times larger is ignored); the deep retry is
+  bounded per word; repair loops honour the `mend` stop and time limits.
+
+## Limits
+
+* The head slots add 32 KiB, so a small file sealed with combined repair can be larger than its
+  default seal (the size limit is met from about 1 MiB up in the tests).
+* Two of every 512 bytes are padding.
+* Repair needs inserted or deleted bytes to be absent: a shift moves every later block to a
+  different block number, which the inner CRC then rejects. Cross-chunk repair handles small
+  shifts; combined repair does not.
+* The deep retry only helps words a few blocks short of their parity and costs up to about a
+  second per retried block.
+* Scry shows the repair geometry; the `--json` card has no combined-repair field yet.
+
+## Measurements
+
+See the measurement record kept with the build that adds the flag (numbers, trial counts and
+95% bounds). Until those numbers are copied here they are **unverified** for this document.
+
+## Prior work
+
+G. D. Forney, *Concatenated Codes*, MIT Press, 1966. Cross-interleaved Reed–Solomon coding on
+CD (IEC 60908) and DVD storage uses the same inner/outer idea. Outer code: S.-J. Lin,
+T. Y. Al-Naffouri, Y. S. Han, W.-H. Chung, "Novel Polynomial Basis and Its Application to
+Reed–Solomon Erasure Codes", IEEE Trans. Inf. Theory 62(11), 2016. Guess-and-check decoding:
+D. Chase, "A class of algorithms for decoding block codes with channel measurement
+information", IEEE Trans. Inf. Theory 18(1), 1972 (here without channel reliabilities).

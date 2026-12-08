@@ -473,12 +473,13 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
         }
         if !matches!(a.what, What::Constellation | What::Piece) {
             let line = repair_text(l);
-            let line = match (a.what, a.cross_chunk) {
-                (What::LargeFile, Some(cc)) => cross_chunk_text(cc),
+            let line = match (a.what, a.cross_chunk, a.combined) {
+                (What::LargeFile, Some(cc), _) => cross_chunk_text(cc),
+                (What::LargeFile, None, Some(cf)) => combined_text(cf),
                 _ => line,
             };
             let line = match a.what {
-                What::LargeFile if a.cross_chunk.is_some() => line,
+                What::LargeFile if a.cross_chunk.is_some() || a.combined.is_some() => line,
                 What::LargeFile => format!("each part {line}"),
                 What::Tome if a.large.is_some() => format!("each part {line}"),
                 What::Tome if a.tome_version == Some(1) => format!("each file {line}"),
@@ -2439,6 +2440,11 @@ fn minimal_at(
             }
             match (a.cross_chunk, l) {
                 (Some(cc), _) => add_key(&mut out, st, "repair", &cross_chunk_caption(cc)),
+                (None, _) if a.combined.is_some() => {
+                    if let Some(cf) = a.combined {
+                        add_key(&mut out, st, "repair", &combined_caption(cf));
+                    }
+                }
                 (None, Some(l)) => {
                     let cap = repair_caption(l, "");
                     pieces_block(
@@ -2799,6 +2805,22 @@ fn cross_chunk_text(cc: crate::identify::CrossChunk) -> String {
     )
 }
 
+/// Default view: the combined repair of a large file.
+fn combined_caption(cf: crate::combined::CombinedFacts) -> String {
+    format!(
+        "combined · fixes {} bytes per block · {} spare per {} blocks",
+        cf.inner_t, cf.parity, cf.data
+    )
+}
+
+/// Details view: the combined repair of a large file.
+fn combined_text(cf: crate::combined::CombinedFacts) -> String {
+    format!(
+        "combined: every 512-byte block fixes up to {} wrong bytes per half; {} repair blocks for every {} data blocks ({} groups), spread across the file",
+        cf.inner_t, cf.parity, cf.data, cf.words
+    )
+}
+
 fn repair_caption(l: &Label, _what: &str) -> String {
     let spare = l.total.saturating_sub(l.need);
     if spare == 0 {
@@ -3124,6 +3146,7 @@ mod tests {
             sky: None,
             mana_beside: None,
             cross_chunk: None,
+            combined: None,
         }
     }
 
