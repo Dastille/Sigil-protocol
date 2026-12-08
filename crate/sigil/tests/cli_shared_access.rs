@@ -527,13 +527,16 @@ fn limited_writer_changes_only_its_paths() {
     {
         use std::os::unix::fs::PermissionsExt;
         let p = d.join("album/docs/d.txt");
+        // Put back the mode the file was created with: it follows the umask (0664 under
+        // 002), and the product rightly refuses any other mode.
+        let was = fs::metadata(&p).expect("stat").permissions().mode() & 0o7777;
         fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).expect("chmod");
         fails(
             &d,
             &["vault", "commit", "album", "--identity", "bob.sgk"],
             "given other permissions",
         );
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).expect("chmod");
+        fs::set_permissions(&p, fs::Permissions::from_mode(was)).expect("chmod");
     }
     fs::write(d.join("album/photos/b.jpg"), b"photo b\n").expect("w");
     ok(&d, &["vault", "commit", "album", "--identity", "bob.sgk"]);
