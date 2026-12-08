@@ -4,6 +4,18 @@
 
 ### Commands
 
+- New opt-in `sigil mount --mine` (with `--identity`): in a Tome or a folder vault's
+  version, shows only the files your keys open and lists the rest once as `locked`; a
+  folder left holding none of yours is not shown. With `--export-dir` it writes only those
+  files and exits 7 when any is locked. Refused with `--writable`, `--json`, without a key,
+  for anything that is not a Tome, and when the keys open none of the files. No `.sg1`
+  change. See `docs/PER-FILE-READERS.md`.
+
+- Read scopes in a single-file vault: `sigil vault access FILE --add-reader FILE=KEY`
+  (the file's own name is its one path) seals versions committed afterwards to `KEY` as
+  well; `KEY` restores them with a plain `vault restore`. Other paths are refused. No
+  `.sg1` change.
+
 - New opt-in `sigil mend --bad-map MAPFILE`: reads a GNU ddrescue mapfile and treats the
   bytes the disk could not read as known-missing when plain `mend` cannot repair the file.
   Plain `mend` runs first and is unchanged; a malformed map, or one past the end of the file,
@@ -142,6 +154,13 @@
 
 ### Safety
 
+- `sigil mount` of a locked Tome whose folder list is held in one part showed every file
+  as 0 bytes and read it as empty (the sizes are inside each file's lock). The sizes are
+  now read with the keys given. A file no key opens is still listed as 0 bytes, and
+  opening it fails with "permission denied" instead of reading as empty.
+- A vault with write rights whose `CHART` was shortened (a version line removed, or the
+  tip lowered) is refused by every reader and by commit, naming the version; tests now
+  cover each command.
 - The repair head-to-head against PAR2 and RAR (roadmap step 7) is published in
   [docs/REPAIR-HEAD-TO-HEAD.md](docs/REPAIR-HEAD-TO-HEAD.md): where Sigil wins, where it loses, and time and memory.
 - `sigil mend` now repairs a large-file Sigil Archive (over 4 MiB) that has had bytes inserted or

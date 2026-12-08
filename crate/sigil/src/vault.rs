@@ -957,6 +957,44 @@ fn check_signed_seal(chart: &Chart, entry: &VersionEntry, seal: &Path) -> Result
     )))
 }
 
+/// The one read-scope path of a single-file vault: the live file's own name. A live
+/// file whose name is not a plain UTF-8 name has no scope path (refused).
+fn single_scope_name(live: &Path) -> Result<String> {
+    live.file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| crate::access::scope_path_ok(n))
+        .map(str::to_string)
+        .ok_or_else(|| {
+            crate::Error::Msg(
+                "this file's name is not a plain name, so it cannot have read scopes; nothing was changed"
+                    .into(),
+            )
+        })
+}
+
+/// Keys a new single-file version is sealed to: `recipients`, plus every reader whose
+/// scope is the live file's own name (no key twice). A scope whose name no longer
+/// matches the live file (renamed) gives that key nothing from this version on.
+fn single_version_keys(
+    chart: &Chart,
+    recipients: &[PublicIdentity],
+) -> Result<Vec<PublicIdentity>> {
+    let mut out = recipients.to_vec();
+    let readers = read_scopes(chart)?;
+    if readers.is_empty() {
+        return Ok(out);
+    }
+    let Ok(own) = single_scope_name(&chart.live) else {
+        return Ok(out);
+    };
+    for (p, k) in readers {
+        if p == own && !out.iter().any(|o| o.x25519_pk == k.x25519_pk) {
+            out.push(k);
+        }
+    }
+    Ok(out)
+}
+
 /// The read scopes in force in a vault's signed list, as recipients per path (empty for a
 /// vault without a signed list, or without scopes).
 fn read_scopes(chart: &Chart) -> Result<Vec<(String, PublicIdentity)>> {
@@ -1831,7 +1869,8 @@ fn commit_bytes(
     let recipients = effective_recipients(&chart, recipients)?;
     let next = chart.versions.iter().map(|v| v.n).max().unwrap_or(0) + 1;
     let name = payload_name(live);
-    let sg1 = seal_version(data, mode, pass, &name, &recipients)?;
+    let sealed_to = single_version_keys(&chart, &recipients)?;
+    let sg1 = seal_version(data, mode, pass, &name, &sealed_to)?;
     if !recipients.is_empty() {
         chart.plain_ok = false;
     }
@@ -3239,11 +3278,6 @@ pub fn access_change(path: &Path, id: &Identity, changes: &[AccessChange]) -> Re
             }
             AccessChange::AddReader(p, k) => {
                 let p = p.trim().trim_start_matches("./").trim_end_matches('/');
-                if chart.kind != ChartKind::Folder {
-                    return Err(crate::Error::Msg(
-                        "read scopes are for a folder vault; nothing was changed".into(),
-                    ));
-                }
                 if chart.recipients.is_empty() {
                     return Err(crate::Error::Msg(
                         "read scopes need a vault sealed to its owners (--to); nothing was changed"
@@ -3256,15 +3290,27 @@ pub fn access_change(path: &Path, id: &Identity, changes: &[AccessChange]) -> Re
                         crate::shown::name(p)
                     )));
                 }
-                let rels: Vec<String> = tree_files(&chart.live)?
-                    .into_iter()
-                    .map(|(r, _)| r)
-                    .collect();
-                if !rels.iter().any(|r| crate::folder::covers(p, r)) {
-                    return Err(crate::Error::Msg(format!(
-                        "--add-reader {}: no file in the folder is under that path; nothing was changed",
-                        crate::shown::name(p)
-                    )));
+                if chart.kind == ChartKind::Single {
+                    // One file, one path: its own name. The key reads the whole file.
+                    let own = single_scope_name(&chart.live)?;
+                    if p != own {
+                        return Err(crate::Error::Msg(format!(
+                            "--add-reader {}: a single-file vault has one path, {}; nothing was changed",
+                            crate::shown::name(p),
+                            crate::shown::name(&own)
+                        )));
+                    }
+                } else {
+                    let rels: Vec<String> = tree_files(&chart.live)?
+                        .into_iter()
+                        .map(|(r, _)| r)
+                        .collect();
+                    if !rels.iter().any(|r| crate::folder::covers(p, r)) {
+                        return Err(crate::Error::Msg(format!(
+                            "--add-reader {}: no file in the folder is under that path; nothing was changed",
+                            crate::shown::name(p)
+                        )));
+                    }
                 }
                 vec![Op::AddReader(k.x25519_pk, p.to_string())]
             }

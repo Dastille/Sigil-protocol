@@ -288,6 +288,8 @@ pub struct VaultFs {
     sealed_body: Option<Arc<PackPieces>>,
     /// A Tome's member paths in folder-list order (file details follow this order).
     list_order: Vec<String>,
+    /// Paths left out of a [`VaultFs::open_mine`] view: no key given opens them (sorted).
+    locked: Vec<String>,
     uid: u32,
     gid: u32,
 }
@@ -347,6 +349,7 @@ impl VaultFs {
             sealed_inner: None,
             sealed_body: None,
             list_order: Vec::new(),
+            locked: Vec::new(),
             uid: current_uid(),
             gid: current_gid(),
         };
@@ -369,6 +372,124 @@ impl VaultFs {
             fs.build_single()?;
         }
         Ok(fs)
+    }
+
+    /// Open a Tome (or a folder vault's tip) showing only the files `identities` open
+    /// (`sigil mount --mine`). Every other file is left out of the tree, and so is a
+    /// folder left holding nothing; [`VaultFs::locked`] lists them, and reading one by
+    /// name is refused as locked. Deciding costs one key-wrap check per file: the
+    /// content of a file is not opened until it is read. A file a passphrase or
+    /// `--ward` applies to, or whose wrap is damaged, is kept and reads as usual.
+    ///
+    /// Refused, with nothing opened, without an identity, for anything that is not a
+    /// Tome, and when the keys open none of the files.
+    pub fn open_mine(
+        input: &Path,
+        pass: Option<&str>,
+        wards: &[(String, String)],
+        prefer_vault: bool,
+        identities: &[Identity],
+    ) -> Result<Self> {
+        if identities.is_empty() {
+            return Err(crate::Error::Msg(
+                "--mine needs --identity: it shows the files your keys open".into(),
+            ));
+        }
+        let mut fs = Self::open_keys(input, pass, wards, prefer_vault, identities)?;
+        if fs.list_order.is_empty() || !is_dir_pack(&fs.seal) {
+            return Err(crate::Error::Msg(
+                "--mine is for a Tome or a folder vault; nothing was mounted".into(),
+            ));
+        }
+        let files: Vec<String> = fs
+            .by_path
+            .iter()
+            .filter(|(_, ino)| {
+                matches!(
+                    fs.nodes.get(ino).map(|n| &n.kind),
+                    Some(NodeKind::File { .. })
+                )
+            })
+            .map(|(p, _)| p.clone())
+            .collect();
+        let mut locked: Vec<String> = files
+            .iter()
+            .filter(|p| fs.member_locked(p))
+            .cloned()
+            .collect();
+        if locked.len() == files.len() {
+            return Err(crate::Error::Msg(
+                "these keys open none of the files; nothing was mounted".into(),
+            ));
+        }
+        locked.sort_unstable();
+        for p in &locked {
+            fs.drop_path(p);
+        }
+        fs.locked = locked;
+        Ok(fs)
+    }
+
+    /// True for a Tome member listed with size 0 that no key given opens. Its real size
+    /// is inside its lock, so it must not be read as an empty file. Only size-0 members
+    /// are checked (one key-wrap check), so opening other files costs nothing more.
+    fn shown_empty_but_locked(&self, ino: u64) -> bool {
+        match self.nodes.get(&ino).map(|n| &n.kind) {
+            Some(NodeKind::File {
+                size: 0,
+                src: FileSrc::Entry { rel },
+            }) => self.member_locked(rel),
+            _ => false,
+        }
+    }
+
+    /// Paths a [`VaultFs::open_mine`] view left out (no key given opens them), sorted.
+    pub fn locked(&self) -> &[String] {
+        &self.locked
+    }
+
+    /// Take `path` out of the tree, then each folder above it that is left empty.
+    fn drop_path(&mut self, path: &str) {
+        let mut cur = path.to_string();
+        // One step per path part: bounded by the path's depth.
+        while !cur.is_empty() {
+            let Some(ino) = self.by_path.get(&cur).copied() else {
+                return;
+            };
+            let empty_dir = |n: &Node| matches!(n.kind, NodeKind::Dir) && n.children.is_empty();
+            if cur != path && !self.nodes.get(&ino).is_some_and(empty_dir) {
+                return;
+            }
+            let Some(node) = self.nodes.remove(&ino) else {
+                return;
+            };
+            self.by_path.remove(&cur);
+            if let Some(parent) = self.nodes.get_mut(&node.parent) {
+                parent.children.retain(|&c| c != ino);
+            }
+            cur = match cur.rfind('/') {
+                Some(i) => cur[..i].to_string(),
+                None => String::new(),
+            };
+        }
+    }
+
+    /// The inode at `path`, or an error that says whether the path is locked for this
+    /// view's keys or simply not there.
+    fn find(&self, path: &str) -> Result<u64> {
+        if let Some(ino) = self.lookup_path(path) {
+            return Ok(ino);
+        }
+        let p = normalize_rel(path);
+        if self.locked.binary_search(&p).is_ok() {
+            return Err(crate::Error::Msg(format!(
+                "locked: {} (no key for this file)",
+                crate::shown::name(&p)
+            )));
+        }
+        Err(crate::Error::Msg(format!(
+            "no such path in mount: {path:?}"
+        )))
     }
 
     /// Open a `kind=log` container: one file per live segment (tombstones absent).
@@ -407,6 +528,7 @@ impl VaultFs {
             sealed_inner: None,
             sealed_body: None,
             list_order: Vec::new(),
+            locked: Vec::new(),
             uid: current_uid(),
             gid: current_gid(),
         };
@@ -443,9 +565,7 @@ impl VaultFs {
     }
 
     pub fn list_dir(&self, path: &str) -> Result<Vec<(String, bool, u64)>> {
-        let ino = self
-            .lookup_path(path)
-            .ok_or_else(|| crate::Error::Msg(format!("no such path in mount: {path:?}")))?;
+        let ino = self.find(path)?;
         let node = self
             .nodes
             .get(&ino)
@@ -471,9 +591,7 @@ impl VaultFs {
     /// The whole of one file, in memory. For large files prefer [`VaultFs::read_range`]
     /// or [`VaultFs::copy_file_to`], which hold one chunk star at a time.
     pub fn read_file(&self, path: &str) -> Result<Arc<Vec<u8>>> {
-        let ino = self
-            .lookup_path(path)
-            .ok_or_else(|| crate::Error::Msg(format!("no such path in mount: {path:?}")))?;
+        let ino = self.find(path)?;
         match self.body(ino)? {
             Body::Whole(d) => Ok(d),
             Body::Pack(p) => {
@@ -487,25 +605,19 @@ impl VaultFs {
     /// Up to `size` bytes of one file starting at `offset` (fewer at its end, none past
     /// it). A large-file member opens only the chunk stars the range covers.
     pub fn read_range(&self, path: &str, offset: u64, size: usize) -> Result<Vec<u8>> {
-        let ino = self
-            .lookup_path(path)
-            .ok_or_else(|| crate::Error::Msg(format!("no such path in mount: {path:?}")))?;
+        let ino = self.find(path)?;
         self.read_at(ino, offset, size)
     }
 
     /// Write one whole file to `w`, one chunk star at a time for a large-file member.
     /// Returns the bytes written.
     pub fn copy_file_to<W: Write>(&self, path: &str, w: &mut W) -> Result<u64> {
-        let ino = self
-            .lookup_path(path)
-            .ok_or_else(|| crate::Error::Msg(format!("no such path in mount: {path:?}")))?;
+        let ino = self.find(path)?;
         self.copy_ino_to(ino, w)
     }
 
     pub fn file_size(&self, path: &str) -> Result<u64> {
-        let ino = self
-            .lookup_path(path)
-            .ok_or_else(|| crate::Error::Msg(format!("no such path in mount: {path:?}")))?;
+        let ino = self.find(path)?;
         match &self.nodes[&ino].kind {
             NodeKind::File { size, .. } => Ok(*size),
             NodeKind::Dir => Err(crate::Error::Msg("is a directory".into())),
@@ -814,7 +926,16 @@ impl VaultFs {
                 &[],
                 &self.identities,
             )?;
-            let entries = crate::folder::list_v1_bytes(&inner)?;
+            let mut entries = crate::folder::list_v1_bytes(&inner)?;
+            // A locked (v3) member keeps its size inside its lock: fill it in with the
+            // keys given, or the view would show (and read) the file as empty. A member
+            // no key opens keeps no size.
+            crate::folder::fill_sizes_v1_bytes(
+                &inner,
+                &mut entries,
+                self.pass.as_deref(),
+                &self.identities,
+            )?;
             self.sealed_inner = Some(Arc::new(inner));
             entries
         } else {
@@ -1049,6 +1170,22 @@ impl VaultFs {
     /// One Tome member: located in place (a plain Tome on disk, or a Warded Tome's
     /// decrypted inner pack); a large-file member is read in pieces from there.
     fn body_of_entry(&self, rel: &str, pass: Option<String>) -> Result<Located> {
+        let (home, is_pack) = self.member_home(rel)?;
+        if is_pack {
+            return Ok(Located::Pack(home, pass));
+        }
+        // A classic member is one AES-GCM message, at most the Tome's `--chunk` long.
+        let star = self.home_bytes(&home)?;
+        Ok(Located::Whole(Arc::new(decode_star(
+            &star,
+            pass.as_deref(),
+            &self.identities,
+        )?)))
+    }
+
+    /// Where one Tome member's sealed bytes sit, and whether they are a large-file pack
+    /// (`SGWK`) rather than one classic seal. Nothing of the member is opened.
+    fn member_home(&self, rel: &str) -> Result<(PackHome, bool)> {
         if let Some(body) = &self.sealed_body {
             let total = body.spans.last().map(|s| s.0 + s.1).unwrap_or(0);
             let mut cur = SrcCursor {
@@ -1064,20 +1201,7 @@ impl VaultFs {
             if len >= 4 {
                 self.pieces_fill(BODY_KEY, body, off, &mut mag)?;
             }
-            if mag == WORK_MAGIC {
-                let home = PackHome::Body { base: off, len };
-                return Ok(Located::Pack(home, pass));
-            }
-            // A classic member is one AES-GCM message, at most the Tome's `--chunk` long.
-            let n =
-                usize::try_from(len).map_err(|_| crate::Error::Msg("member too large".into()))?;
-            let mut star = vec![0u8; n];
-            self.pieces_fill(BODY_KEY, body, off, &mut star)?;
-            return Ok(Located::Whole(Arc::new(decode_star(
-                &star,
-                pass.as_deref(),
-                &self.identities,
-            )?)));
+            return Ok((PackHome::Body { base: off, len }, mag == WORK_MAGIC));
         }
         if let Some(inner) = &self.sealed_inner {
             let (off, len) = locate_entry_star(
@@ -1085,17 +1209,13 @@ impl VaultFs {
                 inner.len() as u64,
                 rel,
             )?;
-            let (a, b) = (off as usize, (off + len) as usize);
-            let star = &inner[a..b];
-            if star.starts_with(&WORK_MAGIC) {
-                let home = PackHome::Inner { base: off, len };
-                return Ok(Located::Pack(home, pass));
-            }
-            return Ok(Located::Whole(Arc::new(decode_star(
-                star,
-                pass.as_deref(),
-                &self.identities,
-            )?)));
+            let star = usize::try_from(off)
+                .ok()
+                .zip(usize::try_from(off.saturating_add(len)).ok())
+                .and_then(|(a, b)| inner.get(a..b))
+                .ok_or_else(|| crate::Error::Msg("member runs past the Tome body".into()))?;
+            let is_pack = star.starts_with(&WORK_MAGIC);
+            return Ok((PackHome::Inner { base: off, len }, is_pack));
         }
         let size = fs::metadata(&self.seal)
             .map_err(|e| crate::Error::Msg(e.to_string()))?
@@ -1112,26 +1232,54 @@ impl VaultFs {
                 .map_err(|e| crate::Error::Msg(e.to_string()))?;
             mag == WORK_MAGIC
         };
-        if is_pack {
-            let home = PackHome::File {
-                path: self.seal.clone(),
-                base: off,
-                len,
-            };
-            return Ok(Located::Pack(home, pass));
+        let home = PackHome::File {
+            path: self.seal.clone(),
+            base: off,
+            len,
+        };
+        Ok((home, is_pack))
+    }
+
+    /// All of `home`'s bytes, as stored (still sealed).
+    fn home_bytes(&self, home: &PackHome) -> Result<Vec<u8>> {
+        let mut src = self.home_src(home)?;
+        let n = usize::try_from(src.size())
+            .map_err(|_| crate::Error::Msg("member too large".into()))?;
+        let mut buf = vec![0u8; n];
+        src.read_at(0, &mut buf)?;
+        Ok(buf)
+    }
+
+    /// The first seal of a Tome member as stored: the whole member for a classic seal,
+    /// its first part for a large-file pack. Holds no plaintext.
+    fn member_first_seal(&self, rel: &str) -> Result<Vec<u8>> {
+        let (home, is_pack) = self.member_home(rel)?;
+        if !is_pack {
+            return self.home_bytes(&home);
         }
-        // A classic member is one AES-GCM message, at most the Tome's `--chunk` long.
-        let n = usize::try_from(len).map_err(|_| crate::Error::Msg("member too large".into()))?;
-        let mut star = vec![0u8; n];
-        f.seek(SeekFrom::Start(off))
-            .map_err(|e| crate::Error::Msg(e.to_string()))?;
-        f.read_exact(&mut star)
-            .map_err(|e| crate::Error::Msg(e.to_string()))?;
-        Ok(Located::Whole(Arc::new(decode_star(
-            &star,
-            pass.as_deref(),
-            &self.identities,
-        )?)))
+        let mut src = self.home_src(&home)?;
+        let layout = crate::packhead::layout(&mut src)?;
+        let Some(&(off, len)) = layout.stars.first() else {
+            return Ok(Vec::new());
+        };
+        let n = usize::try_from(len).map_err(|_| crate::Error::Msg("part too large".into()))?;
+        let mut buf = vec![0u8; n];
+        src.read_at(off, &mut buf)?;
+        Ok(buf)
+    }
+
+    /// True when the member at `rel` is sealed to recipient keys and none of this view's
+    /// identities is one of them. Only the content key's wrap is tried (one X25519 and
+    /// one AES-GCM per record); nothing is decrypted. A member a passphrase or `--ward`
+    /// applies to, an unlocked member, and a member whose wrap cannot be read (damage)
+    /// count as not locked: reading them gives the usual result, including the usual
+    /// refusal, so damage is never hidden as "locked".
+    fn member_locked(&self, rel: &str) -> bool {
+        if pass_for(rel, self.pass.as_deref(), &self.wards).is_some() {
+            return false;
+        }
+        self.member_first_seal(rel)
+            .is_ok_and(|star| no_identity_opens(&star, &self.identities))
     }
 
     /// A readable source for `home`.
@@ -1453,6 +1601,29 @@ fn peek_file(path: &Path, n: u64) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// True when `star` is a seal whose content key is wrapped to recipient keys and none of
+/// `identities` unwraps it. Anything else (no lock, a passphrase-only lock, a wrap that
+/// cannot be read) is `false`: the caller then reads it as usual and gets the usual
+/// result, so damage is never reported as "locked".
+fn no_identity_opens(star: &[u8], identities: &[Identity]) -> bool {
+    let Ok((h, _, _)) = locate_header(star) else {
+        return false;
+    };
+    if !h.encrypted() {
+        return false;
+    }
+    let Some(block) = crate::header::sgto_slice(&h, star) else {
+        return false;
+    };
+    if !crate::keys::sgto_has_recipients(&block) {
+        return false;
+    }
+    match crate::keys::unwrap_cek(&block, identities, None, &h.salt) {
+        Ok(_) => false,
+        Err(e) => e.to_string().contains(crate::keys::WRONG_KEY),
+    }
+}
+
 fn pass_for(rel: &str, default: Option<&str>, wards: &[(String, String)]) -> Option<String> {
     for (p, w) in wards {
         if p == rel {
@@ -1637,6 +1808,12 @@ impl fuser::Filesystem for FuseFs {
             reply.error(fuser::Errno::ENOENT);
             return;
         }
+        // A file no key given opens shows size 0 (its size is inside its lock): refuse
+        // to open it rather than let it read as an empty file.
+        if self.inner.shown_empty_but_locked(u64::from(ino)) {
+            reply.error(fuser::Errno::EACCES);
+            return;
+        }
         reply.opened(fuser::FileHandle(0), fuser::FopenFlags::empty());
     }
 
@@ -1653,6 +1830,10 @@ impl fuser::Filesystem for FuseFs {
     ) {
         match self.inner.read_at(u64::from(ino), offset, size as usize) {
             Ok(data) => reply.data(&data),
+            // No key given opens this file: permission denied, not an I/O error.
+            Err(e) if e.to_string().contains(crate::keys::WRONG_KEY) => {
+                reply.error(fuser::Errno::EACCES)
+            }
             Err(_) => reply.error(fuser::Errno::EIO),
         }
     }
@@ -1813,6 +1994,42 @@ pub fn run_mount_keys(
     identities: &[Identity],
     writable: bool,
 ) -> Result<()> {
+    run_mount_view(
+        input,
+        mountpoint,
+        pass,
+        wards,
+        prefer_vault,
+        export,
+        identities,
+        writable,
+        false,
+    )
+    .map(|_| ())
+}
+
+/// [`run_mount_keys`], and with `mine` a view of only the files `identities` open
+/// ([`VaultFs::open_mine`]; `sigil mount --mine`). Returns the paths left out as
+/// locked (always empty without `mine`). `mine` with `writable` is refused: an export
+/// missing the locked files must not be saved back as a version.
+// Justification: as `run_mount_keys`, plus the one `mine` switch.
+#[allow(clippy::too_many_arguments)]
+pub fn run_mount_view(
+    input: &Path,
+    mountpoint: &Path,
+    pass: Option<&str>,
+    wards: &[(String, String)],
+    prefer_vault: bool,
+    export: Option<&Path>,
+    identities: &[Identity],
+    writable: bool,
+    mine: bool,
+) -> Result<Vec<String>> {
+    if mine && writable {
+        return Err(crate::Error::Msg(
+            "--mine cannot be used with --writable: an export without the locked files must not become a version".into(),
+        ));
+    }
     if writable && export.is_none() {
         return Err(crate::Error::Msg(
             "--writable requires --export-dir (FUSE stays read-only this slice)".into(),
@@ -1820,6 +2037,11 @@ pub fn run_mount_keys(
     }
     // Segment log: one file per live segment (always read-only).
     if crate::seglog::is_log(input) {
+        if mine {
+            return Err(crate::Error::Msg(
+                "--mine is for a Tome or a folder vault; nothing was mounted".into(),
+            ));
+        }
         return run_log_mount(
             input,
             mountpoint,
@@ -1828,7 +2050,8 @@ pub fn run_mount_keys(
             identities,
             writable,
             prefer_vault,
-        );
+        )
+        .map(|()| Vec::new());
     }
     let sky = if prefer_vault {
         None
@@ -1846,7 +2069,24 @@ pub fn run_mount_keys(
         None => resolve_seal(input, prefer_vault)?,
     };
     let before = sha_of(&seal_path)?;
-    let fs = VaultFs::open_keys(input, pass, wards, prefer_vault, identities)?;
+    let fs = if mine {
+        VaultFs::open_mine(input, pass, wards, prefer_vault, identities)?
+    } else {
+        VaultFs::open_keys(input, pass, wards, prefer_vault, identities)?
+    };
+    let locked = fs.locked().to_vec();
+    for p in &locked {
+        let _ = writeln!(
+            io::stderr(),
+            "locked: {} (no key for this file)",
+            crate::shown::name(p)
+        );
+    }
+    let locked_note = if locked.is_empty() {
+        String::new()
+    } else {
+        format!(" ({} locked)", locked.len())
+    };
     if let Some(dest) = export {
         let dirty = if writable {
             Some(vault::dirty_meta_for(input, fs.seal_path(), prefer_vault)?)
@@ -1872,16 +2112,16 @@ pub fn run_mount_keys(
             ));
         } else {
             crate::human_line(&format!(
-                "exported {} → {}  (seal intact, read-only view)",
+                "exported {} → {}{locked_note}  (seal intact, read-only view)",
                 crate::pretty::count(u64::from(n), "file", "files"),
                 dest.display()
             ));
         }
         crate::human_line(&format!("source {}", fs.seal_path().display()));
-        return Ok(());
+        return Ok(locked);
     }
     crate::human_line(&format!(
-        "mounting {} → {} (read-only FUSE; Ctrl-C or `sigil umount` to leave)",
+        "mounting {} → {}{locked_note} (read-only FUSE; Ctrl-C or `sigil umount` to leave)",
         fs.seal_path().display(),
         mountpoint.display()
     ));
@@ -1896,7 +2136,7 @@ pub fn run_mount_keys(
     } else {
         crate::human_line("unmounted; seal unchanged");
     }
-    Ok(())
+    Ok(locked)
 }
 
 fn run_log_mount(
@@ -2501,5 +2741,147 @@ mod tests {
         .unwrap();
         assert_eq!(fs::read(dest.join("0000000001")).unwrap(), b"x\n");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// `open_mine`: a key that opens only some files of a `--for` Tome sees only those.
+    /// Locked files and folders left empty are out of the tree, reading one by name is
+    /// refused as locked, and the files it does open read exactly. Small body (held in
+    /// memory) and large body (read a star at a time, big member a large-file pack).
+    #[test]
+    fn open_mine_shows_only_files_the_keys_open() {
+        let d = tmp("mine");
+        let src = d.join("src");
+        fs::create_dir_all(src.join("m")).unwrap();
+        let big = noise(300_000, 5);
+        fs::write(src.join("m/big.bin"), &big).unwrap();
+        fs::write(src.join("small.txt"), b"small").unwrap();
+        let alice = Identity::generate().unwrap();
+        let sam = Identity::generate().unwrap();
+        let eve = Identity::generate().unwrap();
+        for (chunk, scope, open, shut) in [
+            (64 * 1024, "m", "m/big.bin", "small.txt"),
+            (crate::DEFAULT_CHUNK, "m", "m/big.bin", "small.txt"),
+            (64 * 1024, "small.txt", "small.txt", "m/big.bin"),
+            (crate::DEFAULT_CHUNK, "small.txt", "small.txt", "m/big.bin"),
+        ] {
+            let tag = format!("{chunk}-{scope}");
+            let pack = d.join(format!("{}.sg1", tag.replace('.', "_")));
+            crate::folder::inscribe_dir_for(
+                &src,
+                &pack,
+                Mode::Seal,
+                None,
+                "",
+                &[],
+                chunk,
+                &[],
+                &[alice.public()],
+                &[(scope.to_string(), sam.public())],
+                crate::folder::TreeOpts::default(),
+            )
+            .unwrap();
+            let before = crate::sha256_path(&pack).unwrap();
+            let vfs =
+                VaultFs::open_mine(&pack, None, &[], false, std::slice::from_ref(&sam)).unwrap();
+            assert_eq!(vfs.locked(), [shut.to_string()], "{tag}");
+            let e = vfs.read_file(shut).unwrap_err().to_string();
+            assert!(e.starts_with(&format!("locked: {shut} ")), "{tag}: {e}");
+            assert!(vfs.file_size(shut).is_err(), "{tag}");
+            assert!(vfs.read_range(shut, 0, 4).is_err(), "{tag}");
+            let want: &[u8] = if open == "small.txt" { b"small" } else { &big };
+            assert_eq!(&vfs.read_file(open).unwrap()[..], want, "{tag}");
+            let top: Vec<String> = vfs.list_dir("").unwrap().into_iter().map(|e| e.0).collect();
+            let want_top = if open == "small.txt" {
+                "small.txt"
+            } else {
+                "m"
+            };
+            assert_eq!(
+                top,
+                [want_top.to_string()],
+                "{tag}: folder left empty is gone"
+            );
+            let out = d.join(format!("{tag}-out"));
+            assert_eq!(vfs.export_dir(&out).unwrap(), 1, "{tag}");
+            assert_eq!(fs::read(out.join(open)).unwrap(), want, "{tag}");
+            assert!(!out.join(shut).exists(), "{tag}");
+            // without --mine the locked file stays listed; a size-0 entry is caught
+            let all =
+                VaultFs::open_keys(&pack, None, &[], false, std::slice::from_ref(&sam)).unwrap();
+            let ino = all.lookup_path(shut).unwrap();
+            let shown = all.file_size(shut).unwrap();
+            assert_eq!(all.shown_empty_but_locked(ino), shown == 0, "{tag}");
+            assert!(all.read_file(shut).is_err(), "{tag}: never read as empty");
+            let ok_ino = all.lookup_path(open).unwrap();
+            assert!(!all.shown_empty_but_locked(ok_ino), "{tag}");
+            assert_eq!(
+                all.file_size(open).unwrap(),
+                want.len() as u64,
+                "{tag}: real size"
+            );
+            // the owner: nothing locked; a key outside every scope: nothing opens
+            let own =
+                VaultFs::open_mine(&pack, None, &[], false, std::slice::from_ref(&alice)).unwrap();
+            assert!(own.locked().is_empty(), "{tag}");
+            assert!(
+                VaultFs::open_mine(&pack, None, &[], false, std::slice::from_ref(&eve)).is_err(),
+                "{tag}"
+            );
+            assert!(
+                VaultFs::open_mine(&pack, None, &[], false, &[]).is_err(),
+                "{tag}"
+            );
+            assert_eq!(
+                crate::sha256_path(&pack).unwrap(),
+                before,
+                "{tag}: unchanged"
+            );
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// The lock check says "locked" only when the wrap is readable and no key opens it:
+    /// an unlocked seal, a passphrase-only lock, damage and junk are never "locked".
+    #[test]
+    fn no_identity_opens_only_for_a_readable_wrap() {
+        let alice = Identity::generate().unwrap();
+        let sam = Identity::generate().unwrap();
+        let to = |pass: Option<&str>, rs: &[crate::keys::PublicIdentity]| {
+            crate::seal_kn_to(
+                b"hello",
+                Mode::Seal,
+                pass,
+                "h.txt",
+                false,
+                "",
+                &[],
+                None,
+                crate::DEFAULT_PIECE,
+                rs,
+            )
+            .unwrap()
+        };
+        let sealed = to(None, &[alice.public()]);
+        assert!(no_identity_opens(&sealed, std::slice::from_ref(&sam)));
+        assert!(!no_identity_opens(&sealed, std::slice::from_ref(&alice)));
+        assert!(!no_identity_opens(&sealed, &[sam.clone(), alice.clone()]));
+        assert!(!no_identity_opens(
+            &to(Some("pw"), &[]),
+            std::slice::from_ref(&sam)
+        ));
+        assert!(!no_identity_opens(
+            &seal(b"plain", Mode::Seal, None, "p", false).unwrap(),
+            std::slice::from_ref(&sam)
+        ));
+        assert!(!no_identity_opens(
+            b"not a seal at all",
+            std::slice::from_ref(&sam)
+        ));
+        assert!(!no_identity_opens(&[], std::slice::from_ref(&sam)));
+        // truncation to the header only: the wrap cannot be read, so not "locked"
+        assert!(!no_identity_opens(
+            &sealed[..64],
+            std::slice::from_ref(&sam)
+        ));
     }
 }

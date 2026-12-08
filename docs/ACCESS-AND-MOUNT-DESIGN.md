@@ -4,7 +4,9 @@
 `sigil vault access` ([ACCESS-RIGHTS.md](ACCESS-RIGHTS.md)). Tier B is built for a Tome as
 `seal --for` / `unseal --mine` ([PER-FILE-READERS.md](PER-FILE-READERS.md)): a key that cannot
 open every file is refused as a whole by default, and `--mine` writes the rest and lists the
-locked files. The rest of this note is still design only. The original status line follows.**
+locked files. Read scopes also work in folder and single-file vaults, and `mount --mine`
+shows a key only its files (section 16). Read scopes in the shared-file layout are not built
+(section 16.4). The Windows part is still design only. The original status line follows.**
 
 **Status (as first written): design only. No code, no format change and no new command is part of this note.
 Everything it proposes is additive and opt-in. Statements about the current code were read in
@@ -504,6 +506,94 @@ The questions as first asked:
 * The licence reading is technical, not legal advice.
 * No design here protects against a reader who keeps what it has decrypted, against a storage
   owner without a pinned anchor, or against a compromised machine.
+
+## 16. The last access pieces (December 2026)
+
+Built after the decisions in section 14, with no `.sg1` change, no Tome layout change and no
+new primitive. Each part names the threat-model lines of section 2 it touches.
+
+### 16.1 `mount --mine`
+
+A key that opens only some files of a Tome (or of a folder vault's version) mounts a view
+of exactly those files. For each member, the member's first sealed part is read and its
+key wrap (SGTO) is tried with the identities given (`keys::unwrap_cek`: X25519, HKDF-SHA256,
+AES-256-GCM, as everywhere else). A member counts as **locked** only when the wrap reads
+and none of the keys opens it. Locked members, and folders left holding nothing, are left
+out of the tree and listed once on stderr; reading one by name returns
+`locked: PATH (no key for this file)`.
+
+Threat model:
+
+* Line 2 (a key holder reading other scopes): not changed. Separation still comes only from
+  each member's own content key; the view hides what the key could not decrypt anyway.
+  Showing a member as unlocked when it is locked is impossible by construction: it is
+  shown only when its content key unwraps.
+* Line 4 (damage fails closed): a wrap that cannot be read (damage, junk, cut off) is
+  **not** reported as locked; the member stays in the view and reading it gives the usual
+  repair or refusal. So damage is never hidden, and no case yields wrong bytes (test
+  `mount_mine_on_damaged_or_cut_tomes_fails_closed`: bit flips spread across the whole
+  file, each either refused with nothing written or repaired to the exact files).
+* Members a passphrase or `--ward` applies to are shown without trying the passphrase (a
+  key derivation per member would be slow); reading them checks the passphrase as before.
+* No new disclosure: the locked names printed are names the key already reads in the
+  folder list. Sizes of locked members stay hidden.
+* `--mine` with `--writable` is refused: an export without the locked files, committed
+  back, would drop them from the next version.
+* Without `--mine`, a FUSE view now fills in the sizes of members the keys open (they were
+  shown as 0 bytes before, so they read as empty), and a member listed as 0 bytes that no
+  key opens refuses `open` with "permission denied" instead of reading as empty.
+
+### 16.2 Read scopes in a single-file vault
+
+`vault access FILE --add-reader NAME=KEY` signs the same `op=add-reader` entry as in a
+folder vault; the one accepted path is the live file's own name. `vault commit` seals new
+versions to the remembered recipients plus every reader whose path is that name. The
+signed `to=` digest still covers only the remembered recipients, as in a folder vault;
+the scopes are covered by their own signed entries.
+
+Threat model: lines 1 and 2 as for folder scopes (an edited, copied or unsigned scope
+entry is refused by every reader; only an admin adds one; a reader cannot commit). The
+revocation limit of section 5 applies unchanged. A writer can still seal a version to any
+key it likes (it holds the plaintext), as documented for folder vaults. If the live file
+is renamed, the scope stops matching and the key is not added to new versions; this fails
+towards fewer readers, never more. Older builds refuse a vault whose list holds a scope.
+
+### 16.3 The shortened-`CHART` refusal check
+
+The review note for the fourth access piece said it had not re-checked whether a shorter
+`CHART` is refused. `access::check_chart` requires the `CHART` to list exactly the signed
+versions with the signed details and its tip to be the newest signed version, and it runs
+on every vault load. Tests now shorten the `CHART` four ways (newest line removed with the
+tip lowered; newest line removed; tip lowered only; an older line removed) in a folder and
+a single-file vault, and check that `vault access`, `status`, `versions`, `export`,
+`restore`, `mount --vault` and `commit` all refuse, name the version, and write nothing.
+Cutting `ACCESS` and `CHART` back together remains the "cut short" case that only a pinned
+head detects (section 14, item 5).
+
+### 16.4 Read scopes in the shared-file layout: not built
+
+The shared-file layout ([SHARED-VAULT.md](SHARED-VAULT.md)) has no locks at all: items are
+unencrypted seals named by the SHA-256 of their contents, so anyone holding the Codex can
+read every item and test whether it holds a file they already have. A read scope there
+needs, at least:
+
+1. Items sealed to their scope's readers (a per-item key wrap), so items with different
+   reader sets can no longer be shared between versions under one name.
+2. Item names that do not reveal contents, for example a keyed fingerprint (HMAC-SHA256,
+   as `privacy::keyed_fingerprint` already uses) under a key every reader of that item
+   holds. Any such reader can still test whether the vault holds a file they have.
+3. A new `CONTAINER` layout value, so older builds refuse instead of misreading.
+
+That is a Codex layout change and is opt-in only after a maintainer decision; nothing of
+it is built. Write rights alone (a signed `ACCESS` beside `SHARED`, with no read scopes)
+need no layout change and could come first as a separate slice.
+
+### 16.5 Limits of this section
+
+Self-reviewed only. The FUSE behaviour (hidden locked files, "permission denied" on a
+locked 0-byte file, filled sizes) was checked by hand on Linux, not by an automated test;
+the library view (`VaultFs::open_mine`, `read_file`, `list_dir`, `export_dir`) has unit
+tests. No cost was measured for the extra per-member read of `--mine`.
 
 ## Prior work in this repo
 

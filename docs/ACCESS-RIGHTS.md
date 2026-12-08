@@ -96,6 +96,12 @@ entry=3 op=add-writer key=<key> by=… prev=… sig=…
   against the signed digest.
 * An edit of the `CHART` `to=` lines does not decide who a writer's next version is sealed
   to: `vault commit` refuses until `--to` names the recipients again.
+* A `CHART` that was shortened (the newest version's line removed, with or without
+  its `tip=` lowered; an older version's line removed; or only `tip=` lowered) is refused
+  by every reader (`vault access`, `status`, `versions`, `export`, `restore`,
+  `mount --vault`) and by `vault commit`, naming the version, with nothing written (test
+  `shortened_chart_is_refused_*` in `crate/sigil/tests/cli_access_scopes.rs`). Only
+  cutting `ACCESS` and `CHART` back together is the "cut short" case that needs a pin.
 * Only one form of each line is accepted (lower-case hex, no leading zeros, single spaces,
   a final newline), so a line has exactly one hash. Limits: 32 MiB file, 100,000 entries,
   1,024-byte lines, 256 keys per right; past them the file is refused, not read.
@@ -160,8 +166,9 @@ writer is trusted for its whole tree, as before.
   that reads the vault (`--pass-file` for a passphrase); without one they refuse and write
   nothing. A key that opens only some files is enough to check and export: the export is
   the sealed version as it is, and `sigil unseal COPY --mine` opens that key's files.
-  `mount --vault` needs a key that opens every file; for some files use
-  `vault restore --mine -o DIR`. Vaults without write limits need no key, as before.
+  `mount --vault` with a key for some files needs `--mine` (only those files are
+  shown), or use `vault restore --mine -o DIR`. Vaults without write limits need no key,
+  as before.
 * Cost: a limited writer's commit opens the last version once more. A restore opens each
   version since the last one by an unlimited writer once more. Measured on a 40 MB folder
   (release build): a commit took 6.2-6.8 s instead of 4.2-4.4 s; a restore after three

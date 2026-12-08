@@ -192,7 +192,8 @@ pub use mds::{
 };
 pub use merkle::merkle_root;
 pub use mount::{
-    fuse_available, mount_fuse, run_mount, run_mount_keys, umount as umount_path, VaultFs,
+    fuse_available, mount_fuse, run_mount, run_mount_keys, run_mount_view, umount as umount_path,
+    VaultFs,
 };
 pub use nest::{
     is_nestable_bytes, kind_of_bytes, path_extract, path_extract_keys, path_list, path_walk,

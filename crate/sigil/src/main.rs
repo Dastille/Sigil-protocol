@@ -5,8 +5,8 @@ use sigil::{
     is_constellation_input, is_dir_pack, is_fountain_dir, keygen_ecc, keygen_legacy, mend_boot,
     mend_bytes_ex, mend_kit, mend_scan, mixed_complete_mana_error, overture_report,
     path_extract_keys, path_walk_keys, place_kit, prepare_boot, resolve_recipient, run_bakeoff,
-    run_mount_keys, run_open_keys, run_showing, seal_kn_mds_to_opts, sha256_path, talisman_pass,
-    tally_pieces, umount_path, unseal_ex, unseal_ex_mds_keys, unseal_path_keys, unseal_range_keys,
+    run_open_keys, run_showing, seal_kn_mds_to_opts, sha256_path, talisman_pass, tally_pieces,
+    umount_path, unseal_ex, unseal_ex_mds_keys, unseal_path_keys, unseal_range_keys,
     vault_format_recipients, vault_format_retention, vault_format_status,
     vault_format_status_brief, vault_format_versions, vault_get_recipients, vault_get_retention,
     vault_list_versions, vault_maybe_prune_after_commit, vault_prune_with, vault_restore_ex,
@@ -1390,6 +1390,10 @@ enum Cmd {
         /// With --export-dir: writable cleartext + `.sigil-dirty` sidecar (re-seal via vault commit --from-export)
         #[arg(long)]
         writable: bool,
+        /// Tome or folder vault: show only the files your --identity keys open and list the
+        /// rest as locked (with --export-dir, exit 7 when any is locked)
+        #[arg(long, conflicts_with_all = ["writable", "json"])]
+        mine: bool,
     },
     /// Unmount a Sigil FUSE mountpoint (`fusermount3 -u`). Alias: unmount.
     #[command(visible_alias = "unmount")]
@@ -1761,8 +1765,9 @@ enum VaultCmd {
         /// Take every right away from this key; repeatable; needs an admin --identity
         #[arg(long, value_name = "KEY.pub")]
         remove: Vec<String>,
-        /// Folder vault: let a key read only the files under PATH in versions saved from now
-        /// on (a file or folder; KEY may be a role key); repeatable; needs an admin --identity
+        /// Let a key read only the files under PATH in versions saved from now on (a file or
+        /// folder; in a single-file vault PATH is the file's own name); KEY may be a role
+        /// key; repeatable; needs an admin --identity
         #[arg(long = "add-reader", value_name = "PATH=KEY")]
         add_reader: Vec<String>,
         /// Take a read scope away (for versions saved from now on); repeatable; admin
@@ -7755,6 +7760,7 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
             vault,
             export_dir,
             writable,
+            mine,
             json: _,
         } => {
             sigil::shared::refuse_if_shared(&input, "mount")?;
@@ -7769,7 +7775,7 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
                 },
             };
             let wards = parse_wards(&ward, &ward_file, false)?;
-            run_mount_keys(
+            let locked = sigil::run_mount_view(
                 &input,
                 &mountpoint,
                 pass.as_deref(),
@@ -7778,7 +7784,19 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
                 export_dir.as_deref(),
                 &identities,
                 writable,
-            )?;
+                mine,
+            )
+            .inspect_err(|e| {
+                if !mine && !identities.is_empty() && e.to_string().contains(sigil::WRONG_KEY) {
+                    eprintln!("hint: if your key opens only some files, add --mine to see those");
+                }
+            })?;
+            if export_dir.is_some() && !locked.is_empty() {
+                eprintln!("note: read access cannot be taken back from copies already opened");
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+                std::process::exit(7);
+            }
         }
         Cmd::Umount {
             mountpoint,

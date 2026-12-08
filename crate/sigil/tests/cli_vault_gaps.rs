@@ -243,7 +243,7 @@ fn a_key_for_some_files_checks_and_exports_them() {
     assert_eq!(o.status.code(), Some(7), "{}", text(&o));
     assert_eq!(fs::read(d.join("s/photos/a.jpg")).expect("r"), b"bob\n");
     assert!(!d.join("s/docs").exists());
-    // mount needs a key that opens every file
+    // mount without --mine needs a key that opens every file (--mine: cli_access_scopes.rs)
     let o = run(
         &d,
         &[

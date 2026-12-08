@@ -383,6 +383,7 @@ fn scope_changes_are_refused_before_anything_is_written() {
         &e,
         &["vault", "access", "f.txt", "--start", "--identity", "a.sgk"],
     );
+    // a single-file vault takes a scope on its own name only (see cli_access_scopes.rs)
     fails(
         &e,
         &[
@@ -390,11 +391,11 @@ fn scope_changes_are_refused_before_anything_is_written() {
             "access",
             "f.txt",
             "--add-reader",
-            "f.txt=k.sgk.pub",
+            "g.txt=k.sgk.pub",
             "--identity",
             "a.sgk",
         ],
-        "folder vault",
+        "a single-file vault has one path",
     );
     fails(
         &e,
