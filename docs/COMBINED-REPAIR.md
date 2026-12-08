@@ -133,15 +133,45 @@ single-pass repair and is not meant for normal use.
 * Repair needs inserted or deleted bytes to be absent: a shift moves every later block to a
   different block number, which the inner CRC then rejects. Cross-chunk repair handles small
   shifts; combined repair does not.
-* The deep retry only helps words a few blocks short of their parity and costs up to about a
-  second per retried block.
+* The deep retry only helps words a few blocks short of their parity (at most 64) and costs up
+  to about a second per retried block. No end-to-end test or measurement here has made it change
+  an outcome; it is covered at the single-block level only (`deep_retry_recovers_*`).
 * `scry` names the combined repair in its summary; the `--json` card has no combined-repair
   field yet (cross-chunk repair has none either).
 
 ## Measurements
 
-See the measurement record kept with the build that adds the flag (numbers, trial counts and
-95% bounds). Until those numbers are copied here they are **unverified** for this document.
+How: `seal` with each method through the real binary, seeded damage applied to the stored file
+(same damage for every method), then `unseal`, else `mend` then `unseal`. A trial counts as
+recovered only when the output equals the input byte for byte. No method is given a map of the
+damage; stored size includes each method's detection data. Sector loss zeroes whole sectors at
+random; flips are independent bit flips; bursts zero one contiguous run. 16 MiB random: 200
+trials per cell; 16 MiB text, 256 MiB and 1 GiB: fewer (see the trial counts). Upper bounds are
+one-sided 95% Clopper–Pearson. Wrong output (a recovered-looking file that differs): 0 in every
+trial of every run. Stored size, 16 MiB random: combined 22,383,616 B, default seal 22,384,040 B,
+cross-chunk 22,315,008 B.
+
+16 MiB random, failures per 200 trials (95% upper bound):
+
+| damage | combined | cross-chunk | default |
+|---|---|---|---|
+| 512 B sectors lost 10% / 15% / 20% | 0 / 0 / 0 (≤1.5%) | 3 / 191 / 200 | 200 / 200 / 200 |
+| 4 KiB sectors lost 10% / 15% / 20% | 0 / 0 / 0 (≤1.5%) | 21 / 132 / 200 | 200 / 200 / 200 |
+| bit flips 1e-4 / 1e-3 | 0 / 0 (≤1.5%) | 1 / 0 | 4 / 200 |
+| 10% sectors + flips 1e-4 | 0 (≤1.5%) | 200 | 200 |
+| burst 1% / 5% / 10% / 20% | 0 / 0 / 0 / 0 (≤1.5%) | 0 / 0 / 0 / 0 | 0 / 38 / 186 / 200 |
+
+Where it stops (combined, 16 MiB random, 200 trials each): 23% and 26% sector loss, a 25% and
+a 30% burst, 1.4e-3 / 1.6e-3 / 1.8e-3 / 2e-3 / 3e-3 bit flips, and 15% sectors + 1e-3 flips all
+fail 200/200; 1.2e-3 flips pass 200/200. The repair data is about 21.5% of the stored blocks at
+this size, so the limit is the repair budget, not the decoder. Other sizes and data: 256 MiB
+(20 trials per cell) and 1 GiB (5) show the same pattern with wider bounds; 16 MiB text
+(50 trials) passes everywhere except 20% loss, where combined failed 11/50 at 4 KiB sectors
+and 1/50 at 512 B (a ~4 MB file, so the lost share varies more from trial to trial; I have not
+tested that explanation). The deep retry never changed an outcome in any run (single-pass and
+deep-retry results are identical, including at 1.4e-3 flips); it runs only on a word a few blocks
+short of its repair data, and every failing cell above is short by thousands of blocks.
+Raw per-trial CSVs and the harness are kept with the build record.
 
 ## Prior work
 

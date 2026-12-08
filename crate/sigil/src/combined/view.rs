@@ -49,6 +49,9 @@ pub struct CombinedReport {
     pub blocks_rebuilt: u64,
     /// Lost blocks recovered by the deep retry (guess-and-check).
     pub blocks_rescued: u64,
+    /// Outer words where the deep retry actually ran. It only runs on a word a few blocks
+    /// short of its repair data (`MAX_RESCUE_SHORTFALL`), so heavy damage leaves it at zero.
+    pub words_deep_tried: u64,
     /// Payload blocks that could not be rebuilt.
     pub blocks_lost: u64,
     /// Outer words that could not be rebuilt.
@@ -295,6 +298,7 @@ impl CombinedView {
         if need == 0 || need > MAX_RESCUE_SHORTFALL {
             return Ok(0);
         }
+        self.report.words_deep_tried += 1;
         let mut cands: Vec<usize> = scan
             .lost_data
             .iter()

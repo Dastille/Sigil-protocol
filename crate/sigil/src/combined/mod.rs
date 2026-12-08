@@ -204,7 +204,9 @@ pub(crate) fn failure_note(r: &CombinedReport, parts: Option<&str>) -> String {
     let blocks = |n: u64| crate::pretty::count(n, "512-byte block", "512-byte blocks");
     let mut tried = vec!["inner fix".to_string()];
     tried.push("rebuild from repair data".into());
-    tried.push("deep retry".into());
+    if r.words_deep_tried > 0 {
+        tried.push("deep retry".into());
+    }
     if r.head.by_vote {
         tried.push("head vote".into());
     }
