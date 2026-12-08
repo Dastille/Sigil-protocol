@@ -170,7 +170,10 @@ fn scoped_reader_gets_exactly_its_files() {
     assert!(t.contains("locked: docs/plan.md"), "{t}");
     assert!(t.contains("locked: notes.txt"), "{t}");
     assert!(t.contains("(2 locked)"), "{t}");
-    assert!(t.contains("cannot be taken back"), "{t}");
+    assert!(
+        !t.contains("cannot be taken back"),
+        "no how-it-behaves note: {t}"
+    );
     assert_eq!(snap(&d.join("sam")), keep(&live, &["photos"]));
     assert!(!d.join("sam/docs").exists());
     // v1 was saved before the scope: sam reads nothing of it.

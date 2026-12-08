@@ -18,7 +18,6 @@ $ sigil unseal album.sg1 --identity sam.sgk --mine -o shared
 locked: docs/plan.md (no key for this file)
 locked: notes.txt (no key for this file)
 de-scribed 2 files → shared (2 locked)
-note: read access cannot be taken back from copies already opened
 ```
 
 * `--to` (or `--pass`) opens every file, as before. One is required with `--for`.
@@ -29,7 +28,7 @@ note: read access cannot be taken back from copies already opened
   is 7 when any file is locked, 0 when none is. A key that opens none of the files is
   refused and nothing is written.
 * Without `--mine`, a key that cannot open every file is refused and nothing is written,
-  as before; the error suggests `--mine`.
+  as before; `--mine` writes the files the key does open.
 * A Tome made without `--for` is made exactly as before.
 
 ## Roles as named groups
@@ -60,7 +59,6 @@ $ sigil vault commit team --identity me.sgk
 $ sigil vault restore team --mine -o shared --identity sam.sgk
 locked: docs/plan.md (no key for this file)
 locked: notes.txt (no key for this file)
-note: read access cannot be taken back from copies already opened
 restored v2: 2 files → shared (2 locked)
 $ sigil vault access team --remove-reader photos=sam.pub --identity me.sgk
 ```
@@ -80,7 +78,10 @@ $ sigil vault access team --remove-reader photos=sam.pub --identity me.sgk
   the live folder: a restore there would delete the files you cannot open. A key that opens
   none of a version's files is refused and nothing is written.
 * A plain `vault restore` with a key that cannot open every file is refused, as before, and
-  the live folder is left alone. A vault with no scopes is sealed exactly as before.
+  the live folder is left alone. The same holds for `unseal` and `mount`: a key that opens
+  only some of the files is refused unless `--mine` is given. Output stays facts only (the
+  locked files and the count); exit 7 marks that some were locked. Read access cannot be taken
+  back from copies already opened. A vault with no scopes is sealed exactly as before.
 * Roles work the same way: give the role key a scope (`--add-reader docs=editors.pub`) and
   pass the role key with `--identity` (repeat `--identity` for several keys).
 
@@ -128,7 +129,7 @@ mounting album.sg1 → view (2 locked) (read-only FUSE; Ctrl-C or `sigil umount`
   (damage), are shown and read as usual, so damage is reported as damage, never hidden
   as "locked".
 * Without `--mine` every file stays listed. An export with a key that cannot open every
-  file writes nothing, and the error suggests `--mine`. In a FUSE mount a file the key
+  file writes nothing; `--mine` exports the files it does open. In a FUSE mount a file the key
   cannot open is listed with size 0 (its size is inside its lock) and opening or reading
   it fails with "permission denied", so it is never read as an empty file.
 * Files a key does open show their real size in the FUSE view of a locked Tome. Before,

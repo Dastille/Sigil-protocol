@@ -172,7 +172,10 @@ fn mount_without_mine_still_needs_every_file_and_says_how() {
         ],
         "Wrong passphrase or key",
     );
-    assert!(t.contains("add --mine"), "{t}");
+    assert!(
+        !t.contains("hint:") && !t.contains("--mine"),
+        "no how-to line: {t}"
+    );
     assert!(snap(&d.join("m")).is_empty(), "nothing exported");
 }
 

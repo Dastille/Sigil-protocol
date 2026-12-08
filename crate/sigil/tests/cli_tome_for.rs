@@ -152,7 +152,10 @@ fn each_key_opens_exactly_its_files() {
         assert!(t.contains(&format!("locked: {p}")), "{p}: {t}");
     }
     assert!(t.contains("(3 locked)"), "{t}");
-    assert!(t.contains("cannot be taken back"), "{t}");
+    assert!(
+        !t.contains("cannot be taken back"),
+        "no how-it-behaves note: {t}"
+    );
     assert_eq!(snap(&d.join("bob")), keep(&all, &["photos"]));
     assert!(!d.join("bob/docs").exists(), "no folder for locked files");
     // carol: one file; no empty photos/ folder is left behind.
@@ -199,7 +202,10 @@ fn without_mine_a_partial_key_writes_nothing() {
         &["unseal", "album.sg1", "-o", "bob", "--identity", "bob.sgk"],
         "Wrong passphrase or key",
     );
-    assert!(t.contains("add --mine"), "{t}");
+    assert!(
+        !t.contains("hint:") && !t.contains("--mine"),
+        "no how-to line: {t}"
+    );
     assert!(!d.join("bob").exists(), "nothing written");
 }
 

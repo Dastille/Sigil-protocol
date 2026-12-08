@@ -1391,7 +1391,8 @@ enum Cmd {
         #[arg(long)]
         writable: bool,
         /// Tome or folder vault: show only the files your --identity keys open and list the
-        /// rest as locked (with --export-dir, exit 7 when any is locked)
+        /// rest as locked (with --export-dir, exit 7 when any is locked). Without it, a key
+        /// that opens only some of the files is refused
         #[arg(long, conflicts_with_all = ["writable", "json"])]
         mine: bool,
     },
@@ -6028,12 +6029,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             exact_modes,
                             replace: force,
                         },
-                    )
-                    .inspect_err(|e| {
-                        if !identities.is_empty() && e.to_string().contains(sigil::WRONG_KEY) {
-                            eprintln!("hint: if your key opens only some files of this Tome, add --mine to write those");
-                        }
-                    })?;
+                    )?;
                     if let Some(note) = note {
                         eprintln!("note: {note}");
                     }
@@ -6105,7 +6101,6 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
             say!("{line}");
             if mine_locked.get() > 0 {
-                eprintln!("note: read access cannot be taken back from copies already opened");
                 use std::io::Write;
                 let _ = std::io::stdout().flush();
                 // `exit` skips destructors: wipe the secret keys first.
@@ -7787,14 +7782,8 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
                 &identities,
                 writable,
                 mine,
-            )
-            .inspect_err(|e| {
-                if !mine && !identities.is_empty() && e.to_string().contains(sigil::WRONG_KEY) {
-                    eprintln!("hint: if your key opens only some files, add --mine to see those");
-                }
-            })?;
+            )?;
             if export_dir.is_some() && !locked.is_empty() {
-                eprintln!("note: read access cannot be taken back from copies already opened");
                 use std::io::Write;
                 let _ = std::io::stdout().flush();
                 // `exit` skips destructors: wipe the secret keys first.
@@ -8428,7 +8417,6 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 );
                 if !locked.is_empty() {
-                    eprintln!("note: read access cannot be taken back from copies already opened");
                     use std::io::Write;
                     let _ = std::io::stdout().flush();
                     // `exit` skips destructors: wipe the secret keys first.

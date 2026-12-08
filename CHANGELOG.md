@@ -4,6 +4,11 @@
 
 ### Commands
 
+- `unseal --mine`, `mount --mine` and `vault restore --mine` no longer print the
+  "read access cannot be taken back" note or the "add --mine" hint; the locked files, the
+  count and exit code 7 are unchanged, and the explanation is in `--help` and
+  `docs/PER-FILE-READERS.md`.
+
 - Write rights in a shared-file vault: `sigil vault access` (`--start`, `--add-writer`,
   `--add-admin`, `--remove`, `--limit-writer`, `--unlimit-writer`, `--pin`) now works on a
   vault tracked with `--shared`, with the same signed `ACCESS` file beside `SHARED`. Every
