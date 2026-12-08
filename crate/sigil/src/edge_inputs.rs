@@ -127,12 +127,23 @@ pub(crate) fn shard_offsets(seal: &[u8]) -> Option<(Header, Vec<usize>)> {
 /// Flip every bit of each shard's 4-byte CRC trailer, leaving every body intact. Every
 /// shard then fails its checksum although all of the data is still there.
 pub(crate) fn flip_crc_trailers(seal: &[u8]) -> Vec<u8> {
+    let all: Vec<usize> = shard_offsets(seal)
+        .map(|(_, offs)| (0..offs.len()).collect())
+        .unwrap_or_default();
+    flip_crc_of(seal, &all)
+}
+
+/// Flip the CRC trailer of each listed shard (by position among the present shards),
+/// leaving the bodies intact.
+pub(crate) fn flip_crc_of(seal: &[u8], which: &[usize]) -> Vec<u8> {
     let mut out = seal.to_vec();
     if let Some((h, offs)) = shard_offsets(seal) {
         let sl = h.shard_len as usize;
-        for off in offs {
-            if let Some(crc) = out.get_mut(off + sl..off + sl + 4) {
-                crc.iter_mut().for_each(|b| *b ^= 0xFF);
+        for &i in which {
+            if let Some(&off) = offs.get(i) {
+                if let Some(crc) = out.get_mut(off + sl..off + sl + 4) {
+                    crc.iter_mut().for_each(|b| *b ^= 0xFF);
+                }
             }
         }
     }

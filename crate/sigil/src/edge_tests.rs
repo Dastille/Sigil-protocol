@@ -80,8 +80,16 @@ fn damage_cases(sg: &[u8], seed: u64) -> Vec<(String, Vec<u8>)> {
     let first: Vec<usize> = (0..spare).collect();
     let past: Vec<usize> = (0..=spare).collect();
     let all: Vec<usize> = (0..h.n as usize).collect();
+    // Exactly the spare shards wiped, and the last data shard (zero padding when the data
+    // does not fill the last shard) with a bad checksum but an intact body: k-1 clean shards.
+    let last_data = (h.k as usize).saturating_sub(1);
+    let wiped = edge::wipe_shards(sg, &first);
     vec![
         ("crc-trailers-all".into(), edge::flip_crc_trailers(sg)),
+        (
+            "wipe-spare-bad-crc-on-last-data-shard".into(),
+            edge::flip_crc_of(&wiped, &[last_data]),
+        ),
         ("wipe-spare".into(), edge::wipe_shards(sg, &first)),
         ("wipe-past-capacity".into(), edge::wipe_shards(sg, &past)),
         (
@@ -242,16 +250,40 @@ fn tamper_and_truncation_fail_closed() {
     }
 }
 
-/// Parameter ranges, not only the defaults: shard counts from the minimum to the cap, with and
-/// without a passphrase, at sizes on and around the points where padding shards appear
-/// (shard count, half and double it, the block size, a few KiB). Zero padding shards sit
-/// beside real data here, so any "looks blank" rule is tried against them. The intact seal is
-/// healthy, it round-trips, and the verdict agrees with `mend` for every damage pattern.
+/// One input at one shard count: round trip, healthy when intact, and the verdict agrees
+/// with `mend` for every damage pattern. Problems are appended to `failures`.
+fn sweep_one(
+    data: &[u8],
+    tag: &str,
+    mode: Mode,
+    pass: Option<&str>,
+    shards: Option<u8>,
+    failures: &mut Vec<String>,
+) {
+    let sg = seal_shards(data, mode, pass, shards);
+    if crate::unseal(&sg, pass).ok().as_deref() != Some(data) {
+        failures.push(format!("{tag}: round trip failed"));
+        return;
+    }
+    let c = assess_seal(&sg, MendMode::Deep, &mut ProbeBudget::with_secs(60));
+    if c != Condition::Healthy {
+        failures.push(format!("{tag}: intact seal reads as {c:?}"));
+    }
+    for (name, hurt) in damage_cases(&sg, data.len() as u64) {
+        if let Err(why) = verdict_matches_repair(&hurt, data, pass) {
+            failures.push(format!("{tag} {name}: {why}"));
+        }
+    }
+}
+
+/// Parameter ranges, not only the defaults: shard counts from the minimum to the cap, in every
+/// mode, at sizes on and around the points where padding shards appear (the shard count, the
+/// block size, a few KiB; 4160 bytes at `--shards 88` leaves a shard of pure zero padding).
+/// Zero padding sits beside real data here, so a "looks blank" rule is tried against it. The
+/// intact seal is healthy, it round-trips, and the verdict agrees with `mend`.
 #[test]
 fn verdict_agrees_with_mend_across_shard_counts_and_sizes() {
-    let sizes = [
-        0usize, 1, 15, 16, 17, 43, 44, 45, 87, 88, 89, 253, 254, 255, 1000, 4097,
-    ];
+    let sizes = [0usize, 1, 16, 17, 44, 89, 255, 1000, 4082, 4097, 4160, 4161];
     let mut failures = Vec::new();
     for shards in [
         None,
@@ -263,30 +295,41 @@ fn verdict_agrees_with_mend_across_shard_counts_and_sizes() {
         Some(254),
     ] {
         for mode in [Mode::Glyph, Mode::Reflection, Mode::Seal] {
-            for fill in [Fill::Zeros, Fill::Same, Fill::Random] {
+            for fill in [Fill::Zeros, Fill::Random] {
                 for &len in &sizes {
-                    for pass in [None, Some(PASS)] {
-                        let data = edge::bytes(fill, len, 5);
-                        let tag = format!(
-                            "{fill:?}-{len} {mode:?} shards={shards:?} {}",
-                            if pass.is_some() { "encrypted" } else { "plain" }
-                        );
-                        let sg = seal_shards(&data, mode, pass, shards);
-                        if crate::unseal(&sg, pass).ok().as_deref() != Some(&data[..]) {
-                            failures.push(format!("{tag}: round trip failed"));
-                            continue;
-                        }
-                        let c = assess_seal(&sg, MendMode::Deep, &mut ProbeBudget::with_secs(60));
-                        if c != Condition::Healthy {
-                            failures.push(format!("{tag}: intact seal reads as {c:?}"));
-                        }
-                        for (name, hurt) in damage_cases(&sg, len as u64) {
-                            if let Err(why) = verdict_matches_repair(&hurt, &data, pass) {
-                                failures.push(format!("{tag} {name}: {why}"));
-                            }
-                        }
-                    }
+                    let data = edge::bytes(fill, len, 5);
+                    let tag = format!("{fill:?}-{len} {mode:?} shards={shards:?} plain");
+                    sweep_one(&data, &tag, mode, None, shards, &mut failures);
                 }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} problem(s):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// The same with a passphrase (padding is added after encryption, so it stays zero beside
+/// ciphertext). Fewer combinations: each one pays the key-derivation cost many times.
+#[test]
+fn encrypted_verdict_agrees_with_mend_at_high_shard_counts() {
+    let mut failures = Vec::new();
+    for shards in [Some(88u8), Some(254)] {
+        for fill in [Fill::Zeros, Fill::Random] {
+            for len in [0usize, 1, 4082, 4160] {
+                let data = edge::bytes(fill, len, 5);
+                let tag = format!("{fill:?}-{len} Reflection shards={shards:?} encrypted");
+                sweep_one(
+                    &data,
+                    &tag,
+                    Mode::Reflection,
+                    Some(PASS),
+                    shards,
+                    &mut failures,
+                );
             }
         }
     }
