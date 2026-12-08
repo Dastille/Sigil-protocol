@@ -177,28 +177,59 @@ pub fn folder(path: &Path) -> Option<(String, Vec<String>)> {
     ))
 }
 
+/// What an input is, from its file type and length alone.
+///
+/// A folder is decided by file type and wins over length. A directory's reported
+/// length is not a file size: it is 0 on btrfs, about 40 on tmpfs and usually 4096
+/// on ext4. Classifying by length first would call a btrfs directory empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputKind {
+    /// A directory, whatever length the filesystem reports.
+    Folder,
+    /// A regular file of 0 bytes.
+    Empty,
+    /// A regular file of 1 to [`MAGIC_LEN`] bytes.
+    TooShort,
+    /// Not a folder and not a too-short regular file.
+    Other,
+}
+
+/// Classify an input from file type and length. `is_dir` wins over `len`.
+pub fn classify_input(is_dir: bool, is_file: bool, len: u64) -> InputKind {
+    if is_dir {
+        return InputKind::Folder;
+    }
+    if is_file && len == 0 {
+        return InputKind::Empty;
+    }
+    if is_file && len <= MAGIC_LEN {
+        return InputKind::TooShort;
+    }
+    InputKind::Other
+}
+
+/// [`classify_input`] for metadata already read from disk.
+pub fn class_of(meta: &fs::Metadata) -> InputKind {
+    classify_input(meta.is_dir(), meta.is_file(), meta.len())
+}
+
 /// "{name} is empty, so it is not a Sigil file." or "{name} is too short to be a
 /// Sigil file." when `path` is a regular file of at most [`MAGIC_LEN`] bytes.
 /// `None` when the path is missing, a folder, or longer (a longer empty-looking
-/// file may still be a wiped archive; that is not decided here).
+/// file may still be a wiped archive; that is not decided here). A folder is
+/// recognized by file type, before its length is considered.
 pub fn too_short(path: &Path) -> Option<String> {
     if path.as_os_str().is_empty() || path.as_os_str() == "-" {
         return None;
     }
     let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    let n = meta.len();
-    if n == 0 {
-        Some(format!(
+    match class_of(&meta) {
+        InputKind::Empty => Some(format!(
             "{} is empty, so it is not a Sigil file.",
             shown(path)
-        ))
-    } else if n <= MAGIC_LEN {
-        Some(format!("{} is too short to be a Sigil file.", shown(path)))
-    } else {
-        None
+        )),
+        InputKind::TooShort => Some(format!("{} is too short to be a Sigil file.", shown(path))),
+        InputKind::Folder | InputKind::Other => None,
     }
 }
 
@@ -465,6 +496,26 @@ mod tests {
         assert!(too_short(&d.join("five")).is_none());
         assert!(too_short(&d).is_none());
         assert!(too_short(&d.join("gone")).is_none());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// File type decides a folder, including a length of 0 (what btrfs reports for a
+    /// directory). This does not stat a directory of each size: `classify_input` is
+    /// given the length directly, and one real directory checks that `class_of`
+    /// agrees for whatever length this filesystem reports.
+    #[test]
+    fn a_folder_is_a_folder_at_every_reported_length() {
+        use super::InputKind::{Empty, Folder, Other, TooShort};
+        for len in [0u64, 40, 4096, 1] {
+            assert_eq!(classify_input(true, false, len), Folder, "dir len {len}");
+        }
+        assert_eq!(classify_input(false, true, 0), Empty);
+        assert_eq!(classify_input(false, true, 1), TooShort);
+        assert_eq!(classify_input(false, true, MAGIC_LEN), TooShort);
+        assert_eq!(classify_input(false, true, MAGIC_LEN + 1), Other);
+        let d = scratch("kind");
+        let meta = fs::metadata(&d).unwrap();
+        assert_eq!(class_of(&meta), Folder, "len {}", meta.len());
         fs::remove_dir_all(&d).unwrap();
     }
 

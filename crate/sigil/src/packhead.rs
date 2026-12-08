@@ -96,19 +96,35 @@ pub(crate) struct FileSrc {
     grp: Option<std::sync::Arc<std::sync::Mutex<crate::group_repair::GroupView>>>,
 }
 
+/// Open `path` and the length readers may trust. A directory is refused from its
+/// file type before that length is used: a directory's reported length is 0 on
+/// btrfs, so using it as a file size makes a folder look like an empty file and
+/// the following read ends at once ("failed to fill whole buffer").
+fn open_file_len(path: &Path) -> Result<(File, u64)> {
+    let mut f = File::open(path).map_err(|e| msg(e.to_string()))?;
+    let meta = f.metadata().map_err(|e| msg(e.to_string()))?;
+    if meta.is_dir() {
+        let mut buf = [0u8; 1];
+        let why = match f.read(&mut buf) {
+            Err(e) => e.to_string(),
+            Ok(_) => "Is a directory".to_string(),
+        };
+        return Err(msg(why));
+    }
+    Ok((f, meta.len()))
+}
+
 impl FileSrc {
     /// Open `path` for random-access reads.
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        let f = File::open(path).map_err(|e| msg(e.to_string()))?;
-        let len = f.metadata().map_err(|e| msg(e.to_string()))?.len();
+        let (f, len) = open_file_len(path)?;
         let grp = crate::group_repair::shared_view(path, &f)?;
         Ok(FileSrc { f, len, grp })
     }
 
     /// Open `path` without its group repair view: the bytes exactly as stored.
     pub(crate) fn open_plain(path: &Path) -> Result<Self> {
-        let f = File::open(path).map_err(|e| msg(e.to_string()))?;
-        let len = f.metadata().map_err(|e| msg(e.to_string()))?.len();
+        let (f, len) = open_file_len(path)?;
         Ok(FileSrc { f, len, grp: None })
     }
 

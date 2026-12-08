@@ -4340,6 +4340,12 @@ fn reword_input_error(
         && (msg.contains(sigil::input_check::FILL_BUFFER)
             || msg.contains(sigil::input_check::NO_HEADER_LEFT))
     {
+        // Folder by file type, before any length-based "empty" or "too short"
+        // wording. A directory read can end at once when the filesystem reports
+        // the directory's length as 0, and that short read is not an empty file.
+        if let Some((m, hints)) = sigil::input_check::folder(input) {
+            return hinted_err(m, hints, 1);
+        }
         if let Some(m) = sigil::input_check::identity_as_archive(input) {
             return hinted_err(m, Vec::new(), 1);
         }
