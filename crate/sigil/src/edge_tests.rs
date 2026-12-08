@@ -294,7 +294,10 @@ const SWEEP_SIZES: [usize; 7] = [0, 1, 17, 89, 4082, 4160, 4161];
 /// fills; high counts (`k` past the 64-byte shard length at a few KiB: Reflection 88 gives
 /// `k = 66`) get only the sizes that leave zero padding, because deep repair at high shard
 /// counts costs about 40 seconds per input and gigabytes of memory.
-fn sweep_params() -> Vec<(Mode, Option<u8>, Vec<usize>, Vec<Fill>)> {
+/// One sweep entry: mode, `--shards`, sizes, fills.
+type SweepEntry = (Mode, Option<u8>, Vec<usize>, Vec<Fill>);
+
+fn sweep_params() -> Vec<SweepEntry> {
     let all = SWEEP_SIZES.to_vec();
     let both = vec![Fill::Zeros, Fill::Random];
     vec![
