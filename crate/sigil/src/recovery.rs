@@ -1500,7 +1500,7 @@ mod tests {
             .is_some_and(|p| p == data)
     }
 
-    /// Regression (review B1, PR #111): a 4160-byte file sealed with `--shards 88`
+    /// Regression: a 4160-byte file sealed with `--shards 88`
     /// (k = 66) has a last data shard that is all zero padding, added after the fold or
     /// encryption. With `n - k` = 22 other shards wiped and only that padding shard's CRC
     /// trailer flipped, `mend` restores the file, so the verdict must not be
@@ -1508,7 +1508,7 @@ mod tests {
     /// an already expired one.
     #[test]
     fn padding_shard_with_rotten_crc_is_not_unrecoverable() {
-        // The review's two repro cases: plain 4160 B and encrypted 4082 B (the GCM tag makes
+        // Two cases: plain 4160 B and encrypted 4082 B (the GCM tag makes
         // the sealed payload longer, so the padding shard falls at a different size).
         for (pass, len) in [(None, 4160usize), (Some("pw-test"), 4082)] {
             let data = noise(len);
