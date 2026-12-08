@@ -61,6 +61,10 @@ pub(crate) fn human_line(s: &str) {
 mod any_k_tests;
 #[cfg(test)]
 mod chunk_share_measure;
+#[cfg(test)]
+pub(crate) mod edge_inputs;
+#[cfg(test)]
+mod edge_tests;
 #[cfg(feature = "fuzzing")]
 pub mod fuzz_api;
 #[cfg(test)]
