@@ -256,9 +256,9 @@ pub(super) fn rewrap_all(
         };
         let mut new = Frames::new();
         for (seq, f) in frames {
-            let m = zeroize::Zeroizing::new(keys::unwrap_cek(&f.wrap, ids, pass, &f.salt).map_err(|_| {
+            let m = keys::unwrap_cek(&f.wrap, ids, pass, &f.salt).map_err(|_| {
                 err(format!("the key of segment {seq} does not open with the given --pass-file / --identity (the current keys); nothing was re-wrapped"))
-            })?);
+            })?;
             let (wrap, n) = keys::sgto_rewrap(&f.wrap, &m, edit)
                 .map_err(|e| err(format!("segment {seq}: {e}; nothing was re-wrapped")))?;
             removed += n;
@@ -282,10 +282,10 @@ pub(super) fn store_rewrapped(log: &Log, shard: u64, s: &RewrappedShard) -> Resu
 }
 
 /// A fresh random segment key and the identity it stands for.
-pub(super) fn new_key() -> Result<([u8; 32], Identity)> {
-    let mut m = [0u8; 32];
-    getrandom::getrandom(&mut m).map_err(|e| err(e.to_string()))?;
-    let id = Identity::from_master(m)?;
+pub(super) fn new_key() -> Result<(zeroize::Zeroizing<[u8; 32]>, Identity)> {
+    let mut m = zeroize::Zeroizing::new([0u8; 32]);
+    getrandom::getrandom(m.as_mut()).map_err(|e| err(e.to_string()))?;
+    let id = Identity::from_master(m.clone())?;
     Ok((m, id))
 }
 
@@ -321,7 +321,11 @@ impl RingCache {
         };
         let m = keys::unwrap_cek(&f.wrap, ids, pass, &f.salt)
             .map_err(|_| err(format!("cannot open the key of segment {seq}: give the --pass / --identity its key was wrapped to")))?;
-        Identity::from_master(m)
+        let mut raw = zeroize::Zeroizing::new([0u8; 32]);
+        raw.copy_from_slice(&m[..]);
+        // Move the wrapper in. `*raw` would copy, and `[u8; 32]` is `Copy`, so that
+        // copy would stay on the stack after `from_master` returned.
+        Identity::from_master(raw)
     }
 }
 
@@ -392,9 +396,9 @@ mod tests {
             rc.identity(5, None, std::slice::from_ref(&me))
                 .unwrap()
                 .master,
-            m1
+            *m1
         );
-        assert_eq!(rc.identity(1500, Some("pw"), &[]).unwrap().master, m2);
+        assert_eq!(rc.identity(1500, Some("pw"), &[]).unwrap().master, *m2);
         assert!(rc
             .identity(1500, Some("nope"), std::slice::from_ref(&me))
             .is_err());
@@ -411,7 +415,7 @@ mod tests {
             rc.identity(5, None, std::slice::from_ref(&me))
                 .unwrap()
                 .master,
-            m2
+            *m2
         );
         // nothing to wrap to: refused
         assert!(put(&log, 7, &m1, None, &[]).is_err());

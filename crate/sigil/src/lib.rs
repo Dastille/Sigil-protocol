@@ -495,9 +495,9 @@ pub(crate) fn refuse_empty_open_pass(pass: Option<&str>) -> Result<()> {
 }
 
 /// Legacy Ward key (read path only).
-pub(crate) fn derive_key(pass: &str, salt: &[u8]) -> [u8; 32] {
-    let mut key = [0u8; 32];
-    pbkdf2_hmac::<Sha256>(pass.as_bytes(), salt, PBKDF2_ITERS, &mut key);
+pub(crate) fn derive_key(pass: &str, salt: &[u8]) -> zeroize::Zeroizing<[u8; 32]> {
+    let mut key = zeroize::Zeroizing::new([0u8; 32]);
+    pbkdf2_hmac::<Sha256>(pass.as_bytes(), salt, PBKDF2_ITERS, key.as_mut());
     key
 }
 
@@ -1135,26 +1135,8 @@ fn unseal_meta(
     let (h, prefix, _) = locate_header(file)?;
     header::ensure_single_seal(file, &h, prefix)?;
     if h.vow() {
-        let vow_off = prefix.saturating_sub(header::VOW_SIZE);
-        let mut got = file
-            .get(vow_off..vow_off + header::VOW_SIZE)
-            .and_then(header::read_vow);
-        if got.is_none() {
-            let ember_vow = prefix + HEADER_SIZE;
-            got = file
-                .get(ember_vow..ember_vow + header::VOW_SIZE)
-                .and_then(header::read_vow);
-        }
-        if let Some((_, need)) = got {
-            let have: Vec<[u8; 32]> = companions.iter().map(|c| sha256(c)).collect();
-            for n in &need {
-                if !have.iter().any(|hsh| hsh == n) {
-                    return Err(Error::Msg(
-                        "Geas not met — companion missing or changed.".into(),
-                    ));
-                }
-            }
-        }
+        let hashes: Vec<[u8; 32]> = companions.iter().map(|c| sha256(c)).collect();
+        header::check_geas(file, &h, prefix, &hashes)?;
     }
     if h.private_label() && !h.encrypted() {
         return Err(Error::Msg(
@@ -1211,7 +1193,7 @@ fn unseal_meta(
             }
             derive_key(p, &h.salt)
         };
-        let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| Error::Msg(e.to_string()))?;
+        let cipher = Aes256Gcm::new_from_slice(&key[..]).map_err(|e| Error::Msg(e.to_string()))?;
         let mut packed = folded;
         if h.private_label() {
             // The Merkle root is computed after encryption, so GCM cannot cover it:
@@ -1243,9 +1225,7 @@ fn unseal_meta(
                 },
             )
             .map_err(|_| Error::Msg(LEGACY_OPEN_FAILED.into()))?;
-        let mut kept = zeroize::Zeroizing::new([0u8; 32]);
-        kept.copy_from_slice(&key[..32.min(key.len())]);
-        cek_kept = Some(kept);
+        cek_kept = Some(key);
     } else if !p.is_empty() {
         return Err(Error::Msg("seal was not encrypted".into()));
     }
@@ -1324,6 +1304,11 @@ pub fn unseal_repair_keys(
 
 pub fn verify(file: &[u8]) -> Result<(Header, bool, usize, usize, bool)> {
     let (h, prefix, recovered) = locate_header(file)?;
+    // A vow is only a CRC. Copies that do not parse, or that parse but disagree,
+    // are not a file this copy can restore: there is no agreed companion record.
+    if h.vow() {
+        header::geas_from_slots(&header::vow_blocks(file, &h, prefix))?;
+    }
     // borrowed slices: checking a seal never copies its shards
     let live_s = header::gather_live_shard_refs(file, &h, prefix);
     let live = live_s.iter().filter(|s| s.is_some()).count();

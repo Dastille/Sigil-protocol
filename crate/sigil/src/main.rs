@@ -541,7 +541,7 @@ enum Cmd {
         /// A purpose label stored in the Sigil. It is a note, never an access control
         #[arg(long)]
         covenant: Option<String>,
-        /// Companion file the Sigil is tied to (repeatable): opening it needs the same file again, given with `unseal --bind`
+        /// Companion file the Sigil is tied to (repeatable): opening needs the same file again (`unseal --bind`). The tie is a CRC-32 usage check, not access control
         #[arg(long = "bind")]
         bind: Vec<PathBuf>,
         /// Part size in bytes for a large-file pack
@@ -631,7 +631,7 @@ enum Cmd {
         /// (repeatable; first line, owner-only permissions). Keeps it off the command line.
         #[arg(long = "ward-file", value_name = "PATH=PWFILE")]
         ward_file: Vec<String>,
-        /// Companion file the Sigil was sealed with --bind (repeatable); it must be the same file
+        /// Companion file the Sigil was sealed with --bind (repeatable); it must be the same file. The tie is a CRC-32 usage check, not access control
         #[arg(long = "bind")]
         bind: Vec<PathBuf>,
         /// Pull only these paths out of a Tome (repeatable). e.g. --only photos/cat.jpg
@@ -900,7 +900,8 @@ enum Cmd {
     /// Repair a damaged Sigil into a new healthy copy (no passphrase). Alias: repair.
     /// Plain `sigil mend damaged.sg1` tries the quick repair first, then the deeper repair for
     /// bit rot, and writes `damaged.mended.sg1` next to it (never over the input or an existing
-    /// file). A result is kept only if it passes the Merkle and true-name check.
+    /// file). A result is kept only if it passes the Merkle check, and the true name
+    /// when the file is not encrypted.
     /// A large-file work pack (SGWK) heals every torn chunk star in one go; -o may be the input. An atlas bag (.sga) gets every repairable star healed into a new bag.
     /// Several damaged copies of one Sigil (`sigil mend A.sg1 B.sg1 -o fixed.sg1`) are pooled: the good shards from every copy are combined.
     /// Exit 0 repaired; 2 too damaged (nothing written); 4 repair skipped (`--max-secs`, a
@@ -931,7 +932,8 @@ enum Cmd {
         #[arg(long, conflicts_with = "soft")]
         hard_only: bool,
         /// Only look: report the kind of damage, which repair it needs and a rough time
-        /// estimate, then stop. Writes nothing
+        /// estimate, then stop. Writes nothing. Exit 0, including when the body is
+        /// probably too damaged. Exit 2 only when the companion vow cannot be recovered.
         #[arg(long, conflicts_with_all = ["output", "max_secs"])]
         scan: bool,
         /// For scripts and scheduled jobs: scan first, and if the padded time estimate is
@@ -2742,7 +2744,7 @@ enum SkyCmd {
         /// A purpose label stored in the Sigil. It is a note, never an access control
         #[arg(long)]
         covenant: Option<String>,
-        /// Companion file the Sigil is tied to (repeatable): opening it needs the same file again, given with `unseal --bind`
+        /// Companion file the Sigil is tied to (repeatable): opening needs the same file again (`unseal --bind`). The tie is a CRC-32 usage check, not access control
         #[arg(long = "bind")]
         bind: Vec<PathBuf>,
         /// Part size in bytes for a large-file pack
@@ -5247,6 +5249,10 @@ fn classify_exit(msg: &str) -> i32 {
         || msg.contains("work pack incomplete")
         || msg.contains("Attest refused")
         || msg.contains("missing a star")
+        || msg.contains("vow copies disagree")
+        || msg.contains("vow record is damaged")
+        || msg.contains("refusing to write a result")
+        || msg.contains("did not verify clean")
         || sigil::recovery::is_pieces_short(msg)
         || sigil::recovery::is_mana_mixed(msg)
     {
@@ -5254,6 +5260,18 @@ fn classify_exit(msg: &str) -> i32 {
     } else {
         1
     }
+}
+
+fn drop_unless_merkle(ok: bool, tmp: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    if ok {
+        return Ok(());
+    }
+    let _ = fs::remove_file(tmp);
+    Err(hinted_err(
+        "repair failed the Merkle check, so nothing was kept",
+        Vec::new(),
+        2,
+    ))
 }
 
 fn parse_pad_mode(s: &str) -> Result<Pad, String> {
@@ -6475,9 +6493,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             return Err(hinted_err(why, mana_mixed_hints(), 2));
                         }
                         let short = sigil::recovery::is_pieces_short(&why);
+                        let refused = why.contains("refusing to write a result")
+                            || why.contains("vow copies disagree")
+                            || why.contains("vow record is damaged");
                         let msg = if partial {
                             gather_partial(&input, &output, fountain, json, &why)?
-                        } else if short {
+                        } else if short || refused {
                             why
                         } else {
                             return Err(e);
@@ -6544,6 +6565,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             })?;
             json_extra(&format!(",\"scan\":{}", rep.json()));
             say!("{}", rep.describe());
+            // Exit 2 only when no vow copy can be trusted. One bad copy, with the
+            // others still agreeing, is damage the body report already describes.
+            if rep.vow_lost {
+                return Err(hinted_err(
+                    "NOT recoverable: too damaged to restore from this copy alone",
+                    vec!["Nothing was written.".into()],
+                    2,
+                ));
+            }
             if !matches!(rep.path, sigil::repair_scan::RepairPath::NotNeeded) {
                 say!(
                     "Nothing was written. To repair it: sigil mend {}",
@@ -6648,8 +6678,18 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             tmp.push(".mend-part");
             let tmp = PathBuf::from(tmp);
             fs::write(&tmp, &rep.bytes)?;
-            persist_mend(&tmp, &output)?;
-            let (h, merkle_ok, live, k, _) = sigil::verify(&rep.bytes)?;
+            let (h, merkle_ok, live, k, _) = match sigil::verify(&rep.bytes) {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(e.into());
+                }
+            };
+            drop_unless_merkle(merkle_ok, &tmp)?;
+            if let Err(e) = persist_mend(&tmp, &output) {
+                let _ = fs::remove_file(&tmp);
+                return Err(e.into());
+            }
             let per: Vec<String> = rep.live_per_copy.iter().map(|c| c.to_string()).collect();
             json_extra(&format!(
                 ",\"kind\":\"mark\",\"copies\":{},\"live_per_copy\":[{}],\"pooled\":{},\"live\":{live},\"n\":{},\"need\":{k},\"merkle\":{merkle_ok}",
@@ -6849,6 +6889,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 mend_stop_gate(&input)?;
                 match result {
                     Ok(Some(done)) => {
+                        if !done.merkle_ok {
+                            let _ = fs::remove_file(&tmp);
+                            return Err(hinted_err(
+                                "repair failed the Merkle check, so nothing was kept",
+                                mend_hints(&input, !try_soft, Vec::new()),
+                                2,
+                            ));
+                        }
                         persist_mend(&tmp, &output)?;
                         let (live, k, n) = (done.live, done.k, done.header.n);
                         json_extra(&format!(
@@ -6910,8 +6958,18 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 }
             };
             fs::write(&tmp, &healed)?;
-            persist_mend(&tmp, &output)?;
-            let (h, merkle_ok, live, k, _) = sigil::verify(&healed)?;
+            let (h, merkle_ok, live, k, _) = match sigil::verify(&healed) {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(e.into());
+                }
+            };
+            drop_unless_merkle(merkle_ok, &tmp)?;
+            if let Err(e) = persist_mend(&tmp, &output) {
+                let _ = fs::remove_file(&tmp);
+                return Err(e.into());
+            }
             json_extra(&format!(
                 ",\"kind\":\"mark\",\"live\":{live},\"n\":{},\"need\":{k},\"merkle\":{merkle_ok},\"soft_salvage\":{used_soft}",
                 h.n

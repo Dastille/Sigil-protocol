@@ -52,6 +52,30 @@ const GCM_C_MAX: u64 = (1 << 36) + 16;
 type Ctr = ctr::Ctr32BE<aes::Aes256>;
 type HmacSha256 = Hmac<Sha256>;
 
+/// True when a later vow copy parses and is not the front copy.
+/// A copy that fails its CRC is damage, not a disagreement: mend rewrites it
+/// from the front copy, which the other intact copies already match.
+fn later_vow_disagrees(src: &mut FileSrc, h: &Header, prefix: u64, front: &[u8]) -> Result<bool> {
+    if !h.ember() {
+        return Ok(false);
+    }
+    let stride = header::shard_stride(h) as u64;
+    let front_parsed = header::read_vow(front);
+    let mut buf = vec![0u8; VOW_SIZE];
+    for i in 0..h.n as u64 {
+        let at = prefix + i * stride + HEADER_SIZE as u64;
+        if src.read_at(at, &mut buf).is_err() {
+            continue;
+        }
+        if let Some(parsed) = header::read_vow(&buf) {
+            if front_parsed.as_ref() != Some(&parsed) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn msg(s: impl Into<String>) -> Error {
     Error::Msg(s.into())
 }
@@ -112,7 +136,8 @@ impl Layout {
 }
 
 /// The layout of a classic seal whose framing is exactly where its front header puts it,
-/// or `None` (use the in-memory path). Errors are I/O errors only.
+/// or `None` (use the in-memory path). Errors are I/O errors, or vow copies that parse
+/// but do not agree (those are refused here, the same way unseal refuses them).
 pub(crate) fn probe(src: &mut FileSrc) -> Result<Option<Layout>> {
     let len = src.size();
     let mut head = vec![0u8; len.min(HEAD_READ) as usize];
@@ -144,7 +169,12 @@ pub(crate) fn probe(src: &mut FileSrc) -> Result<Option<Layout>> {
     let prefix = maps + sgto_len + vow_len;
     let vow = if h.vow() {
         match head.get(prefix - VOW_SIZE..prefix) {
-            Some(v) if header::read_vow(v).is_some() => Some(v.to_vec()),
+            Some(v) if header::read_vow(v).is_some() => {
+                if later_vow_disagrees(src, &h, prefix as u64, v)? {
+                    return Err(Error::Msg("vow copies disagree; refusing".into()));
+                }
+                Some(v.to_vec())
+            }
             _ => return Ok(None),
         }
     } else {
@@ -826,13 +856,27 @@ pub(crate) fn open<W: Write>(
         return Ok(None);
     }
     let h = &l.h;
-    if let Some(v) = &l.vow {
-        if let Some((_, need)) = header::read_vow(v) {
-            let have: Vec<[u8; 32]> = companions.iter().map(|c| crate::sha256(c)).collect();
-            for n in &need {
-                if !have.iter().any(|hsh| hsh == n) {
-                    return Err(msg("Geas not met — companion missing or changed."));
+    if h.vow() {
+        let mut slots: Vec<Vec<u8>> = Vec::new();
+        if let Some(v) = &l.vow {
+            slots.push(v.clone());
+        }
+        if h.ember() || h.vow() {
+            let mut buf = vec![0u8; header::VOW_SIZE];
+            for i in 0..l.n {
+                let at = l.shard_off(i).saturating_sub(header::VOW_SIZE as u64);
+                if src.read_at(at, &mut buf).is_err() {
+                    break;
                 }
+                slots.push(buf.clone());
+            }
+        }
+        let refs: Vec<&[u8]> = slots.iter().map(|s| s.as_slice()).collect();
+        let (_, need) = header::geas_from_slots(&refs)?;
+        let hashes: Vec<[u8; 32]> = companions.iter().map(|c| crate::sha256(c)).collect();
+        for n in &need {
+            if !hashes.iter().any(|hsh| hsh == n) {
+                return Err(msg("Geas not met — companion missing or changed."));
             }
         }
     }
@@ -853,7 +897,7 @@ pub(crate) fn open<W: Write>(
     if h.encrypted() {
         let key: zeroize::Zeroizing<[u8; 32]> = if let Some(block) = &l.sgto {
             match keys::unwrap_cek(block, identities, pass.filter(|s| !s.is_empty()), &h.salt) {
-                Ok(cek) => zeroize::Zeroizing::new(cek),
+                Ok(cek) => cek,
                 Err(e) => {
                     if identities.is_empty() && pz.is_empty() {
                         return Err(msg(format!(
@@ -876,7 +920,7 @@ pub(crate) fn open<W: Write>(
                     crate::KEY_REQUIRED
                 )));
             }
-            zeroize::Zeroizing::new(crate::derive_key(pz, &h.salt))
+            crate::derive_key(pz, &h.salt)
         };
         if h.private_label() {
             // The Merkle root is computed after encryption, so GCM cannot cover it:
@@ -1814,9 +1858,10 @@ pub fn mend_run(plan: MendPlan, out: &Path, soft: bool) -> Result<Option<MendDon
         keep: false,
     };
     let mut pw = PartWriter::new(l.prefix, l.lead, l.sl, n);
-    let mut merkle_ok = true;
+    let merkle_ok = true;
     if glyph {
-        // Every part is whole: copied as is (the in-memory mend runs no check here).
+        // Glyph has no parity: copy the CRC-good parts, then require the Merkle root
+        // and, when the file is not encrypted, the true name, before anything is kept.
         let mut buf = vec![0u8; (l.sl.min(IO_WINDOW as u64)) as usize];
         for i in 0..n {
             let mut col = 0u64;
@@ -1848,7 +1893,24 @@ pub fn mend_run(plan: MendPlan, out: &Path, soft: bool) -> Result<Option<MendDon
     }
     let (crcs, leaves) = pw.finish();
     if glyph {
-        merkle_ok = merkle::merkle_root(&leaves) == h.merkle;
+        if merkle::merkle_root(&leaves) != h.merkle {
+            return Err(msg("quick repair failed the true-name/Merkle check"));
+        }
+        if !h.encrypted() {
+            plain_pass(
+                &mut src,
+                &l,
+                &mut Payload::InPlace,
+                None,
+                None,
+                &mut std::io::sink(),
+            )?;
+        }
+    }
+    if let Some(vow) = l.vow.as_deref() {
+        if later_vow_disagrees(&mut src, h, l.prefix, vow)? {
+            return Err(msg("vow copies disagree; refusing"));
+        }
     }
     write_frame(
         &mut f,

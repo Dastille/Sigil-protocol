@@ -396,7 +396,7 @@ pub(super) fn unlock_key(dir: &Path, pass: Option<&str>, ids: &[Identity]) -> Re
     let k = keys::unwrap_cek(&wrap, ids, pass, &salt).map_err(|_| {
         err("the given --pass / --identity does not open this log's index key (it was wrapped at init to other keys)")
     })?;
-    Ok(IndexKey(Zeroizing::new(k)))
+    Ok(IndexKey(k))
 }
 
 /// The wrapped index key record of `IXKEY.sg1`: `(salt, SGTO block)`.

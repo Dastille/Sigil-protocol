@@ -94,17 +94,20 @@ impl Drop for Identity {
 
 impl Identity {
     pub fn generate() -> Result<Self> {
-        let mut master = [0u8; 32];
-        crate::getrandom(&mut master)?;
+        let mut master = zeroize::Zeroizing::new([0u8; 32]);
+        crate::getrandom(master.as_mut())?;
         Self::from_master(master)
     }
 
-    pub fn from_master(master: [u8; 32]) -> Result<Self> {
+    /// `master` is wiped when this returns. The copy kept in the identity is wiped
+    /// when the identity is dropped. `[u8; 32]` is `Copy`, so a by-value array would
+    /// leave a plain stack copy behind.
+    pub fn from_master(master: zeroize::Zeroizing<[u8; 32]>) -> Result<Self> {
         let (x_sk, ed_seed) = split_master(&master)?;
         Ok(Self {
-            master,
-            x25519_sk: x_sk,
-            ed25519_seed: ed_seed,
+            master: *master,
+            x25519_sk: *x_sk,
+            ed25519_seed: *ed_seed,
             pgp_fpr: None,
         })
     }
@@ -240,13 +243,15 @@ impl PublicIdentity {
     }
 }
 
-fn split_master(master: &[u8; 32]) -> Result<([u8; 32], [u8; 32])> {
+type Secret32 = zeroize::Zeroizing<[u8; 32]>;
+
+fn split_master(master: &[u8; 32]) -> Result<(Secret32, Secret32)> {
     let hk = Hkdf::<Sha256>::new(None, master);
-    let mut x = [0u8; 32];
-    let mut e = [0u8; 32];
-    hk.expand(b"sigil-id-x25519-v1", &mut x)
+    let mut x = zeroize::Zeroizing::new([0u8; 32]);
+    let mut e = zeroize::Zeroizing::new([0u8; 32]);
+    hk.expand(b"sigil-id-x25519-v1", x.as_mut())
         .map_err(|_| Error::Msg("HKDF expand failed".into()))?;
-    hk.expand(b"sigil-id-ed25519-v1", &mut e)
+    hk.expand(b"sigil-id-ed25519-v1", e.as_mut())
         .map_err(|_| Error::Msg("HKDF expand failed".into()))?;
     Ok((x, e))
 }
@@ -294,7 +299,7 @@ pub(crate) fn parse_identity(b: &[u8]) -> Result<Identity> {
         if b[4] != ID_VERSION {
             return Err(Error::Msg(format!("unsupported .sgk version {}", b[4])));
         }
-        let mut master = [0u8; 32];
+        let mut master = zeroize::Zeroizing::new([0u8; 32]);
         master.copy_from_slice(&b[ID_HEADER..ID_HEADER + 32]);
         return Identity::from_master(master);
     }
@@ -427,13 +432,17 @@ pub fn keygen_legacy(path: &Path) -> Result<[u8; 32]> {
     crate::attest::keygen(path)
 }
 
-fn wrap_key_from_shared(shared: &[u8], eph_pk: &[u8; 32], recip_pk: &[u8; 32]) -> Result<[u8; 32]> {
+fn wrap_key_from_shared(
+    shared: &[u8],
+    eph_pk: &[u8; 32],
+    recip_pk: &[u8; 32],
+) -> Result<zeroize::Zeroizing<[u8; 32]>> {
     let mut salt = [0u8; 64];
     salt[..32].copy_from_slice(eph_pk);
     salt[32..].copy_from_slice(recip_pk);
     let hk = Hkdf::<Sha256>::new(Some(&salt), shared);
-    let mut okm = [0u8; 32];
-    hk.expand(b"sigil-sgto-cek-v1", &mut okm)
+    let mut okm = zeroize::Zeroizing::new([0u8; 32]);
+    hk.expand(b"sigil-sgto-cek-v1", okm.as_mut())
         .map_err(|_| Error::Msg("HKDF expand failed".into()))?;
     Ok(okm)
 }
@@ -451,12 +460,18 @@ fn aes_wrap(key: &[u8; 32], plaintext: &[u8]) -> Result<([u8; 12], [u8; 16], Vec
     Ok((nonce, tag, packed[..t].to_vec()))
 }
 
-fn aes_unwrap(key: &[u8; 32], nonce: &[u8; 12], tag: &[u8; 16], ct: &[u8]) -> Result<Vec<u8>> {
+fn aes_unwrap(
+    key: &[u8; 32],
+    nonce: &[u8; 12],
+    tag: &[u8; 16],
+    ct: &[u8],
+) -> Result<zeroize::Zeroizing<Vec<u8>>> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| Error::Msg(e.to_string()))?;
     let mut packed = ct.to_vec();
     packed.extend_from_slice(tag);
     cipher
         .decrypt(Nonce::from_slice(nonce), packed.as_ref())
+        .map(zeroize::Zeroizing::new)
         .map_err(|_| Error::Msg("CEK unwrap failed".into()))
 }
 
@@ -809,7 +824,7 @@ pub fn unwrap_cek(
     identities: &[Identity],
     pass: Option<&str>,
     salt: &[u8; 16],
-) -> Result<[u8; 32]> {
+) -> Result<zeroize::Zeroizing<[u8; 32]>> {
     if sgto.len() < SGTO_HEADER + 4 || sgto[0..4] != SGTO_MAGIC {
         return Err(Error::Msg("missing SGTO".into()));
     }
@@ -850,7 +865,7 @@ pub fn unwrap_cek(
                     let wrap_key = wrap_key_from_shared(shared.as_bytes(), &eph_pk, &pk.x25519_pk)?;
                     if let Ok(cek) = aes_unwrap(&wrap_key, &nonce, &tag, ct) {
                         if cek.len() == 32 {
-                            let mut out = [0u8; 32];
+                            let mut out = zeroize::Zeroizing::new([0u8; 32]);
                             out.copy_from_slice(&cek);
                             return Ok(out);
                         }
@@ -868,7 +883,7 @@ pub fn unwrap_cek(
                     let wrap_key = wrap_key_from_shared(shared.as_bytes(), &eph_pk, &pk.x25519_pk)?;
                     if let Ok(cek) = aes_unwrap(&wrap_key, &nonce, &tag, ct) {
                         if cek.len() == 32 {
-                            let mut out = [0u8; 32];
+                            let mut out = zeroize::Zeroizing::new([0u8; 32]);
                             out.copy_from_slice(&cek);
                             return Ok(out);
                         }
@@ -886,11 +901,11 @@ pub fn unwrap_cek(
                 let ct = &sgto[i + 28..i + 60];
                 i += 12 + 16 + 32;
                 if let Some(p) = pass.filter(|s| !s.is_empty()) {
-                    let mut key = [0u8; 32];
-                    pbkdf2_hmac::<Sha256>(p.as_bytes(), salt, PBKDF2_ITERS, &mut key);
+                    let mut key = zeroize::Zeroizing::new([0u8; 32]);
+                    pbkdf2_hmac::<Sha256>(p.as_bytes(), salt, PBKDF2_ITERS, key.as_mut());
                     if let Ok(cek) = aes_unwrap(&key, &nonce, &tag, ct) {
                         if cek.len() == 32 {
-                            let mut out = [0u8; 32];
+                            let mut out = zeroize::Zeroizing::new([0u8; 32]);
                             out.copy_from_slice(&cek);
                             return Ok(out);
                         }
@@ -915,7 +930,7 @@ pub fn unwrap_cek(
                     let key = argon2id_key(p.as_bytes(), &salt, m_kib, t, p_lanes)?;
                     if let Ok(cek) = aes_unwrap(&key, &nonce, &tag, ct) {
                         if cek.len() == 32 {
-                            let mut out = [0u8; 32];
+                            let mut out = zeroize::Zeroizing::new([0u8; 32]);
                             out.copy_from_slice(&cek);
                             return Ok(out);
                         }
@@ -1006,7 +1021,7 @@ mod tests {
         let cek = [5u8; 32];
         let salt = [2u8; 16];
         let sgto = build_sgto(&cek, std::slice::from_ref(&pk), None, &salt).unwrap();
-        assert_eq!(unwrap_cek(&sgto, &[id], None, &salt).unwrap(), cek);
+        assert_eq!(&*unwrap_cek(&sgto, &[id], None, &salt).unwrap(), &cek);
         // A plain file is refused by load_with_pass but still opens with load/load_unlocking.
         let plain = dir.join("plain.sgk");
         let p = Identity::generate().unwrap();
@@ -1036,9 +1051,9 @@ mod tests {
         let sgto = build_sgto(&cek, &[alice.public()], Some("hunter2"), &salt).unwrap();
         assert!(read_sgto_at(&sgto, 0).is_some());
         let got = unwrap_cek(&sgto, &[alice], None, &salt).unwrap();
-        assert_eq!(got, cek);
+        assert_eq!(&*got, &cek);
         let got2 = unwrap_cek(&sgto, &[], Some("hunter2"), &salt).unwrap();
-        assert_eq!(got2, cek);
+        assert_eq!(&*got2, &cek);
         assert!(unwrap_cek(&sgto, &[bob], None, &salt).is_err());
         assert!(unwrap_cek(&sgto, &[], Some("wrong"), &salt).is_err());
     }
@@ -1066,8 +1081,8 @@ mod tests {
             .any(|w| w == &blk[8..blk.len() - 4]));
         for id in [&a, &b, &c] {
             assert_eq!(
-                unwrap_cek(&add, std::slice::from_ref(id), None, &salt).unwrap(),
-                cek
+                &*unwrap_cek(&add, std::slice::from_ref(id), None, &salt).unwrap(),
+                &cek
             );
         }
         // remove b: b locked out, a and c still open
@@ -1083,8 +1098,8 @@ mod tests {
         assert_eq!(n, 1);
         assert!(unwrap_cek(&rm, std::slice::from_ref(&b), None, &salt).is_err());
         assert_eq!(
-            unwrap_cek(&rm, std::slice::from_ref(&c), None, &salt).unwrap(),
-            cek
+            &*unwrap_cek(&rm, std::slice::from_ref(&c), None, &salt).unwrap(),
+            &cek
         );
         // replace with c only
         let (rp, _) = sgto_rewrap(
@@ -1099,8 +1114,8 @@ mod tests {
         .unwrap();
         assert!(unwrap_cek(&rp, std::slice::from_ref(&a), None, &salt).is_err());
         assert_eq!(
-            unwrap_cek(&rp, std::slice::from_ref(&c), None, &salt).unwrap(),
-            cek
+            &*unwrap_cek(&rp, std::slice::from_ref(&c), None, &salt).unwrap(),
+            &cek
         );
         // nobody left: refused
         assert!(sgto_rewrap(

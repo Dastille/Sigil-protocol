@@ -1,6 +1,9 @@
 # Build Sigil from source
 
-Same crate on Linux, Windows, and macOS. Rust 1.70+ (`rustup`).
+Same crate on Linux, Windows, and macOS. Rust 1.88 or newer for a default build
+(`sha2` 0.11, pulled in by `ed25519-dalek` 3, sets `rust-version = "1.88"`).
+`--features passkey` needs Rust 1.89. `--features lab` needs Rust 1.95.
+Checked with rustc 1.100.
 
 ```
 cd crate/sigil
@@ -20,7 +23,15 @@ Releases are tagged on GitHub; the first is [v0.9.0](https://github.com/Dastille
 
 **CI**
 
-Every push and PR to `main` runs `.github/workflows/ci.yml`: `cargo build --locked --all-targets` + `cargo test --locked` (lib + integration tests), plus a second job that installs libudev-dev + pkg-config, builds `--features passkey` headless, runs `cargo clippy --features passkey --all-targets -D warnings` (the lint job only covers default features), and runs the whole test suite with the feature on (passkey logic against the software authenticator). Separate jobs run `cargo fmt --check`, default-feature clippy, and `cargo audit`. `cargo audit` fails on any vulnerability advisory and nothing is ignored (there is no `.cargo/audit.toml`); the audit job also checks that the unmaintained GUI crates removed with the eframe 0.37 upgrade (paste, ttf-parser, zbus/zvariant) stay out of `Cargo.lock`. A `lab` job builds and lints `--features lab` and smoke-tests the `sigil-lab` window under Xvfb (`SIGIL_LAB_SMOKE_FRAMES=40` renders every page, then closes). Cargo deps and `target/` are cached. Tagged releases still use `release.yml`.
+The workflows in `.github/workflows/` are manual only (`workflow_dispatch`). They do not
+run on push, pull request, tag, or a schedule. Local checks are the merge gate:
+`cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
+`cargo test --all-features`, and `cargo audit`. The workflow files describe the same
+commands for when someone starts them by hand. `cargo audit` fails on a vulnerability
+advisory and nothing is ignored (there is no `.cargo/audit.toml`). The audit notes also
+check that the unmaintained GUI crates removed with the eframe 0.37 upgrade (`paste`,
+`ttf-parser`, `zbus` / `zvariant`) stay out of `Cargo.lock`. Tagged releases use
+`release.yml`, also manual.
 
 **Mount / FUSE (Linux)**
 

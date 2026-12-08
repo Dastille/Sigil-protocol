@@ -125,6 +125,11 @@ pub struct SealScan {
     pub missing: usize,
     /// Damaged shards that look wiped (a long run of one repeated byte).
     pub wiped_looking: usize,
+    /// A vow copy failed its check while the shard CRCs were graded.
+    pub copies_torn: bool,
+    /// No vow copy can be trusted: none parse, or the ones that parse disagree.
+    /// One bad copy with the others still agreeing is [`Self::copies_torn`] only.
+    pub vow_lost: bool,
     /// The damage kind.
     pub kind: DamageKind,
     /// The repair path.
@@ -148,6 +153,11 @@ pub struct RepairScan {
     pub missing: usize,
     /// Overall damage kind.
     pub kind: DamageKind,
+    /// True when a vow copy is damaged (shard grades may still be clean).
+    pub copies_torn: bool,
+    /// True when no vow copy can be trusted. A file can have `copies_torn`
+    /// and still be repairable from a surviving copy.
+    pub vow_lost: bool,
     /// The hardest repair any seal needs.
     pub path: RepairPath,
     /// Padded estimate of the repair time in seconds (the check of clean parts included).
@@ -205,7 +215,31 @@ fn grade(file: &[u8], h: &Header, prefix: usize) -> SealScan {
             GradedShard::Missing => Grade::Missing,
         })
         .collect();
-    grade_states(h, &grades)
+    let mut scan = grade_states(h, &grades);
+    if h.vow() {
+        let blocks = header::vow_blocks(file, h, prefix);
+        match header::geas_from_slots(&blocks) {
+            Ok(_) => {
+                let parsed = blocks
+                    .iter()
+                    .filter(|b| header::read_vow(b).is_some())
+                    .count();
+                if parsed < blocks.len() {
+                    scan.copies_torn = true;
+                    if scan.kind == DamageKind::Clean {
+                        scan.path = RepairPath::Quick;
+                    }
+                }
+            }
+            // None parse, or two intact copies disagree: nothing to rebuild from.
+            Err(_) => {
+                scan.copies_torn = true;
+                scan.vow_lost = true;
+                scan.path = RepairPath::NotEnough;
+            }
+        }
+    }
+    scan
 }
 
 /// How one shard looked to the scan.
@@ -294,6 +328,8 @@ pub(crate) fn grade_states(h: &Header, grades: &[Grade]) -> SealScan {
         damaged,
         missing,
         wiped_looking,
+        copies_torn: false,
+        vow_lost: false,
         kind,
         path,
     }
@@ -319,6 +355,8 @@ fn summarize(file_len: u64, seals: &[(SealScan, u64)]) -> RepairScan {
         damaged: 0,
         missing: 0,
         kind: DamageKind::Clean,
+        copies_torn: false,
+        vow_lost: false,
         path: RepairPath::NotNeeded,
         est_secs: 0.0,
     };
@@ -329,6 +367,12 @@ fn summarize(file_len: u64, seals: &[(SealScan, u64)]) -> RepairScan {
         out.missing += s.missing;
         if s.path != RepairPath::NotNeeded {
             out.torn += 1;
+        }
+        if s.copies_torn {
+            out.copies_torn = true;
+        }
+        if s.vow_lost {
+            out.vow_lost = true;
         }
         out.kind = out.kind.merge(s.kind);
         out.path = out.path.max(s.path);
@@ -404,7 +448,16 @@ pub fn coarse_time(secs: f64) -> String {
 impl RepairScan {
     /// Plain-English lines for a person (no trailing newline).
     pub fn describe(&self) -> String {
-        let mut s = format!("Scan: {}.", self.kind.words());
+        let lead = if self.copies_torn && self.kind == DamageKind::Clean {
+            if self.path == RepairPath::NotEnough {
+                "shard data is intact, but no vow copy can be trusted"
+            } else {
+                "shard data is intact, but a vow copy is damaged"
+            }
+        } else {
+            self.kind.words()
+        };
+        let mut s = format!("Scan: {lead}.");
         if self.kind != DamageKind::Clean {
             s.push_str(&format!(
                 " Shards: {} good, {} damaged, {} missing",
@@ -419,7 +472,10 @@ impl RepairScan {
             s.push('.');
         }
         s.push_str(&format!("\nRepair: {}.", self.path.words()));
-        if self.path != RepairPath::NotEnough && self.path != RepairPath::NotNeeded {
+        // A lost vow is not a repair, so it has no time. A torn copy that still
+        // has an agreed survivor, and every other "probably too damaged" body,
+        // keeps the estimate.
+        if self.path != RepairPath::NotNeeded && !self.vow_lost {
             s.push_str(&format!(
                 "\nEstimated time: {} on a computer like the one this was measured on (a rough guess, padded high).",
                 coarse_time(self.est_secs)
@@ -431,9 +487,11 @@ impl RepairScan {
     /// JSON object (no surrounding comma).
     pub fn json(&self) -> String {
         format!(
-            "{{\"kind\":\"{}\",\"path\":\"{}\",\"seals\":{},\"torn\":{},\"clean\":{},\"damaged\":{},\"missing\":{},\"est_secs\":{:.1}}}",
+            "{{\"kind\":\"{}\",\"path\":\"{}\",\"copies_torn\":{},\"vow_lost\":{},\"seals\":{},\"torn\":{},\"clean\":{},\"damaged\":{},\"missing\":{},\"est_secs\":{:.1}}}",
             self.kind.code(),
             self.path.code(),
+            self.copies_torn,
+            self.vow_lost,
             self.seals,
             self.torn,
             self.clean,

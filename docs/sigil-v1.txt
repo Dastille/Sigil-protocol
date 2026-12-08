@@ -104,6 +104,10 @@ then    Keystone trailer (new seals): SGKT | version=1 | 160-byte header copy
 Ember magic is SGEM so a shard prefix is not mistaken for the object front.
 Shard CRC covers payload only, so the binding is independent of Ember bytes.
 The Vow is copied after each Ember so Geas still applies if the prefix is gone.
+The Vow's own lock is a CRC-32 over its first 124 bytes. That CRC is a usage
+check: a damaged copy is skipped, and if no copy agrees the file is refused.
+It is not access control. The companion hashes are not a key, and anyone who
+can edit the file can rewrite every copy of the Vow.
 
 Work packs (magic SGWK) concatenate sequential .sg1 stars for large payloads.
 

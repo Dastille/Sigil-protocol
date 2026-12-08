@@ -46,8 +46,11 @@ erasures ≤ n − k):
 
 `mend` always makes the final call. "not-enough" is worded "probably too damaged" for
 that reason, and `--scan` exits 0 whenever the scan ran (1 if the file could not be
-scanned). The tests check that a "not-enough" file is still refused by `mend`, and that a
-"deeper-hard" file with one flip per shard is still repaired to the original bytes.
+scanned). Exit 2 only when no vow copy can be trusted, including when a wipe took
+every copy. One bad copy with the others still agreeing exits 0 and still prints
+its time estimate. The tests check that a "not-enough" file is still refused by
+`mend`, and that a "deeper-hard" file with one flip per shard is still repaired to
+the original bytes.
 
 ## Time estimate
 
@@ -68,7 +71,8 @@ wait-UX notes ask. Measurement scripts: `rates.py` and
 
 ## Decisions
 
-- `sigil mend --scan FILE`: print the scan, write nothing, exit 0 (1 if unscannable).
+- `sigil mend --scan FILE`: print the scan, write nothing, exit 0 (1 if unscannable;
+  2 only when the companion vow cannot be recovered).
   Refuses several copies. `--json` adds a `scan` object
   (`kind`, `path`, `seals`, `torn`, `clean`, `damaged`, `missing`, `est_secs`).
 - Plain `sigil mend` on a single Sigil: scan first; if the estimate is 10 s or more, print

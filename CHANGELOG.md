@@ -479,6 +479,33 @@
 
 ### Repair
 
+- A repair that fails its own integrity check is now refused. `mend` (single archives and
+  large-file packs) checks the repaired bytes against the sealed true name and Merkle root
+  before writing; if they do not match, it exits 2 and writes nothing. Before, a Glyph
+  archive with an edited digest could be "mended" (exit 0) into a file that then failed
+  to open.
+- `gather` refuses pieces whose CRC is valid but whose data is wrong (a forged or
+  substituted shard). The rebuilt shard set must match the sealed Merkle root; otherwise
+  `gather` exits 2 and writes nothing. Before, it wrote an archive that failed to open.
+  A Glyph `gather` that is short of pieces still says how many it has and exits 2.
+- Vow (companion lock) copies: `unseal`, `verify`, `mend` and `mend --scan` now use only
+  the copies that pass their check and agree. Damaging the front copy and the copy after
+  it no longer lets a `--bind` archive open without its companion. An archive whose vow
+  copies parse but disagree (only possible by a deliberate edit or a CRC-32 collision) now
+  refuses to open, fails `verify` and is not mended (exit 2, nothing written). Files that
+  opened before because the copies disagreed now fail closed. `mend` rewrites damaged vow
+  copies from the agreed copy, including in each part of a large-file pack.
+- `mend --scan` exits 2 only when no vow copy can be trusted (every copy damaged, or the
+  intact copies disagree). A body that is "probably too damaged", and a file with one bad
+  vow copy while the others agree, still exit 0 and print the time estimate. `--json`
+  adds `"vow_lost"`.
+- Documented: the companion requirement (`--bind`) is a usage check, not access control.
+  The vow is protected by a CRC-32, not a key, so anyone who can edit the file can
+  rewrite every copy (`docs/sigil-v1.txt`, `--bind` help).
+- Fewer plain copies of key material in memory: identity masters, unwrapped content keys,
+  shared-secret wrap keys and segment keys are held in buffers that are wiped on drop.
+  `Identity::from_master` now takes `Zeroizing<[u8; 32]>`.
+- No `.sg1` format change. `rust-version = "1.88"` is now stated in `Cargo.toml`.
 - A Tome whose first bytes are lost (the 17-byte folder header in front of its body, for
   example zeroed by a bad sector) no longer opens as one file. If the body can still be
   proven (its own hashes and labels), `unseal` restores every member it can verify and

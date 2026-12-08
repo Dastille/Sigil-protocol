@@ -2089,6 +2089,8 @@ pub(crate) fn star_field(sealed: &[u8]) -> String {
 /// `--segment-keys` log) under a fresh random key that is returned for the caller to wrap into the
 /// key ring with `keyring::put`. Refuses a segment-keys log without `--pass` / `--to` (there would
 /// be nowhere to keep the key). Writes nothing.
+type SegKey = zeroize::Zeroizing<[u8; 32]>;
+
 fn seal_segment(
     log: &Log,
     seq: u64,
@@ -2096,7 +2098,7 @@ fn seal_segment(
     mode: Mode,
     pass: Option<&str>,
     recipients: &[PublicIdentity],
-) -> Result<(Vec<u8>, Option<[u8; 32]>)> {
+) -> Result<(Vec<u8>, Option<SegKey>)> {
     let data: &[u8] = &pad_plain(log, data)?;
     // Per-segment keys: the segment is sealed to its own fresh key; --pass / --to only wrap that
     // key into the key ring. Without them there would be nowhere to keep it, so refuse first.

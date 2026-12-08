@@ -484,24 +484,8 @@ pub(crate) fn sgto_from_prefix(file: &[u8], h: &Header) -> Option<Vec<u8>> {
     header::sgto_slice(h, file).map(std::borrow::Cow::into_owned)
 }
 
-fn vow_from_prefix(file: &[u8], h: &Header, prefix: usize) -> Option<Vec<u8>> {
-    if !h.vow() {
-        return None;
-    }
-    let vow_off = prefix.saturating_sub(VOW_SIZE);
-    if let Some(slice) = file.get(vow_off..vow_off + VOW_SIZE) {
-        if header::read_vow(slice).is_some() {
-            return Some(slice.to_vec());
-        }
-    }
-    // Ember stride may still carry the Vow when the front map is gone.
-    let ember_vow = prefix + HEADER_SIZE;
-    if let Some(slice) = file.get(ember_vow..ember_vow + VOW_SIZE) {
-        if header::read_vow(slice).is_some() {
-            return Some(slice.to_vec());
-        }
-    }
-    None
+fn vow_from_prefix(file: &[u8], h: &Header, prefix: usize) -> Result<Option<Vec<u8>>> {
+    header::agreed_vow_bytes(file, h, prefix)
 }
 
 /// In-place mend: rebuild a healthy .sg1 from ≥k CRC-good shards in a torn mark.
@@ -586,7 +570,7 @@ fn mend_bytes_stats_inner(
     header::ensure_single_seal(file, &h, prefix)?;
     let n = h.n as usize;
     let k = h.k as usize;
-    let vow = vow_from_prefix(file, &h, prefix);
+    let vow = vow_from_prefix(file, &h, prefix)?;
     let sgto = sgto_from_prefix(file, &h);
     // A private-label (v3) seal opens only through its key wrap; a copy rebuilt without
     // it could never be unsealed, so do not write one and call it repaired.
@@ -604,6 +588,17 @@ fn mend_bytes_stats_inner(
                 "Glyph needs all {n} shards, have {live_count}"
             )));
         };
+        let mut payload = Vec::new();
+        for s in &shards {
+            payload.extend_from_slice(s);
+        }
+        payload.truncate(h.folded_len as usize);
+        stats.gate_calls += 1;
+        if checked_shards(&h, &payload).is_none() {
+            return Err(crate::Error::Msg(
+                "quick repair failed the true-name/Merkle check".into(),
+            ));
+        }
         return Ok((
             assemble_mark(&h, &shards, vow.as_deref(), sgto.as_deref()),
             false,
@@ -770,7 +765,7 @@ pub(crate) fn mend_soft_legacy(file: &[u8]) -> (Result<Vec<u8>>, usize) {
         let (h, prefix, _) = locate_header(file)?;
         let n = h.n as usize;
         let k = h.k as usize;
-        let vow = vow_from_prefix(file, &h, prefix);
+        let vow = vow_from_prefix(file, &h, prefix)?;
         let sgto = sgto_from_prefix(file, &h);
         let systematic = h.version >= 2;
         let graded = header::gather_graded_shards(file, &h, prefix);
@@ -918,7 +913,9 @@ pub fn mend_copies(copies: &[&[u8]]) -> Result<CopiesMend> {
             }
         }
         if vow.is_none() {
-            vow = vow_from_prefix(c, &h, prefix);
+            if let Ok(v) = vow_from_prefix(c, &h, prefix) {
+                vow = v;
+            }
         }
         if sgto.is_none() {
             sgto = sgto_from_prefix(c, &h);
@@ -926,6 +923,11 @@ pub fn mend_copies(copies: &[&[u8]]) -> Result<CopiesMend> {
     }
     let live_combined = pooled.iter().filter(|s| s.is_some()).count();
     let header_per_copy: Vec<bool> = located.iter().map(|l| l.is_some()).collect();
+    if h.vow() && vow.is_none() {
+        return Err(crate::Error::Msg(
+            "the vow record is damaged in every copy; refusing".into(),
+        ));
+    }
     let need = if h.mode() == crate::Mode::Glyph { n } else { k };
     if live_combined < need {
         return Err(crate::Error::Msg(format!(
@@ -935,13 +937,16 @@ pub fn mend_copies(copies: &[&[u8]]) -> Result<CopiesMend> {
     let systematic = h.version >= 2;
     let shards: Vec<Vec<u8>> = if h.mode() == crate::Mode::Glyph {
         let all: Vec<Vec<u8>> = pooled.into_iter().flatten().collect();
-        let leaves: Vec<[u8; 32]> = all.iter().map(|s| sha256(s)).collect();
-        if merkle::merkle_root(&leaves) != h.merkle {
-            return Err(crate::Error::Msg(
-                "pooled shards fail the Merkle check; refusing to write a result".into(),
-            ));
+        let mut payload = Vec::new();
+        for s in &all {
+            payload.extend_from_slice(s);
         }
-        all
+        payload.truncate(h.folded_len as usize);
+        checked_shards(&h, &payload).ok_or_else(|| {
+            crate::Error::Msg(
+                "pooled shards fail the true-name/Merkle check; refusing to write a result".into(),
+            )
+        })?
     } else {
         let parts: Vec<(usize, Vec<u8>)> = pooled
             .into_iter()
@@ -1025,26 +1030,40 @@ pub fn gather(dir: &Path) -> Result<Vec<u8>> {
 
 /// Rebuild a healthy .sg1 from pieces spread across several folders.
 pub fn gather_dirs(dirs: &[&Path]) -> Result<Vec<u8>> {
-    let (mut shards, k, n, map, parts) = scan_dirs(dirs)?;
+    let (shards, k, n, map, _parts) = scan_dirs(dirs)?;
     let (h, _, _) = locate_header(&map)?;
     if h.mode() == crate::Mode::Glyph {
-        if shards.len() < n {
-            return Err(crate::Error::Msg(format!(
-                "Glyph needs all {n} pieces, have {}",
-                shards.len()
-            )));
-        }
-        shards.sort_by_key(|(i, _)| *i);
-        let mut out = map;
-        let stride = shard_stride(&h);
-        for i in 0..n {
-            if let Some((_, body)) = parts.iter().find(|(idx, _)| *idx == i) {
-                out.extend_from_slice(body);
-            } else {
-                out.extend_from_slice(&vec![0u8; stride]);
+        let mut slot: Vec<Option<Vec<u8>>> = vec![None; n];
+        for (i, body) in shards {
+            if i < n && slot[i].is_none() {
+                slot[i] = Some(body);
             }
         }
-        return Ok(out);
+        let have = slot.iter().filter(|s| s.is_some()).count();
+        let Some(payloads) = slot.into_iter().collect::<Option<Vec<_>>>() else {
+            return Err(crate::Error::Msg(format!(
+                "Glyph needs all {n} pieces, have {have}"
+            )));
+        };
+        // The sealed Merkle root is the hash tree of these shard bodies. A CRC-valid
+        // wrong shard changes that tree, so the root check is enough; re-encoding and
+        // hashing the plaintext again only repeats it.
+        let leaves: Vec<[u8; 32]> = payloads.iter().map(|s| sha256(s)).collect();
+        if merkle::merkle_root(&leaves) != h.merkle {
+            return Err(crate::Error::Msg(
+                "gathered pieces fail the true-name/Merkle check; refusing to write a result"
+                    .into(),
+            ));
+        }
+        let rebuilt = payloads;
+        let prefix = header::body_prefix_file(&h, &map);
+        let vow = header::agreed_vow_bytes(&map, &h, prefix)?;
+        return Ok(assemble_mark(
+            &h,
+            &rebuilt,
+            vow.as_deref(),
+            sgto_from_prefix(&map, &h).as_deref(),
+        ));
     }
     if shards.len() < k {
         return Err(crate::Error::Msg(format!(
@@ -1052,7 +1071,49 @@ pub fn gather_dirs(dirs: &[&Path]) -> Result<Vec<u8>> {
             shards.len()
         )));
     }
-    let payload = rs::decode_indexed(&shards, k, h.folded_len as usize, h.version >= 2)?;
+    // Every original shard is here and the hash tree matches: write those bodies.
+    // Re-encoding (and the plaintext hash) is only for a short or mismatched set,
+    // where a bad parity shard can still be rebuilt from good data shards.
+    let mut slot: Vec<Option<Vec<u8>>> = vec![None; n];
+    let mut spare: Vec<(usize, Vec<u8>)> = Vec::new();
+    for (i, body) in shards {
+        if i < n && slot[i].is_none() {
+            slot[i] = Some(body);
+        } else {
+            spare.push((i, body));
+        }
+    }
+    let full = spare.is_empty() && slot.iter().all(|s| s.is_some());
+    let rebuilt = if full {
+        let ordered: Vec<Vec<u8>> = slot.into_iter().flatten().collect();
+        let leaves: Vec<[u8; 32]> = ordered.iter().map(|s| sha256(s)).collect();
+        if merkle::merkle_root(&leaves) == h.merkle {
+            ordered
+        } else {
+            let parts: Vec<(usize, Vec<u8>)> = ordered.into_iter().enumerate().collect();
+            let payload = rs::decode_indexed(&parts, k, h.folded_len as usize, h.version >= 2)?;
+            checked_shards(&h, &payload).ok_or_else(|| {
+                crate::Error::Msg(
+                    "gathered pieces fail the true-name/Merkle check; refusing to write a result"
+                        .into(),
+                )
+            })?
+        }
+    } else {
+        let mut parts: Vec<(usize, Vec<u8>)> = slot
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.map(|b| (i, b)))
+            .collect();
+        parts.extend(spare);
+        let payload = rs::decode_indexed(&parts, k, h.folded_len as usize, h.version >= 2)?;
+        checked_shards(&h, &payload).ok_or_else(|| {
+            crate::Error::Msg(
+                "gathered pieces fail the true-name/Merkle check; refusing to write a result"
+                    .into(),
+            )
+        })?
+    };
     let prefix = header::body_prefix_file(&h, &map);
     let vow = if h.vow() && map.len() >= prefix {
         if prefix >= VOW_SIZE {
@@ -1063,9 +1124,6 @@ pub fn gather_dirs(dirs: &[&Path]) -> Result<Vec<u8>> {
     } else {
         None
     };
-    let rebuilt: Vec<Vec<u8>> = (0..n)
-        .map(|i| rs::encode_shard_index(&payload, k, i, h.version >= 2))
-        .collect::<Result<_>>()?;
     Ok(assemble_mark(
         &h,
         &rebuilt,
@@ -1373,7 +1431,10 @@ fn true_name_matches(h: &Header, live: &[&[u8]], folded: usize) -> Result<()> {
 
 /// Walk the canonical layout (what `assemble_mark` writes) against `file` without building it.
 fn compare_layout(file: &[u8], h: &Header, prefix: usize, shards: &[&[u8]]) -> Canon {
-    let vow = vow_from_prefix(file, h, prefix);
+    let vow = match vow_from_prefix(file, h, prefix) {
+        Ok(v) => v,
+        Err(_) => return Canon::Differs,
+    };
     let sgto = sgto_from_prefix(file, h);
     let hdr = write_header(h);
     let mut pos = 0usize;

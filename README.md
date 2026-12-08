@@ -443,7 +443,7 @@ detect reports in `scrub.rs` / `doctor.rs`):
 
 | Code | Meaning | Examples |
 |---:|---|---|
-| 0 | Done; or checked and fine | `seal`, `unseal`, `mend` succeeded; `scry` / `verify` ok (also when `needs repair` is printed and `live >= need`); `mend --scan` ran |
+| 0 | Done; or checked and fine | `seal`, `unseal`, `mend` succeeded; `scry` / `verify` ok (also when `needs repair` is printed and `live >= need`); `mend --scan` ran (including "probably too damaged"; exit 2 only when the companion vow cannot be recovered) |
 | 1 | Error, or a key problem | wrong or missing passphrase or identity (`Wrong passphrase or key — this Sigil Archive is Warded`); `--ward-file` wrong/missing; unreadable input; `detect` warnings |
 | 2 | Not recoverable / too damaged (nothing written), or a usage error | `scry` / `verify` `NOT recoverable`; `mend` could not repair; `unseal` / `open` on an unrecoverable archive; `gather` / `frost mend` short on pieces or mana; a plain Tome whose folder list is damaged (`folder list damaged: …`) or whose first bytes are damaged (`Tome head damaged`); `detect --scrub` found an uncorrectable Sigil; a refused option such as `--pass VALUE` |
 | 3 | Nothing could be checked | `detect --scrub` on Frost Rune pieces or a folder with no `.sg1`; `boot` found no Sigil |
