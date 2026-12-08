@@ -36,7 +36,12 @@ these inputs, not only on convenient ones:
 - all zeros, all one other byte, a repeating pattern, and random bytes;
 - large input; for streaming code, input bigger than the in-memory path takes (use a
   file-based test: the shared in-memory corpus stops at 4 MiB + 1);
-- truncated, bit-flipped, and wrong-key input.
+- truncated, bit-flipped, and wrong-key input;
+- parameter ranges, not only the defaults: shard counts from the minimum to the cap
+  (`--shards 16` to `254`, for example 44 and 88), every mode, with and without a
+  passphrase, and sizes on and around the points where padding shards appear (the shard
+  count, half and double it, the block size). A default-settings test can pass while a
+  high shard count breaks.
 
 Tamper and damage must fail closed: an error, or the exact original bytes, never different
 bytes and never a success message for a result that does not pass its own check
@@ -44,13 +49,20 @@ bytes and never a success message for a result that does not pass its own check
 
 When a rule infers a state from the data (blank, empty, wiped, constant, damaged), try the
 shortest and most regular input that satisfies it by definition. A one-byte body is "all the
-same byte" by definition; a rule that counts it as blank is wrong.
+same byte" by definition; a rule that counts it as blank is wrong. Also check the rule
+against everything a valid file contains: zero padding shards added after folding or
+encrypting, all-zero parity, and all-zero input. Padding and a wiped shard can look
+identical; the rule must not call a valid file damaged on that basis.
+
+Any verdict the tool prints (`scry`, `verify`, the repair assessment) must agree with what
+`mend` can actually do. Add a test that compares the two on the same damaged bytes, across
+the inputs and parameter ranges above.
 
 Mechanism: `crate/sigil/src/edge_inputs.rs` holds the shared corpus (`corpus`,
 `large_corpus`) and damage helpers. `crate/sigil/src/edge_tests.rs` runs it, plus
 `proptest` properties. New data-handling code adds its cases there or calls the helpers.
-Two repair-verdict rules in that file must hold for every input: a file that mend
-restores is never reported "not recoverable", and a file reported healthy, torn or
+Two repair-verdict rules in that file must hold for every input and shard count: a file
+that mend restores is never reported "not recoverable", and a file reported healthy, torn or
 repairable does restore.
 
 ## Existing checks stay as strict as they are

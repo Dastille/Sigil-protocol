@@ -21,6 +21,28 @@ fn seal_of(e: &Edge, mode: Mode, pass: Option<&str>) -> Vec<u8> {
         .unwrap_or_else(|err| panic!("{}: {mode:?}: seal failed: {err}", e.label))
 }
 
+/// Seal with an explicit shard count (`None` = the default for the mode and size), the way
+/// `--shards` does. Padding shards, parity shards and the shard length all change with it.
+fn seal_shards(data: &[u8], mode: Mode, pass: Option<&str>, shards: Option<u8>) -> Vec<u8> {
+    crate::seal_kn(
+        data,
+        mode,
+        pass,
+        "edge.bin",
+        false,
+        "",
+        &[],
+        shards,
+        crate::DEFAULT_PIECE,
+    )
+    .unwrap_or_else(|err| {
+        panic!(
+            "{} bytes {mode:?} shards {shards:?}: seal failed: {err}",
+            data.len()
+        )
+    })
+}
+
 /// The original comes back, as-is or after `mend` (the check the `sigil mend` command ends
 /// with: the unsealed bytes equal the original).
 fn recovers(hurt: &[u8], data: &[u8], pass: Option<&str>) -> bool {
@@ -34,9 +56,9 @@ fn recovers(hurt: &[u8], data: &[u8], pass: Option<&str>) -> bool {
 }
 
 /// Check the two verdict rules on one damaged copy; `Err` carries the broken rule.
-fn verdict_matches_repair(hurt: &[u8], data: &[u8]) -> Result<(), String> {
+fn verdict_matches_repair(hurt: &[u8], data: &[u8], pass: Option<&str>) -> Result<(), String> {
     let c = assess_seal(hurt, MendMode::Deep, &mut ProbeBudget::with_secs(60));
-    let ok = recovers(hurt, data, None);
+    let ok = recovers(hurt, data, pass);
     match (&c, ok) {
         (Condition::Unrecoverable(why), true) => Err(format!(
             "mend restores the original but verdict is NOT recoverable ({why})"
@@ -124,7 +146,7 @@ fn repair_verdict_agrees_with_mend_on_every_edge_input() {
         for mode in [Mode::Glyph, Mode::Reflection, Mode::Seal] {
             let sg = seal_of(&e, mode, None);
             for (name, hurt) in damage_cases(&sg, 0xD00D ^ e.data.len() as u64) {
-                if let Err(why) = verdict_matches_repair(&hurt, &e.data) {
+                if let Err(why) = verdict_matches_repair(&hurt, &e.data, None) {
                     failures.push(format!("{} {mode:?} {name}: {why}", e.label));
                 }
             }
@@ -220,6 +242,62 @@ fn tamper_and_truncation_fail_closed() {
     }
 }
 
+/// Parameter ranges, not only the defaults: shard counts from the minimum to the cap, with and
+/// without a passphrase, at sizes on and around the points where padding shards appear
+/// (shard count, half and double it, the block size, a few KiB). Zero padding shards sit
+/// beside real data here, so any "looks blank" rule is tried against them. The intact seal is
+/// healthy, it round-trips, and the verdict agrees with `mend` for every damage pattern.
+#[test]
+fn verdict_agrees_with_mend_across_shard_counts_and_sizes() {
+    let sizes = [
+        0usize, 1, 15, 16, 17, 43, 44, 45, 87, 88, 89, 253, 254, 255, 1000, 4097,
+    ];
+    let mut failures = Vec::new();
+    for shards in [
+        None,
+        Some(16u8),
+        Some(24),
+        Some(44),
+        Some(88),
+        Some(252),
+        Some(254),
+    ] {
+        for mode in [Mode::Glyph, Mode::Reflection, Mode::Seal] {
+            for fill in [Fill::Zeros, Fill::Same, Fill::Random] {
+                for &len in &sizes {
+                    for pass in [None, Some(PASS)] {
+                        let data = edge::bytes(fill, len, 5);
+                        let tag = format!(
+                            "{fill:?}-{len} {mode:?} shards={shards:?} {}",
+                            if pass.is_some() { "encrypted" } else { "plain" }
+                        );
+                        let sg = seal_shards(&data, mode, pass, shards);
+                        if crate::unseal(&sg, pass).ok().as_deref() != Some(&data[..]) {
+                            failures.push(format!("{tag}: round trip failed"));
+                            continue;
+                        }
+                        let c = assess_seal(&sg, MendMode::Deep, &mut ProbeBudget::with_secs(60));
+                        if c != Condition::Healthy {
+                            failures.push(format!("{tag}: intact seal reads as {c:?}"));
+                        }
+                        for (name, hurt) in damage_cases(&sg, len as u64) {
+                            if let Err(why) = verdict_matches_repair(&hurt, &data, pass) {
+                                failures.push(format!("{tag} {name}: {why}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} problem(s):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
 /// Sizes at the piece floor, 1 MiB, and 4 MiB (one byte either side): round trip and an
 /// intact seal reads as healthy or, when the probe is skipped for size, not as damaged.
 #[test]
@@ -240,7 +318,7 @@ fn crc_damage_at_one_mib_keeps_verdict_and_repair_in_step() {
             let data = edge::bytes(fill, len, 77);
             let sg = crate::seal(&data, Mode::Reflection, None, "edge.bin", false).unwrap();
             let hurt = edge::flip_crc_trailers(&sg);
-            if let Err(why) = verdict_matches_repair(&hurt, &data) {
+            if let Err(why) = verdict_matches_repair(&hurt, &data, None) {
                 panic!("{fill:?}-{len}: {why}");
             }
         }
@@ -264,14 +342,17 @@ proptest! {
         len in prop_oneof![0usize..40, 40usize..600, 600usize..6000],
         fill in fill_strategy(),
         mode in mode_strategy(),
+        shards in prop_oneof![Just(None), (16u8..=254).prop_map(Some)],
+        encrypt in any::<bool>(),
         seed in any::<u64>(),
     ) {
         let data = edge::bytes(fill, len, seed);
-        let sg = crate::seal(&data, mode, None, "edge.bin", false).unwrap();
-        prop_assert_eq!(crate::unseal(&sg, None).unwrap(), data.clone());
+        let pass = encrypt.then_some(PASS);
+        let sg = seal_shards(&data, mode, pass, shards);
+        prop_assert_eq!(crate::unseal(&sg, pass).unwrap(), data.clone());
         for (name, hurt) in damage_cases(&sg, seed) {
-            if let Err(why) = verdict_matches_repair(&hurt, &data) {
-                prop_assert!(false, "{} {:?} {}: {}", len, mode, name, why);
+            if let Err(why) = verdict_matches_repair(&hurt, &data, pass) {
+                prop_assert!(false, "{} {:?} shards {:?} enc {} {}: {}", len, mode, shards, encrypt, name, why);
             }
         }
     }
