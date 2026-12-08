@@ -20,6 +20,10 @@
 //! own. Cutting versions off the end, rolling back and replacing are caught only against a
 //! head the reader pinned earlier ([`PinCheck`]); without a pin they are "not checkable".
 //!
+//! A shared-file vault keeps the same list beside its `SHARED` chart (see `shared.rs`); a
+//! version entry there names `lists/vN.sg1` as `vN.sg1` and its tree digest as the contents
+//! digest.
+//!
 //! The `CHART` format is unchanged, and so is every `.sg1`. A vault without `ACCESS` reads
 //! and writes exactly as before. An older sigil ignores `ACCESS` (it neither checks nor
 //! updates it), so a version it adds to a vault with write rights is refused by every
@@ -686,6 +690,17 @@ pub struct ChartVersion<'a> {
 /// The `CHART` must list exactly the signed versions, with the signed details, and its tip
 /// must be the newest signed version. The first difference is an error naming the version.
 pub fn check_chart(r: &Rights, chart: &[ChartVersion<'_>], tip: u32) -> Result<()> {
+    check_chart_named(r, chart, tip, "CHART")
+}
+
+/// [`check_chart`] for a layout whose version index has another name (`SHARED`): `name`
+/// is the file name used in the errors.
+pub fn check_chart_named(
+    r: &Rights,
+    chart: &[ChartVersion<'_>],
+    tip: u32,
+    name: &str,
+) -> Result<()> {
     for c in chart {
         let Some(s) = r.version(c.n) else {
             return Err(err(format!(
@@ -701,7 +716,7 @@ pub fn check_chart(r: &Rights, chart: &[ChartVersion<'_>], tip: u32) -> Result<(
             || s.modes.as_ref() != c.modes
         {
             return Err(err(format!(
-                "v{}: CHART details differ from the signed record (changed after signing); refusing",
+                "v{}: {name} details differ from the signed record (changed after signing); refusing",
                 c.n
             )));
         }
@@ -709,7 +724,7 @@ pub fn check_chart(r: &Rights, chart: &[ChartVersion<'_>], tip: u32) -> Result<(
     for s in &r.versions {
         if !chart.iter().any(|c| c.n == s.n) {
             return Err(err(format!(
-                "v{} is signed but missing from the CHART (removed, or a commit did not finish); refusing",
+                "v{} is signed but missing from the {name} (removed, or a commit did not finish); refusing",
                 s.n
             )));
         }
@@ -717,7 +732,7 @@ pub fn check_chart(r: &Rights, chart: &[ChartVersion<'_>], tip: u32) -> Result<(
     match r.versions.last() {
         Some(last) if last.n == tip => Ok(()),
         Some(last) => Err(err(format!(
-            "CHART tip is v{tip} but the newest signed version is v{}; refusing",
+            "{name} tip is v{tip} but the newest signed version is v{}; refusing",
             last.n
         ))),
         None => Err(err("no signed versions; refusing")),

@@ -170,7 +170,10 @@ fn scoped_reader_gets_exactly_its_files() {
     assert!(t.contains("locked: docs/plan.md"), "{t}");
     assert!(t.contains("locked: notes.txt"), "{t}");
     assert!(t.contains("(2 locked)"), "{t}");
-    assert!(t.contains("cannot be taken back"), "{t}");
+    assert!(
+        !t.contains("cannot be taken back"),
+        "no how-it-behaves note: {t}"
+    );
     assert_eq!(snap(&d.join("sam")), keep(&live, &["photos"]));
     assert!(!d.join("sam/docs").exists());
     // v1 was saved before the scope: sam reads nothing of it.
@@ -383,6 +386,7 @@ fn scope_changes_are_refused_before_anything_is_written() {
         &e,
         &["vault", "access", "f.txt", "--start", "--identity", "a.sgk"],
     );
+    // a single-file vault takes a scope on its own name only (see cli_access_scopes.rs)
     fails(
         &e,
         &[
@@ -390,11 +394,11 @@ fn scope_changes_are_refused_before_anything_is_written() {
             "access",
             "f.txt",
             "--add-reader",
-            "f.txt=k.sgk.pub",
+            "g.txt=k.sgk.pub",
             "--identity",
             "a.sgk",
         ],
-        "folder vault",
+        "a single-file vault has one path",
     );
     fails(
         &e,
