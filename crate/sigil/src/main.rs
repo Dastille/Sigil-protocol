@@ -6108,6 +6108,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("note: read access cannot be taken back from copies already opened");
                 use std::io::Write;
                 let _ = std::io::stdout().flush();
+                // `exit` skips destructors: wipe the secret keys first.
+                drop(identities);
                 std::process::exit(7);
             }
         }
@@ -7795,6 +7797,8 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
                 eprintln!("note: read access cannot be taken back from copies already opened");
                 use std::io::Write;
                 let _ = std::io::stdout().flush();
+                // `exit` skips destructors: wipe the secret keys first.
+                drop(identities);
                 std::process::exit(7);
             }
         }
@@ -8427,6 +8431,8 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("note: read access cannot be taken back from copies already opened");
                     use std::io::Write;
                     let _ = std::io::stdout().flush();
+                    // `exit` skips destructors: wipe the secret keys first.
+                    drop(identities);
                     std::process::exit(7);
                 }
                 return Ok(());
