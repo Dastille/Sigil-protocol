@@ -196,8 +196,9 @@ impl SkipReport {
 }
 
 /// What a folder Inscribe of `root` would leave out: dotfiles and dot-folders, special
-/// files, broken links, empty folders and (with [`TreeOpts::exclude`]) excluded paths. Uses the same walk as the Inscribe itself, so
-/// the report matches what is packed. Reads directory entries and metadata only.
+/// files, broken links, empty folders and (with [`TreeOpts::exclude`]) excluded paths.
+/// Uses the same walk as the Inscribe itself, so the report matches what is packed.
+/// Reads directory entries and metadata only.
 pub fn tree_skips(root: &Path) -> Result<SkipReport> {
     tree_skips_opts(root, TreeOpts::default(), false)
 }
