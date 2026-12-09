@@ -659,6 +659,26 @@ pub fn about(input: &Path) -> Result<About> {
         a
     } else if magic == Some(&crate::constellation::ATLAS_MAGIC[..]) {
         About::new(What::Atlas)
+    } else if crate::combined::is_combined_prefix(&head)
+        || (magic != Some(&crate::folder::DIR_MAGIC[..])
+            && crate::combined::wraps_pack(path).unwrap_or(true))
+    {
+        // The pack is read through the combined-repair view (repaired where damaged).
+        // Checked before a Tome: a combined file starts with the Tome magic.
+        let mut a = About::new(What::LargeFile);
+        if let Ok(mut r) = crate::packhead::PackReader::open(path) {
+            if let Some((l, large)) = star_label(&mut r, 0, 0) {
+                a.label = Some(l);
+                a.large = large;
+            }
+        }
+        a.combined = crate::combined::peek(path);
+        // The parts are repair-free (Glyph); the file's type is the mode its repair share
+        // was sized for.
+        if let (Some(l), Some(m)) = (a.label.as_mut(), a.combined.and_then(|c| c.mode)) {
+            l.mode = m;
+        }
+        a
     } else if magic == Some(&crate::folder::DIR_MAGIC[..]) {
         let mut a = About::new(What::Tome);
         a.tome_version = head.get(4).copied();
@@ -693,24 +713,6 @@ pub fn about(input: &Path) -> Result<About> {
                     a.large = large;
                 }
             }
-        }
-        a
-    } else if magic == Some(&crate::combined::MAGIC4[..])
-        || crate::combined::wraps_pack(path).unwrap_or(true)
-    {
-        // The pack is read through the combined-repair view (repaired where damaged).
-        let mut a = About::new(What::LargeFile);
-        if let Ok(mut r) = crate::packhead::PackReader::open(path) {
-            if let Some((l, large)) = star_label(&mut r, 0, 0) {
-                a.label = Some(l);
-                a.large = large;
-            }
-        }
-        a.combined = crate::combined::peek(path);
-        // The parts are repair-free (Glyph); the file's type is the mode its repair share
-        // was sized for.
-        if let (Some(l), Some(m)) = (a.label.as_mut(), a.combined.and_then(|c| c.mode)) {
-            l.mode = m;
         }
         a
     } else if magic == Some(&crate::work::WORK_MAGIC[..]) {

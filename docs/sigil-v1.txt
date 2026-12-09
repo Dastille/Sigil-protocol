@@ -113,16 +113,26 @@ Work packs (magic SGWK) concatenate sequential .sg1 stars for large payloads.
 
 COMBINED REPAIR FILE (default for one file of 1 MiB or more; docs/COMBINED-REPAIR.md)
   A whole work pack (version 2, stars sealed with no repair pieces, k = n = 16)
-  wrapped in two Reed-Solomon codes. Builds without it write nothing for the
-  file but report it as damaged (NOT recoverable).
+  wrapped in two Reed-Solomon codes. The marker is the Tome magic plus Tome
+  version 87 (reserved; see TOME LAYOUTS). A build that does not know this
+  layout (the v0.9.0 release) therefore says the file was made by a newer
+  sigil ("unknown Tome version 87") and writes nothing. It does not call the
+  file damaged.
     4 head slots | body: B = G*(K+R) blocks of 512 B | 4 head slots
   Head slot (4096 B) = a 128-byte record repeated 32 times:
-    "SGCBWRAP" | ver=1 | t | mode (0 none,1 Reflection,2 Seal,3 Glyph) | 0 | block=512 u32 | slot=4096 u32 | 4 u32 |
+    "SGDRWRAP" | ver=1 | t | mode (0 none,1 Reflection,2 Seal,3 Glyph) | 0 | block=512 u32 | slot=4096 u32 | 4 u32 |
     L u64 | file_id (16) | SHA-256(payload) (32) | G u32 | K u32 | R u32 |
     0 0 0 0 | SHA-256(bytes 0..96) at 96.
-    Readers take records whose digest, fixed fields and derived G, K match;
-    disagreeing valid records refuse; else the bitwise majority of all
-    records, checked the same way; a valid record of a higher ver is refused.
+    Bytes 0..4 are the Tome magic "SGDR". Byte 4 is 87 (0x57, 'W'), the
+    reserved Tome version. A reader that knows combined repair checks that
+    pair before it parses a Tome. A real Tome (version 1..=5) is never read
+    as combined, and this file is never read as a Tome.
+    Readers take records whose digest, fixed fields and derived G, K match.
+    A record with a valid digest and a layout version other than 1, or a
+    seal-mode byte other than 0..=3, is refused ("made by a newer sigil";
+    nothing is written). Disagreeing valid records refuse. A digest that
+    does not match is damage: the bitwise majority of all records is tried,
+    and used only if it then passes the same checks.
   S = 2*(255-2t)-4; N = max(1, ceil(L/S)); G = ceil(N/32768); K = ceil(N/G).
   Block b < G*K holds payload shard b (bytes b*S.., zero-padded) and is index
     b div G of outer word b mod G; parity j of word w is block G*K + j*G + w.
@@ -286,6 +296,11 @@ TOME LAYOUTS (SGDR)
   A Tome is one file holding a folder. Every layout starts "SGDR" | ver u8 |
   file count u32 LE. Readers MUST refuse a version they do not know and write
   nothing ("unknown Tome version N").
+  ver=87 (0x57) is reserved for the combined-repair marker ("SGDRWRAP", above).
+  No Tome layout may use it. A reader checks it before Tome parsing and treats
+  the file as combined repair, not as a Tome. Versions 1..=5 are the layouts
+  below; any other version, including 87 on a build that does not know
+  combined repair, is an unknown Tome version.
   ver=1  plain: then per member name_len u16 LE | name (UTF-8, '/'-separated)
          | star_len u64 LE | star. The list itself has no repair data.
   ver=2  Warded: body_len u64 LE | body. body is one encrypted Sigil (or an

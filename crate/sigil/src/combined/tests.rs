@@ -357,3 +357,114 @@ fn deep_retry_recovers_a_word_one_byte_past_the_inner_radius() {
     // A wiped block has nothing to guess from.
     assert_eq!(inner.rescue(77, &[0u8; BLOCK]), None);
 }
+
+/// Write `head` into every head slot of a file of its own stored length.
+fn file_of(dir: &std::path::Path, name: &str, head: Head) -> PathBuf {
+    let len = head.shape.stored() as usize;
+    let mut buf = vec![0u8; len];
+    let slot = head.to_slot();
+    for i in 0..super::shape::SLOTS_PER_END {
+        let at = i * SLOT;
+        buf[at..at + SLOT].copy_from_slice(&slot);
+        let tail = head.shape.tail_pos() as usize + i * SLOT;
+        buf[tail..tail + SLOT].copy_from_slice(&slot);
+    }
+    let path = dir.join(name);
+    std::fs::write(&path, buf).unwrap();
+    path
+}
+
+fn retouch(rec: &mut [u8]) {
+    let d = Sha256::digest(&rec[..96]);
+    rec[96..REC_LEN].copy_from_slice(&d);
+}
+
+/// Unknown seal mode and a higher layout version are a newer sigil, not damage.
+#[test]
+fn unknown_mode_and_higher_version_say_newer_sigil() {
+    let d = crate::test_tmp::scratch("cmb-newer-kind");
+    let base = Head {
+        shape: Shape::new(4, 100_000, 7).expect("shape"),
+        file_id: [3; 16],
+        payload_sha: [4; 32],
+        mode: None,
+    };
+    let path = file_of(&d, "mode.sg1", base);
+    edit(&path, |b| {
+        for rec in b.chunks_mut(REC_LEN) {
+            if rec.len() == REC_LEN && &rec[..8] == super::head::MAGIC.as_slice() {
+                rec[10] = 4;
+                retouch(rec);
+            }
+        }
+    });
+    let e = match CombinedView::open(&path) {
+        Err(e) => e,
+        Ok(v) => panic!("unknown seal mode was not refused: {}", v.is_some()),
+    };
+    let t = e.to_string();
+    assert!(t.contains("made by a newer sigil"), "{t}");
+    assert!(t.contains("update Sigil"), "{t}");
+
+    let path = file_of(&d, "ver.sg1", base);
+    edit(&path, |b| {
+        for rec in b.chunks_mut(REC_LEN) {
+            if rec.len() == REC_LEN && &rec[..8] == super::head::MAGIC.as_slice() {
+                rec[8] = VERSION + 1;
+                retouch(rec);
+            }
+        }
+    });
+    let e = match CombinedView::open(&path) {
+        Err(e) => e,
+        Ok(_) => panic!("higher layout version was not refused"),
+    };
+    let t = e.to_string();
+    assert!(t.contains("made by a newer sigil"), "{t}");
+    assert!(t.contains("update Sigil"), "{t}");
+    // One flipped marker bit, checksum left stale: the other copies still open the file.
+    // Checksum damage is not reported as a newer sigil.
+    let path = file_of(&d, "bad.sg1", base);
+    edit(&path, |b| b[0] ^= 0x01);
+    let v = CombinedView::open(&path).expect("one bad copy is not a refusal");
+    assert!(v.is_some(), "other head copies still name the file");
+}
+
+/// A combined prefix is not a Tome, and every real Tome version is not combined.
+#[test]
+fn combined_prefix_is_not_a_tome() {
+    use super::head::is_combined_prefix;
+    let d = crate::test_tmp::scratch("cmb-not-tome");
+    for v in 1u8..=5 {
+        let p = d.join(format!("v{v}"));
+        let mut b = b"SGDR\x00xxxx".to_vec();
+        b[4] = v;
+        std::fs::write(&p, &b).unwrap();
+        assert!(crate::is_dir_pack(&p), "Tome version {v}");
+        assert_eq!(crate::tome_version(&p), Some(v));
+        assert!(!is_combined_prefix(&b), "version {v}");
+    }
+    // Version 6 is still a Tome this build does not know, not a combined file.
+    let future = d.join("v6");
+    std::fs::write(&future, b"SGDR\x06xxxx").unwrap();
+    assert!(crate::is_dir_pack(&future));
+    assert_eq!(crate::tome_version(&future), Some(6));
+    assert!(!is_combined_prefix(b"SGDR\x06"));
+    let cmb = d.join("cmb");
+    std::fs::write(&cmb, b"SGDRWRAP").unwrap();
+    assert!(!crate::is_dir_pack(&cmb), "reserved version is not a Tome");
+    assert_eq!(crate::tome_version(&cmb), None);
+    assert!(is_combined_prefix(b"SGDRWRAP"));
+    // One byte, all zeros, all one other byte: not a Tome and not combined.
+    for (name, bytes) in [
+        ("empty", &[][..]),
+        ("one", &[0x00][..]),
+        ("ff", &[0xff; 8][..]),
+    ] {
+        let p = d.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        assert!(!crate::is_dir_pack(&p), "{name}");
+        assert!(crate::tome_version(&p).is_none(), "{name}");
+        assert!(!is_combined_prefix(bytes), "{name}");
+    }
+}

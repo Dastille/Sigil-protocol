@@ -26,6 +26,7 @@ mod wrap;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use head::is_combined_prefix;
 pub use head::HeadFound;
 pub(crate) use shape::{Shape, DEFAULT_T};
 pub use view::CombinedReport;
@@ -35,9 +36,6 @@ use crate::{Error, Result};
 use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-
-/// First four bytes of a combined-repair file (the start of its head magic).
-pub(crate) const MAGIC4: [u8; 4] = *b"SGCB";
 
 /// Smallest single file, in bytes (1 MiB), that `sigil seal` protects with combined repair
 /// when no repair layout is asked for. Smaller files keep the standard layout: the 32 KiB of
@@ -89,7 +87,8 @@ pub(crate) fn shared_view(path: &Path, f: &File) -> Result<Option<SharedView>> {
 /// through its head copies even when its first bytes are damaged).
 ///
 /// `Err` when the head says the file is a combined-repair file this Sigil must not read: a
-/// newer layout version ("update Sigil") or head copies that disagree. The error is passed
+/// newer layout version or an unknown seal mode ("made by a newer sigil"), or head copies
+/// that disagree. The error is passed
 /// up, never read as "not a combined file", so the caller can show it instead of falling
 /// through to a reader that would call the file damaged.
 pub(crate) fn wraps_pack(path: &Path) -> Result<bool> {

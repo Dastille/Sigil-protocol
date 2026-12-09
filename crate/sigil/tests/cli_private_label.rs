@@ -183,7 +183,7 @@ fn big_file_pack_hides_name_size_and_chunk_hashes() {
     // Over 1 MiB the default seal is a work pack wrapped in combined repair; the checks
     // above cover the whole stored file, repair data included.
     let b = std::fs::read(dir.join("p/big.sg1")).unwrap();
-    assert_eq!(&b[..8], b"SGCBWRAP", "a combined-repair work pack");
+    assert_eq!(&b[..8], b"SGDRWRAP", "a combined-repair work pack");
     let scry = ok(sigil(&dir, &["scry", "p/big.sg1"]));
     assert!(!scry.contains(NAME), "{scry}");
     ok(sigil(

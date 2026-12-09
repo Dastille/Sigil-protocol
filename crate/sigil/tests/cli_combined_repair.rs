@@ -103,10 +103,10 @@ fn round_trips_at_many_sizes_within_the_standard_size() {
         std::fs::write(d.join("f.bin"), &p).unwrap();
         let def = seal(d, "f.bin", "d.sg1", &["--standard-repair"]);
         let c = seal(d, "f.bin", "c.sg1", &["--combined-repair"]);
-        assert_eq!(&c[..8], b"SGCBWRAP", "size {n}");
+        assert_eq!(&c[..8], b"SGDRWRAP", "size {n}");
         assert_ne!(
-            &def[..4],
-            b"SGCB",
+            &def[..8],
+            b"SGDRWRAP",
             "--standard-repair keeps the standard layout"
         );
         if n >= 1 << 20 {
@@ -135,7 +135,7 @@ fn round_trips_at_many_sizes_within_the_standard_size() {
         // A healthy file mends to a healthy file that still has combined repair.
         let (made, out) = mend(d, "c.sg1");
         assert!(made, "size {n}: {out}");
-        assert_eq!(&std::fs::read(d.join("m.sg1")).unwrap()[..8], b"SGCBWRAP");
+        assert_eq!(&std::fs::read(d.join("m.sg1")).unwrap()[..8], b"SGDRWRAP");
         assert_eq!(unseal(d, "m.sg1", &[]).as_deref(), Some(&p[..]), "size {n}");
         for f in ["d.sg1", "c.sg1", "m.sg1"] {
             let _ = std::fs::remove_file(d.join(f));
@@ -213,7 +213,7 @@ fn wrong_key_forged_repair_data_and_too_much_damage_fail_closed() {
         "c.sg1",
         &["--combined-repair", "--pass", "right horse"],
     );
-    assert_eq!(&c[..8], b"SGCBWRAP");
+    assert_eq!(&c[..8], b"SGDRWRAP");
     assert_eq!(unseal(d, "c.sg1", &["--pass", "wrong horse"]), None);
     assert_eq!(
         unseal(d, "c.sg1", &["--pass", "right horse"]).as_deref(),
@@ -267,14 +267,14 @@ fn default_seal_switches_to_combined_at_one_mib() {
         let p = plain(n, 51);
         std::fs::write(d.join("f.bin"), &p).unwrap();
         let b = seal(d, "f.bin", "a.sg1", &[]);
-        assert_eq!(&b[..8] == b"SGCBWRAP", combined, "size {n}");
+        assert_eq!(&b[..8] == b"SGDRWRAP", combined, "size {n}");
         assert_eq!(unseal(d, "a.sg1", &[]).as_deref(), Some(&p[..]), "size {n}");
         // The old flag still works and changes nothing at or over the cutoff.
         let c = seal(d, "f.bin", "c.sg1", &["--combined-repair"]);
-        assert_eq!(&c[..8], b"SGCBWRAP", "size {n}");
+        assert_eq!(&c[..8], b"SGDRWRAP", "size {n}");
         assert_eq!(unseal(d, "c.sg1", &[]).as_deref(), Some(&p[..]), "size {n}");
         let st = seal(d, "f.bin", "s.sg1", &["--standard-repair"]);
-        assert_ne!(&st[..4], b"SGCB", "size {n}");
+        assert_ne!(&st[..8], b"SGDRWRAP", "size {n}");
         assert_eq!(unseal(d, "s.sg1", &[]).as_deref(), Some(&p[..]), "size {n}");
         if combined {
             assert!(b.len() <= st.len(), "size {n}: {} > {}", b.len(), st.len());
@@ -293,7 +293,7 @@ fn default_seal_switches_to_combined_at_one_mib() {
     ] {
         let _ = std::fs::remove_file(d.join("o.sg1"));
         let b = seal(d, "f.bin", "o.sg1", extra);
-        assert_ne!(&b[..4], b"SGCB", "{extra:?}");
+        assert_ne!(&b[..8], b"SGDRWRAP", "{extra:?}");
         assert_eq!(
             unseal(d, "o.sg1", &[]).as_deref(),
             Some(&p[..]),
@@ -317,7 +317,7 @@ fn default_seal_switches_to_combined_at_one_mib() {
     std::fs::create_dir(d.join("dir")).unwrap();
     std::fs::write(d.join("dir").join("big.bin"), &p).unwrap();
     let b = seal(d, "dir", "dir.sg1", &[]);
-    assert_ne!(&b[..4], b"SGCB");
+    assert_ne!(&b[..8], b"SGDRWRAP");
 }
 
 /// The new default path fails closed: wrong key, bit flips past repair, truncation past the
@@ -329,7 +329,7 @@ fn default_path_fails_closed_on_tamper() {
     let p = plain(2_000_000, 61);
     std::fs::write(d.join("f.bin"), &p).unwrap();
     let c = seal(d, "f.bin", "c.sg1", &["--pass", "right horse"]);
-    assert_eq!(&c[..8], b"SGCBWRAP");
+    assert_eq!(&c[..8], b"SGDRWRAP");
     assert_eq!(unseal(d, "c.sg1", &["--pass", "wrong horse"]), None);
     // Heavy bit flips (about 1 in 50 bits) are past every layer.
     let mut f = c.clone();
@@ -392,7 +392,7 @@ fn forge_head(file: &mut [u8], slots: std::ops::Range<usize>, edit: impl Fn(&mut
             end + (s - 4) * SLOT
         };
         for rec in file[base..base + SLOT].chunks_mut(REC) {
-            assert_eq!(&rec[..8], b"SGCBWRAP", "slot {s} holds head records");
+            assert_eq!(&rec[..8], b"SGDRWRAP", "slot {s} holds head records");
             edit(rec);
             let sum = Sha256::digest(&rec[..96]);
             rec[96..].copy_from_slice(&sum);
@@ -426,7 +426,7 @@ fn a_newer_head_version_says_update_sigil_everywhere() {
     let d = s.path();
     std::fs::write(d.join("f.bin"), plain(1 << 20, 41)).unwrap();
     let mut c = seal(d, "f.bin", "c.sg1", &[]);
-    assert_eq!(&c[..8], b"SGCBWRAP");
+    assert_eq!(&c[..8], b"SGDRWRAP");
     // A well-formed record of layout version 2 in every head slot.
     forge_head(&mut c, 0..8, |r| r[8] = 2);
     std::fs::write(d.join("v2.sg1"), &c).unwrap();
@@ -479,7 +479,7 @@ fn combined_is_never_larger_than_standard() {
         let std_args = [&["--standard-repair"][..], &extra[..]].concat();
         let std_len = seal(d, "f.bin", "s.sg1", &std_args).len();
         let c = seal(d, "f.bin", "c.sg1", &extra);
-        assert_eq!(&c[..8], b"SGCBWRAP", "{label}");
+        assert_eq!(&c[..8], b"SGDRWRAP", "{label}");
         assert!(c.len() <= std_len, "{label}: {} > {std_len}", c.len());
         assert!(std_len - c.len() < 512, "{label}: {} < {std_len}", c.len());
     }
@@ -504,7 +504,7 @@ fn highly_compressible_data_pays_the_fixed_head_floor() {
     let std_args = [&["--standard-repair"][..], &extra[..]].concat();
     let std_len = seal(d, "f.bin", "s.sg1", &std_args).len();
     let c = seal(d, "f.bin", "c.sg1", &extra);
-    assert_eq!(&c[..8], b"SGCBWRAP");
+    assert_eq!(&c[..8], b"SGDRWRAP");
     assert!(std_len < 24 * 1024, "the standard file is tiny: {std_len}");
     assert!(
         c.len() > std_len && c.len() <= std_len + 32 * 1024 + 4096,
@@ -515,4 +515,149 @@ fn highly_compressible_data_pays_the_fixed_head_floor() {
         unseal(d, "c.sg1", &["--pass", "right horse"]).as_deref(),
         Some(&data[..])
     );
+}
+
+/// The combined marker is the Tome magic plus the reserved version byte (87).
+#[test]
+fn combined_seal_uses_the_reserved_tome_version() {
+    let s = common::scratch("cmb-marker");
+    let d = s.path();
+    std::fs::write(d.join("f.bin"), [0x5a]).unwrap();
+    let c = seal(d, "f.bin", "c.sg1", &["--combined-repair"]);
+    assert_eq!(
+        &c[..8],
+        b"SGDRWRAP",
+        "marker {}",
+        String::from_utf8_lossy(&c[..8])
+    );
+    assert_eq!(c[4], 87, "Tome version position");
+    assert_eq!(unseal(d, "c.sg1", &[]).as_deref(), Some(&[0x5a][..]));
+}
+
+/// An unknown seal-mode byte is a newer sigil on every reader, not damage.
+#[test]
+fn unknown_seal_mode_says_newer_sigil_everywhere() {
+    let s = common::scratch("cmb-mode");
+    let d = s.path();
+    std::fs::write(d.join("f.bin"), plain(1 << 20, 43)).unwrap();
+    let mut c = seal(d, "f.bin", "c.sg1", &[]);
+    forge_head(&mut c, 0..8, |r| r[10] = 4);
+    std::fs::write(d.join("mode.sg1"), &c).unwrap();
+    assert_head_refused(d, "mode.sg1", "made by a newer sigil");
+    assert_head_refused(d, "mode.sg1", "update Sigil");
+}
+
+/// Bit flip in the marker, a cut-off file, and a wrong key write nothing.
+#[test]
+fn marker_bitflip_truncation_and_wrong_key_fail_closed() {
+    let s = common::scratch("cmb-marker-tamper");
+    let d = s.path();
+    std::fs::write(d.join("f.bin"), plain(1 << 20, 44)).unwrap();
+    let c = seal(
+        d,
+        "f.bin",
+        "c.sg1",
+        &["--combined-repair", "--pass", "right horse"],
+    );
+    assert_eq!(&c[..8], b"SGDRWRAP");
+    assert_eq!(unseal(d, "c.sg1", &["--pass", "wrong horse"]), None);
+    // The same bit flipped in every head-record marker, checksum left stale.
+    let mut flipped = c.clone();
+    const SLOT: usize = 4096;
+    const REC: usize = 128;
+    let end = flipped.len() - 4 * SLOT;
+    for s in 0..8 {
+        let base = if s < 4 {
+            s * SLOT
+        } else {
+            end + (s - 4) * SLOT
+        };
+        for rec in flipped[base..base + SLOT].chunks_mut(REC) {
+            rec[0] ^= 0x01;
+        }
+    }
+    std::fs::write(d.join("flip.sg1"), &flipped).unwrap();
+    assert_eq!(unseal(d, "flip.sg1", &["--pass", "right horse"]), None);
+    let (made, out) = mend(d, "flip.sg1");
+    assert!(!made, "{out}");
+    for args in [vec!["scry", "flip.sg1"], vec!["verify", "flip.sg1"]] {
+        let o = sigil(d, &args);
+        assert!(!o.status.success(), "{args:?}: {}", text(&o));
+        assert!(!d.join("out.bin").exists() && !d.join("m.sg1").exists());
+    }
+    // Shorter than the marker, and cut off after the front slots.
+    for (name, n) in [("short.sg1", 7usize), ("front.sg1", 16 * 1024)] {
+        std::fs::write(d.join(name), &c[..n]).unwrap();
+        assert_eq!(unseal(d, name, &["--pass", "right horse"]), None, "{name}");
+        assert!(!mend(d, name).0, "{name}");
+    }
+}
+
+/// Default seals round-trip at the cutoff and around a multi-part file, plain and encrypted.
+/// A Tome, a classic seal and a cross-chunk file still open.
+#[test]
+fn round_trips_cutoff_and_old_layouts_still_open() {
+    let s = common::scratch("cmb-bounds");
+    let d = s.path();
+    let multi = (4 << 20) + 1;
+    let cases: [(usize, bool); 10] = [
+        (1_048_575, false),
+        (1_048_576, true),
+        (1_048_577, true),
+        (3_000_000, true),
+        (multi, true),
+        (1_048_575, false),
+        (1_048_576, true),
+        (1_048_577, true),
+        (3_000_000, true),
+        (multi, true),
+    ];
+    for (i, (n, combined)) in cases.into_iter().enumerate() {
+        let enc = i >= 5;
+        let p = plain(n, 70 + i as u64);
+        std::fs::write(d.join("f.bin"), &p).unwrap();
+        let extra: &[&str] = if enc { &["--pass", "right horse"] } else { &[] };
+        let b = seal(d, "f.bin", "a.sg1", extra);
+        assert_eq!(
+            &b[..8] == b"SGDRWRAP",
+            combined,
+            "size {n} enc {enc}: {}",
+            String::from_utf8_lossy(&b[..8.min(b.len())])
+        );
+        let key: &[&str] = if enc { &["--pass", "right horse"] } else { &[] };
+        assert_eq!(unseal(d, "a.sg1", key).as_deref(), Some(&p[..]), "size {n}");
+        let _ = std::fs::remove_file(d.join("a.sg1"));
+    }
+    // Classic seal (below the cutoff, and an explicit standard seal).
+    let classic = plain(32, 80);
+    std::fs::write(d.join("f.bin"), &classic).unwrap();
+    let b = seal(d, "f.bin", "a.sg1", &["--standard-repair"]);
+    assert_ne!(&b[..8], b"SGDRWRAP");
+    assert_eq!(unseal(d, "a.sg1", &[]).as_deref(), Some(&classic[..]));
+    // Tome.
+    let _ = std::fs::remove_dir_all(d.join("dir"));
+    std::fs::create_dir(d.join("dir")).unwrap();
+    std::fs::write(d.join("dir").join("a.txt"), b"hello").unwrap();
+    let b = seal(d, "dir", "tome.sg1", &[]);
+    assert_eq!(&b[..4], b"SGDR");
+    assert!((1..=5).contains(&b[4]), "real Tome version {}", b[4]);
+    assert_ne!(&b[..8], b"SGDRWRAP");
+    let _ = std::fs::remove_dir_all(d.join("out"));
+    let o = sigil(d, &["unseal", "-o", "out", "tome.sg1"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        std::fs::read(d.join("out").join("a.txt")).unwrap(),
+        b"hello"
+    );
+    // Cross-chunk file, the layout an older build already knows how to refuse by version.
+    let p = plain(1 << 20, 81);
+    std::fs::write(d.join("f.bin"), &p).unwrap();
+    let b = seal(
+        d,
+        "f.bin",
+        "x.sg1",
+        &["--cross-chunk-repair", "--chunk", "262144"],
+    );
+    assert_ne!(&b[..8], b"SGDRWRAP");
+    assert_eq!(unseal(d, "x.sg1", &[]).as_deref(), Some(&p[..]));
 }

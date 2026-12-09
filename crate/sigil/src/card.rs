@@ -975,12 +975,10 @@ fn lead_line(a: &About, file: Option<&str>) -> String {
         let l = a.label.as_ref()?;
         if healthy_assumed || a.live.is_some() {
             pieces.clone()
+        } else if l.need == l.total {
+            Some(format!("all {} pieces are needed", l.total))
         } else {
-            if l.need == l.total {
-                Some(format!("all {} pieces are needed", l.total))
-            } else {
-                Some(format!("any {} of {} pieces rebuild it", l.need, l.total))
-            }
+            Some(format!("any {} of {} pieces rebuild it", l.need, l.total))
         }
     };
     match a.what {
@@ -1416,7 +1414,7 @@ fn tree_line(
 ) {
     let mut ln = Ln::new();
     if !kind.is_empty() {
-        ln.add(st, DIM, &format!("{kind:<kw$}", kw = TYPE_W));
+        ln.add(st, DIM, &format!("{kind:<TYPE_W$}"));
         ln.add(st, "", " ");
     } else {
         ln.pad_to(LEFT);
@@ -1809,7 +1807,7 @@ fn pieces_block(
         used.push("spare");
     }
     let mut row = Ln::new();
-    row.add(st, DIM, &format!("{:<w$} ", left, w = TYPE_W));
+    row.add(st, DIM, &format!("{left:<TYPE_W$} "));
     draw_cells(&mut row, st, y, &kinds, mode);
     if !caption_text.is_empty() && mode != Cells::Counts {
         let fact = format!("  {caption_text}");
@@ -2510,7 +2508,7 @@ fn minimal_at(
             // was not read; do not print "none yet" as if the count were 0.
             if let Some(n) = x.count {
                 let mut ln = Ln::new();
-                ln.add(st, DIM, &format!("{:<kw$} ", key, kw = TYPE_W));
+                ln.add(st, DIM, &format!("{key:<TYPE_W$} "));
                 if n == 0 {
                     ln.add(st, DIM, "none yet");
                     out.push(ln);
@@ -2979,7 +2977,7 @@ fn damaged_parts_line(status: &str) -> Option<String> {
 
 fn add_key(out: &mut Vec<Ln>, st: &CardStyle, key: &str, val: &str) {
     let mut ln = Ln::new();
-    ln.add(st, DIM, &format!("{key:<kw$} ", kw = TYPE_W));
+    ln.add(st, DIM, &format!("{key:<TYPE_W$} "));
     ln.add(st, "", val);
     out.push(ln);
 }

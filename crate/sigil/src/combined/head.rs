@@ -13,10 +13,26 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
-/// First bytes of every head record (the first four are the file's Sigil magic).
-pub(crate) const MAGIC: [u8; 8] = *b"SGCBWRAP";
+/// First bytes of every head record.
+///
+/// Bytes 0..4 are the Tome magic (`SGDR`) and byte 4 is [`RESERVED_TOME_VERSION`]
+/// (87, the ASCII `W` in `WRAP`). No Tome layout has used that version (Tomes use
+/// 1..=5), so an older build reports an unknown Tome version and writes nothing.
+/// This build checks the pair before it parses a Tome, so the two never trade places.
+pub(crate) const MAGIC: [u8; 8] = *b"SGDRWRAP";
+/// Tome version byte at index 4 of [`MAGIC`]. No Tome layout uses it (Tomes use 1..=5).
+/// A file that starts with the Tome magic and this byte is a combined-repair file, so an
+/// older build reports an unknown Tome version and writes nothing. A future Tome must
+/// not use this value.
+pub(crate) const RESERVED_TOME_VERSION: u8 = MAGIC[4];
 /// Layout version written by this build.
 pub(crate) const VERSION: u8 = 1;
+
+/// True when `head` begins with this layout's marker: the leading magic and the reserved
+/// Tome version at byte 4. A real Tome version (1..=5) does not match.
+pub(crate) fn is_combined_prefix(head: &[u8]) -> bool {
+    head.len() >= 5 && head[..4] == MAGIC[..4] && head[4] == RESERVED_TOME_VERSION
+}
 /// Bytes in one head record.
 pub(crate) const REC_LEN: usize = 128;
 /// Bytes covered by the record checksum.
@@ -79,7 +95,17 @@ enum Parsed {
     Head(Head),
     /// Valid record of a layout version this build does not read.
     Newer(u8),
+    /// Valid record of this layout version whose seal-mode byte is not defined here.
+    UnknownMode(u8),
     Bad,
+}
+
+/// Refusal for a head this build must not read. Checksum damage is not this: a record
+/// that fails its checksum is [`Parsed::Bad`].
+fn newer_sigil(detail: &str) -> Error {
+    msg(format!(
+        "made by a newer sigil ({detail}); update Sigil and try again; nothing was read"
+    ))
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -126,8 +152,10 @@ impl Head {
         if r[8] != VERSION {
             return Parsed::Newer(r[8]);
         }
+        // A seal mode this build does not know is a newer writer, same as a higher
+        // layout version. A bad checksum never reaches here.
         let Ok(mode) = mode_of(r[10]) else {
-            return Parsed::Bad;
+            return Parsed::UnknownMode(r[10]);
         };
         let fixed_ok = r[11] == 0
             && u32_at(r, 12) == BLOCK as u32
@@ -200,6 +228,7 @@ struct Collect {
     records: Vec<Vec<u8>>,
     found: Option<Head>,
     newer: Option<u8>,
+    unknown_mode: Option<u8>,
     damaged: u32,
 }
 
@@ -225,6 +254,11 @@ impl Collect {
                         _ => self.found = Some(h),
                     },
                     Parsed::Newer(v) => self.newer = Some(v),
+                    Parsed::UnknownMode(b) => {
+                        if self.unknown_mode.is_none() {
+                            self.unknown_mode = Some(b);
+                        }
+                    }
                     Parsed::Bad => self.damaged += 1,
                 }
             }
@@ -242,9 +276,10 @@ pub(crate) fn locate(f: &mut File, len: u64) -> Result<Option<(Head, HeadFound)>
     let mut by_vote = false;
     if c.found.is_none() {
         if let Some(v) = c.newer {
-            return Err(msg(format!(
-                "this file uses combined repair layout version {v}, which this build of Sigil does not read; update Sigil to open it"
-            )));
+            return Err(newer_sigil(&format!("combined repair layout version {v}")));
+        }
+        if let Some(b) = c.unknown_mode {
+            return Err(newer_sigil(&format!("combined repair seal mode {b}")));
         }
         if let Some(Parsed::Head(h)) = majority(&c.records).as_deref().map(Head::parse) {
             by_vote = true;
@@ -328,13 +363,16 @@ mod mode_tests {
                 _ => panic!("{m:?} did not parse"),
             }
         }
-        // A value the layout does not define is refused even with a valid checksum.
+        // A value the layout does not define is a newer sigil, not a bad checksum.
         for bad in [4u8, 0xFF] {
             let mut r = head(None).to_record();
             r[10] = bad;
             let d = Sha256::digest(&r[..FIELDS]);
             r[FIELDS..].copy_from_slice(&d);
-            assert!(matches!(Head::parse(&r), Parsed::Bad), "mode byte {bad}");
+            assert!(
+                matches!(Head::parse(&r), Parsed::UnknownMode(m) if m == bad),
+                "mode byte {bad}"
+            );
         }
         // Byte 11 stays zero.
         let mut r = head(None).to_record();
@@ -342,5 +380,62 @@ mod mode_tests {
         let d = Sha256::digest(&r[..FIELDS]);
         r[FIELDS..].copy_from_slice(&d);
         assert!(matches!(Head::parse(&r), Parsed::Bad));
+    }
+
+    /// Real Tome versions stay Tomes. The reserved version byte is the combined marker.
+    #[test]
+    fn real_tome_versions_are_not_combined_and_the_reserved_value_is() {
+        assert_eq!(&MAGIC[..4], crate::folder::DIR_MAGIC);
+        assert_eq!(MAGIC, *b"SGDRWRAP");
+        assert_eq!(RESERVED_TOME_VERSION, 87);
+        for v in 1u8..=5 {
+            let mut b = [0u8; 8];
+            b[..4].copy_from_slice(b"SGDR");
+            b[4] = v;
+            assert!(!is_combined_prefix(&b), "real Tome version {v}");
+        }
+        // The shortest prefix that is combined: magic plus the reserved version.
+        let mut reserved = [0u8; 5];
+        reserved[..4].copy_from_slice(b"SGDR");
+        reserved[4] = RESERVED_TOME_VERSION;
+        assert!(is_combined_prefix(&reserved));
+        assert!(is_combined_prefix(b"SGDRWRAP"));
+        for v in [0u8, 6, 86, 88, 255] {
+            let mut b = [0u8; 5];
+            b[..4].copy_from_slice(b"SGDR");
+            b[4] = v;
+            assert!(!is_combined_prefix(&b), "version {v} is not reserved");
+        }
+        // Shortest and most regular inputs that are not the marker.
+        assert!(!is_combined_prefix(&[]));
+        assert!(!is_combined_prefix(b"S"));
+        assert!(!is_combined_prefix(b"SGDR"));
+        assert!(!is_combined_prefix(&[0u8; 8]));
+        assert!(!is_combined_prefix(&[0xff; 8]));
+        assert!(!is_combined_prefix(&[0x57; 8]));
+        assert!(!is_combined_prefix(b"SGSGSGSG"));
+        assert!(!is_combined_prefix(b"SGTB\x57RAP"));
+        assert!(!is_combined_prefix(b"SGCBWRAP"));
+    }
+
+    /// Every version byte, and a one-bit-off magic at every version.
+    #[test]
+    fn every_version_byte_is_classified_from_the_tome_magic() {
+        for ver in 0u8..=255 {
+            let mut b = *b"SGDR\x00????";
+            b[4] = ver;
+            assert_eq!(
+                is_combined_prefix(&b),
+                ver == RESERVED_TOME_VERSION,
+                "SGDR version {ver}"
+            );
+            // One bit off the Tome magic (SGTB) is never combined, at any version.
+            let mut near = *b"SGTB\x00????";
+            near[4] = ver;
+            assert!(!is_combined_prefix(&near), "near-miss version {ver}");
+            if (1..=5).contains(&ver) {
+                assert!(!is_combined_prefix(&b), "real Tome {ver}");
+            }
+        }
     }
 }

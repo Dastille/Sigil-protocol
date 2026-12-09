@@ -423,9 +423,10 @@ at the same stored size (failures out of 200): 10% / 15% / 20% of 512-byte secto
 0 / 0 / 0 against 200 / 200 / 200; bit flips at 1 in 1,000: 0 against 200; a 10% burst: 0
 against 186. No trial of any method gave wrong output. Where it stops (23% sector loss, a 25%
 burst, 1.4 in 1,000 flipped bits) and the full tables: [docs/COMBINED-REPAIR.md](docs/COMBINED-REPAIR.md).
-Builds from before this change (such as the v0.9.0 release) write nothing for these files but
-wrongly report them as `NOT recoverable`; seal with `--standard-repair` for a reader on such a
-build.
+Builds from before this change (such as the v0.9.0 release) write nothing for these files.
+They read the marker as a Tome whose version they do not know and say it was made by a newer
+sigil (`unknown Tome version 87`), not `NOT recoverable`. Seal with `--standard-repair` for a
+reader on such a build.
 
 ### Cross-chunk repair for large files (opt-in)
 

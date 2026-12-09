@@ -34,7 +34,9 @@ impl NestKind {
 
 /// Classify raw bytes (peek magic / header).
 pub fn kind_of_bytes(data: &[u8]) -> NestKind {
-    if data.len() >= 4 && data[..4] == DIR_MAGIC {
+    // A combined-repair file starts with the Tome magic and the reserved version.
+    // It is not a Tome; leave it to the later checks (it is not a raw work pack either).
+    if data.len() >= 4 && data[..4] == DIR_MAGIC && !crate::combined::is_combined_prefix(data) {
         return NestKind::DirPack;
     }
     if data.len() >= 4 && data[..4] == WORK_MAGIC {

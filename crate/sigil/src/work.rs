@@ -16,20 +16,12 @@ pub const DEFAULT_OVERTURE_MB: u32 = 64;
 
 /// Magics of other Sigil files (seals, Tomes, lists, keys, pieces) none of which is within one
 /// byte of [`WORK_MAGIC`].
-const OTHER_MAGICS: [[u8; 4]; 13] = [
-    *b"SGIL",
-    *b"SGDR",
-    *b"SIGG",
-    *b"ATLS",
-    *b"SGAT",
-    *b"SGMT",
-    *b"SGPC",
-    *b"SGFT",
-    *b"SGIP",
-    *b"SGTO",
-    *b"SGKP",
+const OTHER_MAGICS: [[u8; 4]; 12] = [
+    *b"SGIL", *b"SGDR", *b"SIGG", *b"ATLS", *b"SGAT", *b"SGMT", *b"SGPC", *b"SGFT", *b"SGIP",
+    *b"SGTO", *b"SGKP",
     *b"SGKW",
-    crate::combined::MAGIC4,
+    // Combined repair starts with the Tome magic (`SGDR`), already listed above.
+    // `is_work_pack` still counts one, via `wraps_pack`, before this list is used.
 ];
 
 pub fn is_work_pack(path: &Path) -> bool {

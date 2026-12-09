@@ -1,7 +1,7 @@
 # Combined repair
 
 **Status: the default for a single file of 1 MiB (1,048,576 bytes) or more.** `sigil seal`
-writes a *combined-repair file* (magic `SGCBWRAP`, layout version 1, wrapping a large-file pack)
+writes a *combined-repair file* (marker `SGDRWRAP`, layout version 1, wrapping a large-file pack)
 when the input is one file at least `COMBINED_DEFAULT_MIN_BYTES` long (`combined/mod.rs`) and
 no option combined repair does not take was given (`--cross-chunk-repair`, `--mode glyph`,
 `--cdc`, `--pieces`, `--even-chunks`, `--pad`, `--shards`, `--piece-mb`, a non-default `--mds`). Smaller files
@@ -42,10 +42,10 @@ pieces of their own (Glyph parts). The pack keeps its own part headers, digests,
 
 | bytes | field |
 |---|---|
-| 0..8 | magic `SGCBWRAP` |
-| 8 | layout version (1) |
+| 0..8 | marker `SGDRWRAP`. Bytes 0..4 are the Tome magic `SGDR`. Byte 4 is 87 (0x57), a Tome version reserved for this marker (Tomes use 1..=5; see `docs/sigil-v1.txt`). A reader checks that pair before it parses a Tome |
+| 8 | layout version (1). Any other version, when the record digest matches: "made by a newer sigil", nothing written |
 | 9 | inner strength `t` (this build writes 4; readers accept 1..=16) |
-| 10 | seal mode the repair share was sized for: 0 not recorded, 1 Reflection, 2 Seal, 3 Glyph (other values: record refused); shown as the file's type |
+| 10 | seal mode the repair share was sized for: 0 not recorded, 1 Reflection, 2 Seal, 3 Glyph. Any other value, when the record digest matches: "made by a newer sigil", nothing written. Shown as the file's type when it is one of 0..=3 |
 | 11 | zero |
 | 12..16 | block size, 512 |
 | 16..20 | slot size, 4096 |
@@ -63,8 +63,9 @@ Every 4 KiB slot holds 32 copies of the record (256 copies in all). A reader acc
 only when its SHA-256 matches, its fixed fields hold the values above, and `G` and `K` equal the
 values derived from `L` and `t` (below). Copies that pass but disagree make the reader refuse.
 When no copy passes, the bitwise majority of all copies read is tried, and used only if it
-passes the same checks. A record with a valid checksum and a higher version is refused with an
-"update Sigil" message.
+passes the same checks. A record with a valid checksum and a layout version other than 1, or
+a seal mode other than 0..=3, is refused with "made by a newer sigil … update Sigil". A bad
+checksum is damage, not that refusal. Copies that pass but disagree still refuse.
 
 **Geometry.** Shard size `S = 2·(255 − 2t) − 4` (490 bytes at `t = 4`). The payload is cut into
 `N = max(1, ceil(L / S))` shards (the last zero-padded), `G = ceil(N / 32768)` words,
@@ -119,17 +120,25 @@ single-pass repair and is not meant for normal use.
 
 * Files sealed before this change, and files sealed with `--standard-repair`, are read and
   mended exactly as before.
-* A build without combined repair writes nothing for a combined-repair file, but its message
-  is misleading: it finds the first part's label inside the wrap and reports the file as
-  damaged. Checked with the v0.9.0 release binary (and main before this change) on a 2 MB file
-  sealed by default: `unseal`, `mend` and `scry` exit 2 and print `NOT recoverable
-  (live=0/16 need=16): too damaged to restore from this copy alone`; no file is written. The
-  file is not damaged: this build opens it.
-* A file whose head carries a newer layout version, or whose head copies disagree, is refused by
-  `unseal`, `scry`, `verify` and `mend` with the head's own message ("update Sigil to open it",
-  "head copies disagree; refusing this file"), never called damaged and never written from
-  (`a_newer_head_version_says_update_sigil_everywhere`,
-  `head_copies_that_disagree_are_refused_not_called_damage`).
+* A build without combined repair writes nothing for a combined-repair file. The v0.9.0
+  release reads the marker as a Tome it does not know. On a 1 MiB + 1 byte file and a 2 MB
+  file, plain and with a passphrase, `unseal -o`, `scry`, `verify` and `mend -o -y` each
+  exit nonzero, write no output file, and print `unknown Tome version 87: made by a newer
+  sigil, or damaged (update sigil and try again` (`mend` adds the file name and says nothing
+  was written). The same commands on the previous marker (`SGCBWRAP`) exit with
+  `NOT recoverable` and also write nothing. This build opens the new files. Seal with
+  `--standard-repair` for a reader on an older build.
+* A head whose records carry a layout version other than 1, or a seal mode other than 0..=3,
+  is refused by `unseal`, `scry`, `verify` and `mend` with "made by a newer sigil" and
+  "update Sigil", never called damaged and never written from
+  (`unknown_mode_and_higher_version_say_newer_sigil`,
+  `a_newer_head_version_says_update_sigil_everywhere`,
+  `unknown_seal_mode_says_newer_sigil_everywhere`).
+  Disagreeing head copies still refuse with "head copies disagree"
+  (`head_copies_that_disagree_are_refused_not_called_damage`). A record whose checksum fails
+  is damage: one bad copy is ignored when another copy checks, and a marker bit flipped in
+  every copy (checksum left stale) fails closed with nothing written
+  (`marker_bitflip_truncation_and_wrong_key_fail_closed`).
 * A file sealed by this build without `--standard-repair` needs this build or a later one to
   open. To make a file for an older build, seal it with `--standard-repair`.
 
