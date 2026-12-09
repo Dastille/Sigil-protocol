@@ -89,11 +89,13 @@ impl Src for MemSrc<'_> {
 ///
 /// A pack with a group repair section (head version 3) is read through its repairing
 /// view: the readers see the pack bytes as they were written, rebuilt group by group
-/// where damaged, and never the section itself.
+/// where damaged, and never the section itself. A combined-repair file is read through
+/// its view the same way: the readers see the pack it wraps.
 pub(crate) struct FileSrc {
     f: File,
     len: u64,
     grp: Option<std::sync::Arc<std::sync::Mutex<crate::group_repair::GroupView>>>,
+    cmb: Option<crate::combined::SharedView>,
 }
 
 /// Open `path` and the length readers may trust. A directory is refused from its
@@ -118,19 +120,42 @@ impl FileSrc {
     /// Open `path` for random-access reads.
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let (f, len) = open_file_len(path)?;
+        if let Some(cmb) = crate::combined::shared_view(path, &f)? {
+            return Ok(FileSrc {
+                f,
+                len,
+                grp: None,
+                cmb: Some(cmb),
+            });
+        }
         let grp = crate::group_repair::shared_view(path, &f)?;
-        Ok(FileSrc { f, len, grp })
+        Ok(FileSrc {
+            f,
+            len,
+            grp,
+            cmb: None,
+        })
     }
 
     /// Open `path` without its group repair view: the bytes exactly as stored.
     pub(crate) fn open_plain(path: &Path) -> Result<Self> {
         let (f, len) = open_file_len(path)?;
-        Ok(FileSrc { f, len, grp: None })
+        Ok(FileSrc {
+            f,
+            len,
+            grp: None,
+            cmb: None,
+        })
     }
 
-    /// What the group repair view found damaged across the whole pack (`None` when nothing
-    /// is, or for a pack without a group repair section). Reads the whole pack.
+    /// What the repair view (cross-chunk or combined) found damaged across the whole file
+    /// (`None` when nothing is, or for a pack without one). Reads the whole file.
     pub(crate) fn group_findings(&self) -> Result<Option<String>> {
+        if let Some(c) = self.cmb.as_ref() {
+            return lock_cmb(c)?
+                .findings()
+                .map(|f| f.map(|s| format!("combined repair: {s}")));
+        }
         let Some(g) = self.grp.as_ref() else {
             return Ok(None);
         };
@@ -148,7 +173,27 @@ impl FileSrc {
             f,
             len: self.len,
             grp: self.grp.clone(),
+            cmb: self.cmb.clone(),
         })
+    }
+
+    /// What combined repair did so far (`None` for a file without combined repair).
+    pub(crate) fn combined_report(&self) -> Option<crate::combined::CombinedReport> {
+        let c = self.cmb.as_ref()?;
+        lock_cmb(c).ok().map(|v| v.report.clone())
+    }
+
+    /// The combined-repair geometry (`None` for a file without combined repair).
+    pub(crate) fn combined_shape(&self) -> Option<crate::combined::Shape> {
+        let c = self.cmb.as_ref()?;
+        lock_cmb(c).ok().map(|v| v.shape())
+    }
+
+    /// The seal mode a combined-repair head records (`None` without combined repair or
+    /// when the head does not record one).
+    pub(crate) fn combined_mode(&self) -> Option<crate::Mode> {
+        let c = self.cmb.as_ref()?;
+        lock_cmb(c).ok().and_then(|v| v.mode())
     }
 
     /// What group repair did so far (`None` for a pack without a group repair section).
@@ -167,14 +212,27 @@ impl FileSrc {
     }
 }
 
+fn lock_cmb(
+    c: &crate::combined::SharedView,
+) -> Result<std::sync::MutexGuard<'_, crate::combined::CombinedView>> {
+    c.lock()
+        .map_err(|_| msg("combined repair: view unavailable"))
+}
+
 impl Src for FileSrc {
     fn size(&self) -> u64 {
+        if let Some(c) = &self.cmb {
+            return lock_cmb(c).map(|v| v.payload_len()).unwrap_or(0);
+        }
         match &self.grp {
             Some(g) => g.lock().map(|v| v.data_len()).unwrap_or(0),
             None => self.len,
         }
     }
     fn read_at(&mut self, off: u64, buf: &mut [u8]) -> Result<()> {
+        if let Some(c) = &self.cmb {
+            return lock_cmb(c)?.read_at(off, buf);
+        }
         if let Some(g) = &self.grp {
             let mut v = g
                 .lock()

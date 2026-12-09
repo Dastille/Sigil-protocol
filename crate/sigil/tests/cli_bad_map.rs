@@ -117,7 +117,15 @@ fn large_file_pack_mends_with_map_and_tome_is_refused() {
     fs::write(d.join("big.bin"), &orig).unwrap();
     let o = sigil(
         d,
-        &["seal", "--mode", "reflection", "-o", "big.sg1", "big.bin"],
+        &[
+            "seal",
+            "--mode",
+            "reflection",
+            "--standard-repair",
+            "-o",
+            "big.sg1",
+            "big.bin",
+        ],
     );
     assert!(o.status.success(), "{}", text(&o));
     let mut torn = fs::read(d.join("big.sg1")).unwrap();

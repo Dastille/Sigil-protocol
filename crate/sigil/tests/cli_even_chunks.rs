@@ -94,7 +94,7 @@ fn details(dir: &Path, name: &str) -> String {
 fn even_chunks_round_trip_with_equal_parts_and_default_is_unchanged() {
     let (s, p) = setup("even-chunks-rt");
     let d = s.path();
-    let def = seal(d, "d.sg1", &[]);
+    let def = seal(d, "d.sg1", &["--standard-repair"]);
     let even = seal(d, "e.sg1", &["--even-chunks"]);
     let dd = details(d, "d.sg1");
     assert!(dd.contains("chunk=4194304 parts=2"), "{dd}");
@@ -126,7 +126,7 @@ fn even_chunks_round_trip_with_equal_parts_and_default_is_unchanged() {
 fn even_chunks_repair_an_end_cut_the_default_split_cannot() {
     let (s, p) = setup("even-chunks-cut");
     let d = s.path();
-    let def = seal(d, "d.sg1", &[]);
+    let def = seal(d, "d.sg1", &["--standard-repair"]);
     let even = seal(d, "e.sg1", &["--even-chunks"]);
     for pct in [5usize, 10] {
         std::fs::write(d.join("dc.sg1"), &def[..def.len() - def.len() * pct / 100]).unwrap();

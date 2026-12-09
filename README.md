@@ -398,6 +398,36 @@ What you can try:
   - If it is kept in a Vault, restore an earlier version: sigil vault versions <vault>, then sigil vault restore --version <N> <vault>
 ```
 
+### Combined repair (default for files of 1 MiB or more)
+
+`sigil seal FILE` protects a single file of 1 MiB (1,048,576 bytes) or more with combined
+repair: a small code inside every 512-byte block fixes scattered bit rot in place, and repair
+data spread across the whole file rebuilds lost sectors, bursts and a cut-off end. The stored
+file is no larger than the standard layout's for the same file and options, and within 512
+bytes of it (tests at 1 MiB, 3,000,000 bytes and two parts; Reflection and Seal; plain and
+encrypted). The one exception is data that compresses to a few KB: the head copies add a fixed
+32 KiB, so such a file is stored larger (about 25 KB larger in the measured case, a 3,000,000-byte repetitive text). `unseal`, `verify`, `scry` and `mend` use it on
+their own; `mend` tries each layer in turn and keeps the file's repair when it writes the
+repaired copy. Smaller files and folders keep the standard layout, and so does any seal given
+an option combined repair does not take (such as `--cross-chunk-repair` or `--mode glyph`).
+Mending a healthy 4 GiB file took 169 s, against 27 s for the standard layout (one run on
+random data), because the mended pack is wrapped again.
+
+```
+$ sigil seal -o film.sg1 film.mp4          # 1 MiB or more: combined repair
+$ sigil seal --standard-repair -o film.sg1 film.mp4   # the standard layout instead
+```
+
+Measured on a 16 MiB random file, 200 seeded trials per damage, against the standard layout
+at the same stored size (failures out of 200): 10% / 15% / 20% of 512-byte sectors lost:
+0 / 0 / 0 against 200 / 200 / 200; bit flips at 1 in 1,000: 0 against 200; a 10% burst: 0
+against 186. No trial of any method gave wrong output. Where it stops (23% sector loss, a 25%
+burst, 1.4 in 1,000 flipped bits) and the full tables: [docs/COMBINED-REPAIR.md](docs/COMBINED-REPAIR.md).
+Builds from before this change (such as the v0.9.0 release) write nothing for these files.
+They read the marker as a Tome whose version they do not know and say it was made by a newer
+sigil (`unknown Tome version 87`), not `NOT recoverable`. Seal with `--standard-repair` for a
+reader on such a build.
+
 ### Cross-chunk repair for large files (opt-in)
 
 A file larger than one part (4 MiB by default) is stored as a row of parts, and by default
@@ -429,7 +459,7 @@ On a 1.5 GB random file (Reflection), a 5% and a 20% burst were repaired exactly
 back the sealed file byte for byte, with peak memory under 50 MiB (memory does not grow with
 the file); after a burst, repair needs free space in the temporary folder about the size of the
 file.
-It is off by default and the default layout is unchanged. Builds without it (such as the v0.9.0 release)
+It is off by default (a file of 1 MiB or more gets combined repair, above). Builds without it (such as the v0.9.0 release)
 refuse these files and write nothing. Limits: Reflection mode cannot rebuild one loss larger
 than about a quarter of the file (Seal mode, at its larger size, can); folders and files of one
 part are refused. Method, all tables and limits:

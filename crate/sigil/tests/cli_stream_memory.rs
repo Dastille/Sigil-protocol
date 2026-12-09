@@ -173,7 +173,16 @@ fn measure_classic(member: usize) -> Vec<(String, i64)> {
     let mut out = Vec::new();
     for (tag, extra) in [("plain", &[][..]), ("warded", &["--pass", "stream-pw"][..])] {
         let pack = format!("{tag}.sg1");
-        let mut seal = vec!["seal", "big.bin", "-o", &pack, "--chunk", "4294967295"];
+        // The standard layout: one classic seal (over 1 MiB the default is combined repair).
+        let mut seal = vec![
+            "seal",
+            "--standard-repair",
+            "big.bin",
+            "-o",
+            &pack,
+            "--chunk",
+            "4294967295",
+        ];
         seal.extend_from_slice(extra);
         out.push((format!("{tag} single seal"), rss_ok(dp, "seal", &seal)));
         assert!(

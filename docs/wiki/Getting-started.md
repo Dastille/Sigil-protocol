@@ -2,6 +2,12 @@
 
 *Output captured from Sigil built from the main branch on 23 November 2026.*
 
+> **Files of 1 MiB or more are now sealed with combined repair by default.** The outputs on
+> this page were captured before that change, so they show the standard layout, which
+> `sigil seal --standard-repair` still makes. With the default, the seal line reads
+> `work pack 1 star with combined repair, … bytes → photo.sg1` and repair works as described
+> in [docs/COMBINED-REPAIR.md](https://github.com/Dastille/Sigil-protocol/blob/main/docs/COMBINED-REPAIR.md).
+
 ## 1. Install
 
 Ready-made programs for Linux and Windows are on the

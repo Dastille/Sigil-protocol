@@ -50,7 +50,12 @@ fn files(dir: &Path) -> Vec<String> {
 /// (scattered bit rot: every shard fails its CRC, so the deeper repair runs).
 fn rotten(dir: &Path, n: usize, step: usize) {
     std::fs::write(dir.join("photo.bin"), data(n, 0x5eed)).expect("write");
-    let o = sigil_env(dir, &[], &["seal", "-o", "photo.sg1", "photo.bin"]);
+    // The standard layout: its deeper repair is the slow path this file waits on.
+    let o = sigil_env(
+        dir,
+        &[],
+        &["seal", "--standard-repair", "-o", "photo.sg1", "photo.bin"],
+    );
     assert!(o.status.success(), "{}", text(&o));
     let mut b = std::fs::read(dir.join("photo.sg1")).expect("read");
     let mut i = 4096;

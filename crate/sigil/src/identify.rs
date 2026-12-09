@@ -220,10 +220,10 @@ fn file_label(path: &Path, front: &[u8]) -> Option<Label> {
 }
 
 /// Read at most `max` bytes at `off`.
-fn peek(f: &mut File, off: u64, max: u64) -> Option<Vec<u8>> {
+fn peek<R: Read + Seek>(f: &mut R, off: u64, max: u64) -> Option<Vec<u8>> {
     f.seek(SeekFrom::Start(off)).ok()?;
     let mut buf = Vec::new();
-    f.take(max).read_to_end(&mut buf).ok()?;
+    f.by_ref().take(max).read_to_end(&mut buf).ok()?;
     Some(buf)
 }
 
@@ -245,7 +245,11 @@ fn read_text(path: &Path) -> Option<String> {
 }
 
 /// The label of the star (or first part of a large-file star) at `off` in `f`.
-fn star_label(f: &mut File, off: u64, depth: u8) -> Option<(Label, Option<LargeFacts>)> {
+fn star_label<R: Read + Seek>(
+    f: &mut R,
+    off: u64,
+    depth: u8,
+) -> Option<(Label, Option<LargeFacts>)> {
     let w = peek(f, off, PEEK_MAX)?;
     if w.get(0..4) == Some(&crate::work::WORK_MAGIC[..]) && depth == 0 {
         let mut r = std::io::Cursor::new(&w);
@@ -380,6 +384,8 @@ pub struct About {
     pub mana_beside: Option<u64>,
     /// A large file sealed with cross-chunk repair (pack version 3).
     pub cross_chunk: Option<CrossChunk>,
+    /// A large file sealed with combined repair.
+    pub combined: Option<crate::combined::CombinedFacts>,
 }
 
 /// Cross-chunk repair of a large file, as its repair section head says.
@@ -511,6 +517,7 @@ impl About {
             sky: None,
             mana_beside: None,
             cross_chunk: None,
+            combined: None,
         }
     }
 }
@@ -652,6 +659,26 @@ pub fn about(input: &Path) -> Result<About> {
         a
     } else if magic == Some(&crate::constellation::ATLAS_MAGIC[..]) {
         About::new(What::Atlas)
+    } else if crate::combined::is_combined_file(path)
+        || (magic != Some(&crate::folder::DIR_MAGIC[..])
+            && crate::combined::wraps_pack(path).unwrap_or(true))
+    {
+        // The pack is read through the combined-repair view (repaired where damaged).
+        // Checked before a Tome: a combined file starts with the Tome magic.
+        let mut a = About::new(What::LargeFile);
+        if let Ok(mut r) = crate::packhead::PackReader::open(path) {
+            if let Some((l, large)) = star_label(&mut r, 0, 0) {
+                a.label = Some(l);
+                a.large = large;
+            }
+        }
+        a.combined = crate::combined::peek(path);
+        // The parts are repair-free (Glyph); the file's type is the mode its repair share
+        // was sized for.
+        if let (Some(l), Some(m)) = (a.label.as_mut(), a.combined.and_then(|c| c.mode)) {
+            l.mode = m;
+        }
+        a
     } else if magic == Some(&crate::folder::DIR_MAGIC[..]) {
         let mut a = About::new(What::Tome);
         a.tome_version = head.get(4).copied();
@@ -892,7 +919,9 @@ pub fn rows(a: &About) -> Vec<(&'static str, String)> {
             let n = lf
                 .map(|f| named(f.name.as_deref(), f.size, f.name.is_none()))
                 .unwrap_or_default();
-            let parts = lf.map(|f| format!(", {} parts", f.parts)).unwrap_or_default();
+            let parts = lf
+                .map(|f| format!(", {}", crate::pretty::count(u64::from(f.parts), "part", "parts")))
+                .unwrap_or_default();
             r.push(("What it is", format!("Sigil file (large file{parts}){n}")));
         }
         What::Tome => {
@@ -1004,7 +1033,12 @@ pub fn rows(a: &About) -> Vec<(&'static str, String)> {
             // A card's own repair data is not the files' repair data.
         } else {
             let line = repair_line(l);
+            let line = match (a.what, a.combined) {
+                (What::LargeFile, Some(cf)) => cf.describe(),
+                _ => line,
+            };
             let line = match a.what {
+                What::LargeFile if a.combined.is_some() => line,
                 What::LargeFile => format!("each part: {line}"),
                 What::Tome if a.large.is_some() => format!("each part: {line}"),
                 What::Tome if a.tome_version == Some(1) => format!("each file: {line}"),

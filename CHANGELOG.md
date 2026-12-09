@@ -4,6 +4,26 @@
 
 ### Commands
 
+- Combined repair, the new default for `sigil seal` of a single file of 1 MiB or more: the
+  parts carry no repair pieces and the whole pack is wrapped in two Reed–Solomon codes, one
+  inside every 512-byte block (fixes scattered bit rot in place) and one long code across the
+  file (rebuilds lost sectors, bursts and a cut-off end), sized to the exact stored size of the
+  standard layout for the same file and options (never larger, and within 512 bytes of it;
+  the one exception is data that compresses to a few KB, which pays the fixed 32 KiB of head
+  copies). `unseal`, `verify` and `mend` repair it on their own, cheapest method first, and a
+  failed mend says what could not be rebuilt and which parts were lost. Smaller files and
+  folders keep the standard layout. `--standard-repair` keeps the standard layout (for example
+  for a build that predates this); `--combined-repair` asks for it on a smaller file. New file
+  layout (marker `SGDRWRAP`: the Tome magic and reserved Tome version 87). The v0.9.0 release
+  writes nothing for these files and says they were made by a newer sigil (`unknown Tome
+  version 87`), not "NOT recoverable". Seal with `--standard-repair` for a reader on an older
+  build. Files made before are read exactly as before. A layout version other than 1, or a
+  seal mode other than 0..=3, is refused with "made by a newer sigil" by `unseal`, `scry`,
+  `verify` and `mend`, not called damaged. Disagreeing head copies and a bad checksum stay
+  damage. A file whose first bytes are damaged (even the version byte of the marker) is still
+  read through its head copies. Mending a healthy 4 GiB file takes 169 s against 27 s for the standard layout,
+  because the mended pack is wrapped again. See `docs/COMBINED-REPAIR.md`.
+
 - `unseal --mine`, `mount --mine` and `vault restore --mine` no longer print the
   "read access cannot be taken back" note or the "add --mine" hint; the locked files, the
   count and exit code 7 are unchanged, and the explanation is in `--help` and

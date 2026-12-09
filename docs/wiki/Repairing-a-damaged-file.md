@@ -4,6 +4,12 @@
 The damaged files below were made on purpose from the 2.2 MB `photo.sg1` of
 [Getting started](Getting-started.md), by overwriting part of it or flipping random bits.*
 
+> **Files of 1 MiB or more are now sealed with combined repair by default.** The outputs on
+> this page were captured before that change, so they show the standard layout, which
+> `sigil seal --standard-repair` still makes. With the default, the seal line reads
+> `work pack 1 star with combined repair, … bytes → photo.sg1` and repair works as described
+> in [docs/COMBINED-REPAIR.md](https://github.com/Dastille/Sigil-protocol/blob/main/docs/COMBINED-REPAIR.md).
+
 ## The short version
 
 ```

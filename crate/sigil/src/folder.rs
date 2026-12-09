@@ -1359,10 +1359,17 @@ pub fn is_sealed_dir_pack(input: &Path) -> bool {
 
 /// The Tome version byte of `input` (1 plain, 2 Warded, 3 protected plain, 4 protected
 /// plain with file details, 5 Warded with file details), when it starts with `SGDR`.
+///
+/// `None` for a combined-repair file. That file starts with the same magic and puts
+/// the reserved Tome version (87) at this byte; it is not a Tome. Damage that changes
+/// the byte to a value no Tome uses does not make it one: its head copies decide.
 pub fn tome_version(input: &Path) -> Option<u8> {
     let mut f = File::open(input).ok()?;
     let mut head = [0u8; 5];
     f.read_exact(&mut head).ok()?;
+    if head[0..4] == DIR_MAGIC && crate::combined::is_combined_file(input) {
+        return None;
+    }
     (head[0..4] == DIR_MAGIC).then_some(head[4])
 }
 
@@ -3117,13 +3124,21 @@ fn peek_orig(peek: &[u8]) -> Option<u64> {
 }
 
 pub fn is_dir_pack(path: &Path) -> bool {
-    if let Ok(mut f) = File::open(path) {
-        let mut mag = [0u8; 4];
-        if f.read_exact(&mut mag).is_ok() {
-            return mag == DIR_MAGIC;
-        }
+    let Ok(mut f) = File::open(path) else {
+        return false;
+    };
+    let mut head = [0u8; 5];
+    let Ok(n) = f.read(&mut head) else {
+        return false;
+    };
+    // Combined repair starts with the Tome magic and a reserved version. It is checked
+    // here, before any Tome parse, so the two cannot be read as each other. A damaged
+    // version byte does not make it a Tome: its head copies are read (see
+    // `combined::is_combined_file`).
+    if n >= 4 && head[..4] == DIR_MAGIC && crate::combined::is_combined_file(path) {
+        return false;
     }
-    false
+    n >= 4 && head[..4] == DIR_MAGIC
 }
 
 /// True when a relative path looks like a nested seal (by extension).

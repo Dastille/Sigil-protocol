@@ -108,7 +108,12 @@ fn cross_chunk_is_opt_in_fits_the_default_bytes_and_round_trips() {
     let (s, p) = setup("xchunk-rt");
     let d = s.path();
     for mode in ["reflection", "seal"] {
-        let def = seal(d, &format!("d-{mode}.sg1"), &["--mode", mode]);
+        // The standard layout (the default seal of a file this size is combined repair).
+        let def = seal(
+            d,
+            &format!("d-{mode}.sg1"),
+            &["--mode", mode, "--standard-repair"],
+        );
         let xn = format!("x-{mode}.sg1");
         let x = seal(d, &xn, &["--mode", mode, "--cross-chunk-repair"]);
         // default unchanged: version-2 head, no section; the new layout says version 3
@@ -128,7 +133,7 @@ fn cross_chunk_is_opt_in_fits_the_default_bytes_and_round_trips() {
 fn cross_chunk_repairs_what_the_default_layout_loses() {
     let (s, p) = setup("xchunk-dmg");
     let d = s.path();
-    let def = seal(d, "d.sg1", &[]);
+    let def = seal(d, "d.sg1", &["--standard-repair"]);
     let x = seal(d, "x.sg1", &["--cross-chunk-repair"]);
     let mut r = xorshift(42);
     type Hurt = fn(&mut Vec<u8>, &mut dyn FnMut() -> u64);
