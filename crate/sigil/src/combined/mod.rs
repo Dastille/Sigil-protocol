@@ -103,6 +103,31 @@ pub(crate) fn wraps_pack(path: &Path) -> Result<bool> {
     Ok(v.read_at(0, &mut m).is_ok() && m == crate::work::WORK_MAGIC)
 }
 
+/// Whether `path` is a combined-repair file, judged before any Tome parse.
+///
+/// The marker (`SGDR` plus the reserved Tome version) says so at once. When damage has
+/// changed the version byte to a value no Tome uses, the head copies at both ends of the
+/// file still say what it is: they are read, and a file they name (or refuse as newer or
+/// disagreeing) is combined, never a Tome of an unknown version. A Tome (versions 1 to 5),
+/// a file that does not start with the Tome magic, and an unreadable file are not.
+pub(crate) fn is_combined_file(path: &Path) -> bool {
+    use std::io::Read;
+    let mut raw = Vec::with_capacity(5);
+    let Ok(f) = File::open(path) else {
+        return false;
+    };
+    if f.take(5).read_to_end(&mut raw).is_err() {
+        return false;
+    }
+    if is_combined_prefix(&raw) {
+        return true;
+    }
+    raw.len() == 5
+        && raw[..4] == crate::folder::DIR_MAGIC
+        && !(1..=5).contains(&raw[4])
+        && wraps_pack(path).unwrap_or(true)
+}
+
 /// Facts for the summary card, from the head alone (no repair).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CombinedFacts {

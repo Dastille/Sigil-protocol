@@ -659,7 +659,7 @@ pub fn about(input: &Path) -> Result<About> {
         a
     } else if magic == Some(&crate::constellation::ATLAS_MAGIC[..]) {
         About::new(What::Atlas)
-    } else if crate::combined::is_combined_prefix(&head)
+    } else if crate::combined::is_combined_file(path)
         || (magic != Some(&crate::folder::DIR_MAGIC[..])
             && crate::combined::wraps_pack(path).unwrap_or(true))
     {

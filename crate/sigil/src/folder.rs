@@ -1366,7 +1366,7 @@ pub fn tome_version(input: &Path) -> Option<u8> {
     let mut f = File::open(input).ok()?;
     let mut head = [0u8; 5];
     f.read_exact(&mut head).ok()?;
-    if crate::combined::is_combined_prefix(&head) {
+    if head[0..4] == DIR_MAGIC && crate::combined::is_combined_file(input) {
         return None;
     }
     (head[0..4] == DIR_MAGIC).then_some(head[4])
@@ -3131,8 +3131,10 @@ pub fn is_dir_pack(path: &Path) -> bool {
         return false;
     };
     // Combined repair starts with the Tome magic and a reserved version. It is checked
-    // here, before any Tome parse, so the two cannot be read as each other.
-    if crate::combined::is_combined_prefix(&head[..n]) {
+    // here, before any Tome parse, so the two cannot be read as each other. A damaged
+    // version byte does not make it a Tome: its head copies are read (see
+    // `combined::is_combined_file`).
+    if n >= 4 && head[..4] == DIR_MAGIC && crate::combined::is_combined_file(path) {
         return false;
     }
     n >= 4 && head[..4] == DIR_MAGIC

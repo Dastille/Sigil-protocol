@@ -337,15 +337,10 @@ pub(crate) fn later_member<S: Src + ?Sized>(src: &mut S, start: u64) -> Result<b
 /// [`lost_head_recovered_pack`]). Other readers would take such a file for a damaged single archive,
 /// could call it repairable, and `unseal` would write the body as one file.
 pub fn damaged_tome_head(path: &std::path::Path) -> Option<String> {
-    // Combined repair shares the Tome magic. Read the raw prefix before any Tome parse
-    // (and before the repairing view) so a combined file is never judged as a Tome.
-    if let Ok(mut f) = std::fs::File::open(path) {
-        let mut raw = [0u8; 5];
-        if std::io::Read::read(&mut f, &mut raw)
-            .is_ok_and(|n| crate::combined::is_combined_prefix(&raw[..n]))
-        {
-            return None;
-        }
+    // Combined repair shares the Tome magic. Decide that before any Tome parse (and before
+    // the repairing view) so a combined file is never judged as a Tome.
+    if crate::combined::is_combined_file(path) {
+        return None;
     }
     let mut src = packhead::FileSrc::open(path).ok()?;
     let size = src.size();
