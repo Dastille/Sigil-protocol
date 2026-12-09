@@ -530,6 +530,14 @@
 
 ### Repair
 
+- `scry` and `verify` say "not recoverable" before the timed repair check only when fewer
+  than `k` shards are present. They never judge a present shard empty from its contents: a
+  shard body of one repeated byte can be valid, for example a whole last data shard of zero
+  padding added after the fold or encryption (`--shards 88` and up). When fewer than `k`
+  shards pass their checksum but enough are present, the timed repair check decides, and a
+  check that is skipped or runs out of time says "damaged, repair not checked" (exit 6).
+  No `.sg1` format change and no change to existing public items. The folder check adds
+  the public `input_check` module with `InputKind`, `classify_input` and `class_of`.
 - A repair that fails its own integrity check is now refused. `mend` (single archives and
   large-file packs) checks the repaired bytes against the sealed true name and Merkle root
   before writing; if they do not match, it exits 2 and writes nothing. Before, a Glyph

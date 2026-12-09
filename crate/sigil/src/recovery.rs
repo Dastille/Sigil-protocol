@@ -321,7 +321,19 @@ fn assess_seal_from_counts(
         if mode == MendMode::QuickOnly {
             return Condition::Unrecoverable(damaged);
         }
-        // The deeper repair needs `k` shards that still hold data (CRC-failed counts).
+        // The deeper repair needs `k` shards that are present (CRC-failed counts: its body
+        // is still there, only its CRC is wrong). Too few present shards is "not
+        // recoverable" without starting the timed probe.
+        //
+        // No guess is made from what a present shard's body looks like. A body of one
+        // repeated byte can be valid data: the shard alignment pads the payload with zero
+        // bytes *after* the fold or encryption (`rs::split_padded`), so with large `k`
+        // (`--shards 88` and up) a whole last data shard can be zeros and still be needed.
+        // A constant parity shard is not ruled out either: each byte of a systematic
+        // parity shard is a fixed linear combination of the data shards' bytes at that
+        // position, so constant data shards give constant parity. So no rule based on a
+        // present shard's content can tell a wiped shard from a real one. Earlier
+        // content-based shortcuts here called repairable copies "not recoverable".
         match crate::repair_scan::scan_seal(seal) {
             Ok(s) if s.clean + s.damaged >= k => {}
             Ok(_) => return Condition::Unrecoverable(damaged),
@@ -1379,6 +1391,279 @@ mod tests {
         );
         // The limit was scoped to the probe: nothing is left behind on this thread.
         assert!(crate::repair_ctl::current_deadline().is_none());
+    }
+
+    /// A wiped stretch that leaves fewer than `k` shards intact. The wiped shards are
+    /// still present in the file (zero-filled bodies that fail their CRC), and a present
+    /// shard's content cannot prove it holds no data (see `assess_seal_from_counts`), so
+    /// only the repair probe can decide. With the probe budget already spent, the verdict
+    /// is "not checked" ([`Condition::Unconfirmed`]), never a guess; with time for the
+    /// probe, it is "not recoverable", matching `mend`.
+    #[test]
+    fn wiped_past_capacity_is_unconfirmed_when_the_time_limit_is_spent() {
+        let mut dead = seal(80_000);
+        let n = dead.len();
+        dead[n * 30 / 100..n * 90 / 100].fill(0);
+        assert!(crate::pieces::mend_bytes_ex(&dead, true).is_err());
+        let mut budget = ProbeBudget {
+            deadline: Some(Instant::now()),
+        };
+        let c = assess_seal(&dead, MendMode::Deep, &mut budget);
+        assert!(
+            matches!(c, Condition::Unconfirmed { .. }),
+            "spent budget, present damaged shards: {c:?}"
+        );
+        let mut budget = ProbeBudget::with_secs(60);
+        let c = assess_seal(&dead, MendMode::Deep, &mut budget);
+        assert!(
+            matches!(c, Condition::Unrecoverable(_)),
+            "the probe finds it beyond repair: {c:?}"
+        );
+    }
+
+    /// Regression: real seals whose shard bodies are one repeated byte (tiny plain files,
+    /// and plain all-zero files that deflate to a few bytes) with only the 4-byte CRC
+    /// trailers damaged. The bodies are intact, so `mend` restores the original and the
+    /// verdict must not be "not recoverable".
+    #[test]
+    fn crc_trailer_damage_on_constant_shards_is_not_unrecoverable() {
+        for size in [0usize, 1, 10, 24, 50] {
+            for trial in 0..8 {
+                let data = vec![0u8; size];
+                let sg = crate::seal(&data, crate::Mode::Reflection, None, "z.bin", false).unwrap();
+                let (h, prefix, _) = crate::locate_header(&sg).unwrap();
+                // The case under test: shards shorter than the floor.
+                assert!((h.shard_len as usize) < crate::repair_scan::WIPE_RUN);
+                let offs = crate::header::gather_graded_shards_at(&sg, &h, prefix).1;
+                let mut hurt = sg.clone();
+                let sl = h.shard_len as usize;
+                for off in offs.iter().flatten() {
+                    if let Some(crc) = hurt.get_mut(off + sl..off + sl + 4) {
+                        for b in crc {
+                            *b ^= 0xff;
+                        }
+                    }
+                }
+                let restored = crate::pieces::mend_bytes_ex(&hurt, true)
+                    .ok()
+                    .and_then(|(healed, _)| crate::unseal(&healed, None).ok())
+                    .is_some_and(|p| p == data);
+                assert!(restored, "size {size} trial {trial}: mend should restore");
+                let mut budget = ProbeBudget::with_secs(30);
+                let c = assess_seal(&hurt, MendMode::Deep, &mut budget);
+                assert!(
+                    !matches!(c, Condition::Unrecoverable(_)),
+                    "size {size} trial {trial}: shard_len {}: {c:?}",
+                    h.shard_len
+                );
+            }
+        }
+    }
+
+    /// Seal `data` with an explicit `--shards` count.
+    fn seal_shards(data: &[u8], mode: crate::Mode, pass: Option<&str>, shards: u8) -> Vec<u8> {
+        crate::seal_kn(
+            data,
+            mode,
+            pass,
+            "x.bin",
+            false,
+            "",
+            &[],
+            Some(shards),
+            crate::DEFAULT_PIECE,
+        )
+        .unwrap()
+    }
+
+    /// Byte offset of each shard body, by slot.
+    fn shard_offsets(sg: &[u8]) -> (crate::Header, Vec<Option<usize>>) {
+        let (h, prefix, _) = crate::locate_header(sg).unwrap();
+        let offs = crate::header::gather_graded_shards_at(sg, &h, prefix).1;
+        (h, offs)
+    }
+
+    fn flip_crc(s: &mut [u8], off: usize, sl: usize) {
+        for b in &mut s[off + sl..off + sl + 4] {
+            *b ^= 0xff;
+        }
+    }
+
+    fn wipe_shard(s: &mut [u8], off: usize, sl: usize) {
+        s[off..off + sl + 4].fill(0);
+    }
+
+    fn mend_restores(hurt: &[u8], data: &[u8], pass: Option<&str>) -> bool {
+        crate::pieces::mend_bytes_ex(hurt, true)
+            .ok()
+            .and_then(|(healed, _)| crate::unseal(&healed, pass).ok())
+            .is_some_and(|p| p == data)
+    }
+
+    /// Regression: a 4160-byte file sealed with `--shards 88`
+    /// (k = 66) has a last data shard that is all zero padding, added after the fold or
+    /// encryption. With `n - k` = 22 other shards wiped and only that padding shard's CRC
+    /// trailer flipped, `mend` restores the file, so the verdict must not be
+    /// "not recoverable". Checked plain and encrypted, with a 60 s probe budget and with
+    /// an already expired one.
+    #[test]
+    fn padding_shard_with_rotten_crc_is_not_unrecoverable() {
+        // Two cases: plain 4160 B and encrypted 4082 B (the GCM tag makes
+        // the sealed payload longer, so the padding shard falls at a different size).
+        for (pass, len) in [(None, 4160usize), (Some("pw-test"), 4082)] {
+            let data = noise(len);
+            let sg = seal_shards(&data, crate::Mode::Reflection, pass, 88);
+            let (h, offs) = shard_offsets(&sg);
+            let (k, n, sl) = (h.k as usize, h.n as usize, h.shard_len as usize);
+            // The case under test: the last data shard (slot k - 1) is wholly padding
+            // and at least the wipe-run length.
+            let pad = k - 1;
+            assert!(
+                pad * sl >= h.folded_len as usize && sl >= 64,
+                "pass {pass:?}: k {k} sl {sl} folded_len {}",
+                h.folded_len
+            );
+            let po = offs[pad].expect("padding shard present");
+            assert!(sg[po..po + sl].iter().all(|&b| b == 0));
+
+            let mut hurt = sg.clone();
+            let mut wiped = 0;
+            for (i, off) in offs.iter().enumerate().take(n) {
+                if wiped == n - k {
+                    break;
+                }
+                if i != pad {
+                    wipe_shard(&mut hurt, off.expect("shard present"), sl);
+                    wiped += 1;
+                }
+            }
+            flip_crc(&mut hurt, po, sl);
+
+            assert!(
+                mend_restores(&hurt, &data, pass),
+                "pass {pass:?}: mend restores"
+            );
+            for expired in [false, true] {
+                let mut budget = if expired {
+                    ProbeBudget {
+                        deadline: Some(Instant::now()),
+                    }
+                } else {
+                    ProbeBudget::with_secs(60)
+                };
+                let c = assess_seal(&hurt, MendMode::Deep, &mut budget);
+                assert!(
+                    !matches!(c, Condition::Unrecoverable(_)),
+                    "pass {pass:?} expired {expired}: k {k} n {n} sl {sl}: {c:?}"
+                );
+            }
+        }
+    }
+
+    /// Sweep over the padding boundary: shard counts from 64 to 140, both repair modes,
+    /// plain and encrypted, sizes from 3 KB to 20 KB. For every seal, two damage patterns:
+    /// (a) only the CRC trailers of the wholly-padding data shards flipped;
+    /// (b) those CRC trailers flipped and `n - k` other shards wiped (the most that can
+    /// still be repaired).
+    ///
+    /// Oracle: put back the correct CRC of the padding shards only. A CRC covers the
+    /// shard body, so if the copy then opens with `unseal` to the original, every body
+    /// (padding shards included) was intact and the copy is repairable. `mend` is the
+    /// same check but runs the deep repair, which runs out of memory at large shard
+    /// counts (known issue), so the oracle keeps the sweep's memory small.
+    /// Whenever the oracle says repairable, the verdict must not be "not recoverable".
+    /// The probe is off or its budget is already spent, so the verdict comes from the
+    /// shard counts alone: this checks that no count-based shortcut claims "not
+    /// recoverable".
+    #[test]
+    fn padding_boundary_sweep_never_says_unrecoverable_when_bodies_are_intact() {
+        let mut checked = 0usize;
+        let mut with_pad_shard = 0usize;
+        for (mode, shards) in [
+            (crate::Mode::Reflection, 64u8),
+            (crate::Mode::Reflection, 68),
+            (crate::Mode::Reflection, 88),
+            (crate::Mode::Reflection, 92),
+            (crate::Mode::Reflection, 128),
+            (crate::Mode::Seal, 130),
+            (crate::Mode::Seal, 140),
+        ] {
+            for enc in [false, true] {
+                let pass = enc.then_some("pw-test");
+                for len in [3000usize, 4082, 4160, 4200, 4800, 9001, 20000] {
+                    let data = noise(len);
+                    let sg = seal_shards(&data, mode, pass, shards);
+                    let (h, offs) = shard_offsets(&sg);
+                    let (k, n, sl) = (h.k as usize, h.n as usize, h.shard_len as usize);
+                    let fl = h.folded_len as usize;
+                    // Data shards (systematic, v2+) that start at or past the payload end.
+                    if h.version < 2 {
+                        continue;
+                    }
+                    let pad_shards: Vec<usize> = (0..k)
+                        .filter(|&i| i * sl >= fl && offs[i].is_some())
+                        .collect();
+                    if pad_shards.is_empty() {
+                        continue;
+                    }
+                    with_pad_shard += 1;
+                    let mut a = sg.clone();
+                    for &i in &pad_shards {
+                        flip_crc(&mut a, offs[i].unwrap(), sl);
+                    }
+                    let mut b = a.clone();
+                    let mut wiped = 0;
+                    for (i, off) in offs.iter().enumerate().take(n) {
+                        if wiped == n - k {
+                            break;
+                        }
+                        if !pad_shards.contains(&i) {
+                            wipe_shard(&mut b, off.expect("shard present"), sl);
+                            wiped += 1;
+                        }
+                    }
+                    for (name, hurt) in [("a", &a), ("b", &b)] {
+                        let mut fixed = hurt.clone();
+                        for &i in &pad_shards {
+                            let o = offs[i].unwrap();
+                            let crc = crc32fast::hash(&fixed[o..o + sl]).to_le_bytes();
+                            fixed[o + sl..o + sl + 4].copy_from_slice(&crc);
+                        }
+                        let intact = crate::unseal(&fixed, pass).is_ok_and(|p| p == data);
+                        if !intact {
+                            continue;
+                        }
+                        checked += 1;
+                        for expired in [false, true] {
+                            let mut budget = if expired {
+                                ProbeBudget {
+                                    deadline: Some(Instant::now()),
+                                }
+                            } else {
+                                ProbeBudget::disabled()
+                            };
+                            let c = assess_seal(hurt, MendMode::Deep, &mut budget);
+                            // Probing is off or expired, so a verdict other than
+                            // Unrecoverable is Unconfirmed or better; it must never be
+                            // the content-based "not recoverable".
+                            assert!(
+                                !matches!(c, Condition::Unrecoverable(_)),
+                                "{mode:?} shards {shards} enc {enc} len {len} variant {name} \
+                                 expired {expired}: k {k} n {n} sl {sl} folded_len {fl} \
+                                 pad_shards {}: {c:?}",
+                                pad_shards.len()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // The sweep must actually exercise whole padding shards, or it proves nothing.
+        assert!(
+            with_pad_shard >= 5,
+            "seals with a whole padding shard: {with_pad_shard}"
+        );
+        assert!(checked >= 20, "intact-body cases checked: {checked}");
     }
 
     #[test]
