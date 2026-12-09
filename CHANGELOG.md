@@ -20,7 +20,8 @@
   build. Files made before are read exactly as before. A layout version other than 1, or a
   seal mode other than 0..=3, is refused with "made by a newer sigil" by `unseal`, `scry`,
   `verify` and `mend`, not called damaged. Disagreeing head copies and a bad checksum stay
-  damage. Mending a healthy 4 GiB file takes 169 s against 27 s for the standard layout,
+  damage. A file whose first bytes are damaged (even the version byte of the marker) is still
+  read through its head copies. Mending a healthy 4 GiB file takes 169 s against 27 s for the standard layout,
   because the mended pack is wrapped again. See `docs/COMBINED-REPAIR.md`.
 
 - `unseal --mine`, `mount --mine` and `vault restore --mine` no longer print the

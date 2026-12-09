@@ -1361,7 +1361,8 @@ pub fn is_sealed_dir_pack(input: &Path) -> bool {
 /// plain with file details, 5 Warded with file details), when it starts with `SGDR`.
 ///
 /// `None` for a combined-repair file. That file starts with the same magic and puts
-/// the reserved Tome version (87) at this byte; it is not a Tome.
+/// the reserved Tome version (87) at this byte; it is not a Tome. Damage that changes
+/// the byte to a value no Tome uses does not make it one: its head copies decide.
 pub fn tome_version(input: &Path) -> Option<u8> {
     let mut f = File::open(input).ok()?;
     let mut head = [0u8; 5];

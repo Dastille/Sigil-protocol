@@ -127,6 +127,9 @@ COMBINED REPAIR FILE (default for one file of 1 MiB or more; docs/COMBINED-REPAI
     reserved Tome version. A reader that knows combined repair checks that
     pair before it parses a Tome. A real Tome (version 1..=5) is never read
     as combined, and this file is never read as a Tome.
+    If damage changes byte 4 to a value no Tome uses, the head copies still
+    name the file and it is read as combined. (One flipped bit of byte 4 never
+    gives version 1..=5.)
     Readers take records whose digest, fixed fields and derived G, K match.
     A record with a valid digest and a layout version other than 1, or a
     seal-mode byte other than 0..=3, is refused ("made by a newer sigil";

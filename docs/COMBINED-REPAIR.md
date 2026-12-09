@@ -42,7 +42,7 @@ pieces of their own (Glyph parts). The pack keeps its own part headers, digests,
 
 | bytes | field |
 |---|---|
-| 0..8 | marker `SGDRWRAP`. Bytes 0..4 are the Tome magic `SGDR`. Byte 4 is 87 (0x57), a Tome version reserved for this marker (Tomes use 1..=5; see `docs/sigil-v1.txt`). A reader checks that pair before it parses a Tome |
+| 0..8 | marker `SGDRWRAP`. Bytes 0..4 are the Tome magic `SGDR`. Byte 4 is 87 (0x57), a Tome version reserved for this marker (Tomes use 1..=5; see `docs/sigil-v1.txt`). A reader checks that pair before it parses a Tome. If damage changes byte 4 to a value no Tome uses, the head copies still name the file and it opens as a combined-repair file (`a_damaged_marker_at_the_start_of_the_file_still_restores`). One flipped bit of byte 4 never gives a Tome version (1..=5); several flipped bits that happen to do so would read as a Tome and fail closed |
 | 8 | layout version (1). Any other version, when the record digest matches: "made by a newer sigil", nothing written |
 | 9 | inner strength `t` (this build writes 4; readers accept 1..=16) |
 | 10 | seal mode the repair share was sized for: 0 not recorded, 1 Reflection, 2 Seal, 3 Glyph. Any other value, when the record digest matches: "made by a newer sigil", nothing written. Shown as the file's type when it is one of 0..=3 |
