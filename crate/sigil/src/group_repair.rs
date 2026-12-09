@@ -967,6 +967,8 @@ impl GroupView {
                 }
             }
             let mut error_rows = 0usize;
+            // `c` is a cell index into every symbol, not one slice, so a range loop is the read.
+            #[allow(clippy::needless_range_loop)]
             for c in 0..cells {
                 let a = c * CELL;
                 let mut bad: Vec<usize> = (0..n).filter(|&i| st[i][c] != GOOD).collect();
@@ -992,6 +994,8 @@ impl GroupView {
                     // Every column decoded to a code word that keeps the checked cells as
                     // they are.
                     let mut all_columns = true;
+                    // `col` is the same column of every symbol.
+                    #[allow(clippy::needless_range_loop)]
                     for col in a..a + CELL {
                         for i in 0..n {
                             y[i] = sym[i][col];

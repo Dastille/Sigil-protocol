@@ -650,6 +650,8 @@ pub fn sgto_rewrap(block: &[u8], cek: &[u8; 32], edit: &SgtoEdit<'_>) -> Result<
     let mut kept: Vec<Vec<u8>> = Vec::new();
     if !edit.replace {
         for r in old {
+            // A guard on KIND_X25519 would let the next arm drop that record.
+            #[allow(clippy::collapsible_match)]
             match r[0] {
                 KIND_X25519 => {
                     if drop_hints.iter().any(|h| r[1..9] == h[..]) {
