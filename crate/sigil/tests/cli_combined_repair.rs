@@ -661,3 +661,54 @@ fn round_trips_cutoff_and_old_layouts_still_open() {
     assert_ne!(&b[..8], b"SGDRWRAP");
     assert_eq!(unseal(d, "x.sg1", &[]).as_deref(), Some(&p[..]));
 }
+
+/// The head copies, not the first bytes, say what the file is. Damage to the marker at the
+/// start of the file (the Tome version byte above all: one flipped bit makes it an unknown
+/// Tome version) must not turn a repairable file into a refusal.
+#[test]
+fn a_damaged_marker_at_the_start_of_the_file_still_restores() {
+    let s = common::scratch("cmb-front-marker");
+    let d = s.path();
+    let p = plain(1 << 20, 45);
+    std::fs::write(d.join("f.bin"), &p).unwrap();
+    let c = seal(d, "f.bin", "c.sg1", &[]);
+    assert_eq!(&c[..8], b"SGDRWRAP");
+    // Every single-bit flip of the version byte, and values a Tome could hold or not.
+    let mut cases: Vec<(String, usize, u8)> = (0..8)
+        .map(|bit| (format!("byte 4 bit {bit}"), 4usize, c[4] ^ (1 << bit)))
+        .collect();
+    for v in [0u8, 6, 0xFF] {
+        cases.push((format!("byte 4 = {v}"), 4, v));
+    }
+    cases.push(("byte 0 bit 0".into(), 0, c[0] ^ 1));
+    for (name, at, v) in &cases {
+        let mut b = c.clone();
+        b[*at] = *v;
+        std::fs::write(d.join("dmg.sg1"), &b).unwrap();
+        assert_eq!(unseal(d, "dmg.sg1", &[]).as_deref(), Some(&p[..]), "{name}");
+    }
+    // The other commands on three kinds of damage: one bit, a zeroed byte, 8 zeroed bytes.
+    let flip: fn(u8) -> u8 = |x| x ^ 1;
+    let zero: fn(u8) -> u8 = |_| 0;
+    for (name, at, n, how) in [
+        ("one bit", 4usize, 1usize, flip),
+        ("zero byte", 4, 1, zero),
+        ("zero marker", 0, 8, zero),
+    ] {
+        let mut b = c.clone();
+        for x in &mut b[at..at + n] {
+            *x = how(*x);
+        }
+        std::fs::write(d.join("dmg.sg1"), &b).unwrap();
+        for args in [vec!["scry", "dmg.sg1"], vec!["verify", "dmg.sg1"]] {
+            let o = sigil(d, &args);
+            let t = text(&o);
+            assert!(o.status.success(), "{name} {args:?}: {t}");
+            assert!(!t.contains("unknown Tome version"), "{name} {args:?}: {t}");
+        }
+        let (made, out) = mend(d, "dmg.sg1");
+        assert!(made, "{name}: {out}");
+        assert_eq!(&std::fs::read(d.join("m.sg1")).unwrap()[..8], b"SGDRWRAP");
+        assert_eq!(unseal(d, "m.sg1", &[]).as_deref(), Some(&p[..]), "{name}");
+    }
+}
