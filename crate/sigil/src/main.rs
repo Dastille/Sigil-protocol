@@ -1532,7 +1532,8 @@ enum VaultCmd {
         #[arg(long = "ward-file", value_name = "PATH=PWFILE")]
         ward_file: Vec<String>,
         /// Folder only: store each distinct file once and share it between versions
-        /// (shared-file layout; much smaller when most files stay the same). Not locked.
+        /// (shared-file layout; much smaller when most files stay the same). With --to,
+        /// each file is sealed to those readers.
         #[arg(long)]
         shared: bool,
     },
@@ -8217,7 +8218,10 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                     if recipients.len() == 1 { "" } else { "s" }
                 );
             }
-            say!("{}", vault_format_status(&vault_status(&path)?));
+            // A sealed vault's status needs the reader's key, which track does not take.
+            if !sigil::shared::is_sealed_codex(&report.vault_dir) {
+                say!("{}", vault_format_status(&vault_status(&path)?));
+            }
         }
         VaultCmd::Status {
             path,
@@ -8226,15 +8230,16 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             identity,
             pass_file,
         } => {
+            let identities = load_identities(&identity)?;
             sigil::vault_check_limits(
                 &path,
                 sigil::VaultLimitScope::Upto(None),
                 pass_file.as_deref(),
-                &load_identities(&identity)?,
+                &identities,
                 &[],
                 "",
             )?;
-            let st = vault_status(&path)?;
+            let st = sigil::vault_status_keys(&path, &identities)?;
             if json {
                 json_extra(&format!(",\"status\":{}", st.to_json()));
             }
@@ -8394,7 +8399,11 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            say!("{}", vault_format_status(&vault_status(&status_path)?));
+            let status_ids: &[sigil::Identity] = signer.as_slice();
+            say!(
+                "{}",
+                vault_format_status(&sigil::vault_status_keys(&status_path, status_ids)?)
+            );
         }
         VaultCmd::Export {
             path,
@@ -8528,7 +8537,10 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                 &hex32(&report.digest)[..12],
                 if report.mended { "  (mended seal)" } else { "" }
             );
-            say!("{}", vault_format_status(&vault_status(&path)?));
+            say!(
+                "{}",
+                vault_format_status(&sigil::vault_status_keys(&path, &identities)?)
+            );
         }
         VaultCmd::Prune {
             path,

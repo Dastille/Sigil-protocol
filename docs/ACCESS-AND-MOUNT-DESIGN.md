@@ -6,7 +6,8 @@
 open every file is refused as a whole by default, and `--mine` writes the rest and lists the
 locked files. Read scopes also work in folder and single-file vaults, and `mount --mine`
 shows a key only its files (section 16). Write rights work in the shared-file layout too
-(section 16.5); read scopes there are not built (section 16.4). The Windows part is still design only. The original status line follows.**
+(section 16.5). Read scopes there are built for a sealed vault, container 3, opted in with
+`track --shared --to` (section 16.4). Container 2 is unchanged. The Windows part is still design only. The original status line follows.**
 
 **Status (as first written): design only. No code, no format change and no new command is part of this note.
 Everything it proposes is additive and opt-in. Statements about the current code were read in
@@ -569,23 +570,52 @@ a single-file vault, and check that `vault access`, `status`, `versions`, `expor
 Cutting `ACCESS` and `CHART` back together remains the "cut short" case that only a pinned
 head detects (section 14, item 5).
 
-### 16.4 Read scopes in the shared-file layout: not built
+### 16.4 Read scopes in the shared-file layout: built for container 3
 
-The shared-file layout ([SHARED-VAULT.md](SHARED-VAULT.md)) has no locks at all: items are
-unencrypted seals named by the SHA-256 of their contents, so anyone holding the Codex can
-read every item and test whether it holds a file they already have. A read scope there
-needs, at least:
+The container-2 shared-file layout ([SHARED-VAULT.md](SHARED-VAULT.md)) has no locks:
+items are unencrypted seals named by the SHA-256 of their contents. That layout is
+unchanged. `track --shared` without `--to` still writes it, byte for byte (test
+`container2_is_unchanged_and_version4_is_refused`). `--add-reader` on it is still refused.
 
-1. Items sealed to their scope's readers (a per-item key wrap), so items with different
-   reader sets can no longer be shared between versions under one name.
-2. Item names that do not reveal contents, for example a keyed fingerprint (HMAC-SHA256,
-   as `privacy::keyed_fingerprint` already uses) under a key every reader of that item
-   holds. Any such reader can still test whether the vault holds a file they have.
-3. A new `CONTAINER` layout value, so older builds refuse instead of misreading.
+`track --shared --to OWNER.pub` writes container 3, the sealed layout described in
+[SHARED-VAULT.md](SHARED-VAULT.md#readers-track---shared---to). It is the three pieces this
+section asked for: each item is an encrypt-to seal of its readers, the item name is an
+HMAC under a key held in the version list, and the `CONTAINER` value is 3 so a build that
+does not know it refuses and writes nothing (test
+`shared::tests::unknown_container_version_is_refused` for value 4 on this build).
 
-That is a Codex layout change and is opt-in only after a maintainer decision; nothing of
-it is built. `--add-reader` and `--remove-reader` on a shared-file vault are refused with
-nothing changed. Write rights alone need no layout change and are built (16.5).
+Threat model (section 2), for this layout:
+
+* Line 1 (a key holder who should only read, trying to commit or pass off a forged
+  version): a reader who is not a writer is refused, an unsigned edit of an `ACCESS`
+  reader line is refused on load, and a hand-edited `SHARED` `to=` line is refused on the
+  next commit, each with nothing written (test `unsigned_scope_edit_is_refused`).
+* Line 2 (a key holder who should read only part of the vault, trying to read the rest):
+  `vault restore` refuses when any file is locked and writes nothing; `vault restore
+  --mine` writes only the files that key opens and lists the others
+  (`overlapping_scopes_restore_exactly_their_files`,
+  `scope_miss_locks_and_default_restore_writes_nothing`). A key in no reader set writes
+  nothing (`wrong_key_writes_nothing`).
+* Line 3 (a thief of a read key gaining a write): the read key is an X25519 wrap. Signing
+  a version needs the writer's `.sgk`. A scoped key that is not a writer cannot commit
+  (same test as line 1).
+* Line 4 (damage and tampering fail closed): a bit flip, a cut, two items swapped, or an
+  item re-sealed to another key is repaired to the original bytes or refused, and a
+  refusal writes nothing (`item_and_list_damage_fails_closed`,
+  `swapped_items_and_wrong_recipient_fail_closed`).
+
+Limits, stated so they are not assumed away:
+
+* Every reader of a version list sees every name, size and content fingerprint, and holds
+  the name key. A removed reader can still open files saved before the removal, and can
+  still test whether a guessed file is present afterwards, because the name key is not
+  rotated (`removed_reader_keeps_the_old_copy_only`).
+* The full readers (`--to`) are fixed at track. Path scopes are what `vault access` adds
+  and removes.
+* `export` and `mount` are not built for this layout, nor are `prune` and `gc`
+  (`sealed_export_mount_and_pass_are_refused`).
+* Without write rights there is no write integrity. With write rights on, the checks in
+  line 1 apply.
 
 ### 16.5 Write rights in the shared-file layout
 
@@ -633,8 +663,8 @@ Threat model (section 2):
 * Line 4 (damage and tampering of the records fail closed): a damaged, cut, edited,
   re-numbered or foreign `ACCESS` is refused, never read as "no write rights"; a bit flip in
   a list is repaired to the signed bytes, and a list damaged past repair is refused.
-* Line 2 does not apply: the layout has no read separation (16.4). Anyone who can read the
-  Codex reads every version.
+* Line 2 does not apply to container 2: that layout has no read separation. Anyone who can
+  read the Codex reads every version. It does apply to a sealed vault (container 3, 16.4).
 * Out of scope, as in the default layout: removing `ACCESS`, cutting `ACCESS` and `SHARED`
   back together, or replacing `ACCESS` with a list of one's own are caught only against a
   head pinned earlier (`--pin`); tests cover each. An older `sigil` ignores `ACCESS` and

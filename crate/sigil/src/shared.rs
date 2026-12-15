@@ -4,18 +4,21 @@
 //! ```text
 //! photos/                       the live folder (unchanged)
 //! photos.sigil/                 shared-file vault Codex
-//!   CONTAINER                   sigil-container=2, kind=vault, layout=shared
+//!   CONTAINER                   sigil-container=2 (or 3 when sealed to readers)
 //!   SHARED                      version chart (text, below)
 //!   lists/v1.sg1 v2.sg1 …       one sealed file list per version
-//!   items/ab/<sha256>.sg1       each distinct file content, sealed once
+//!   items/ab/<name>.sg1         each distinct file once (container 2: content SHA-256;
+//!                               container 3: keyed name, sealed to that file's readers)
 //! ```
 //!
 //! * Every item and list is an ordinary `.sg1` seal: any sigil opens one on its own.
 //! * Items carry one extra repair piece (Reflection 12 of 17 instead of 12 of 16),
 //!   because one item can be needed by many versions.
-//! * The manifest says layout 2, so a sigil that does not know this layout refuses the
-//!   Codex ("upgrade sigil") instead of misreading it. There is no `CHART`, so no
-//!   default-layout code path treats it as an ordinary vault.
+//! * The manifest says layout 2, or 3 when the vault is sealed to readers. A sigil that
+//!   does not know the value refuses the Codex ("upgrade sigil") instead of misreading
+//!   it. There is no `CHART`, so no default-layout code path treats it as an ordinary vault.
+//! * `sigil vault track --shared` without `--to` writes container 2, byte for byte as
+//!   before. `--to` writes container 3: items are encrypt-to seals, names are keyed.
 //! * Reads are checked end to end: each item's bytes must hash to the fingerprint the
 //!   list names, and the rebuilt folder must match the version's tree true-name before
 //!   anything is written to the live folder or an export.
@@ -35,17 +38,23 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::details::FileDetail;
-use crate::keys::Identity;
+use crate::keys::{Identity, PublicIdentity};
 use crate::vault::{
     Chart, ChartKind, CommitReport, Drift, RestoreReport, RetentionPolicy, StatusReport,
     TrackReport, VersionEntry,
 };
 use crate::{hex32, sha256, sha256_path, Mode, Result};
+use zeroize::Zeroizing;
 
 /// `layout=` value in `CONTAINER` for this layout.
 pub const LAYOUT: &str = "shared";
 /// Manifest version that marks the shared-file layout (older sigil refuses it).
 pub const CONTAINER_VERSION: u32 = 2;
+/// Manifest version of a shared-file vault sealed to readers (`track --shared --to`).
+///
+/// A build that only knows [`CONTAINER_VERSION`] does not treat this as a shared vault,
+/// and the default manifest parser refuses any version above 1, so nothing is written.
+pub const SEALED_CONTAINER_VERSION: u32 = 3;
 /// Version chart file inside the Codex.
 pub const CHART_FILE: &str = "SHARED";
 /// Folder of sealed version lists.
@@ -57,7 +66,15 @@ pub const EXTRA_REPAIR: u8 = 1;
 
 const CHART_MAGIC: &str = "sigil-shared-vault=1";
 const LIST_MAGIC: &str = "sigil-shared-list=1";
+const LIST_MAGIC_V2: &str = "sigil-shared-list=2";
 const TREE_MAGIC: &str = "sigil-tree=1";
+/// HKDF-SHA256 salt (RFC 5869) for the name key's sub-keys. A fixed label, not secret.
+const NAME_KEY_SALT: &[u8] = b"sigil-shared-name-v1";
+/// First line of the reader-set digest (then one sorted X25519 hex key per line).
+const READERS_LABEL: &str = "sigil-shared-readers=1\n";
+/// Bytes of an item read to decide "locked". The header, its keystone copies and the
+/// key wrap sit at the front; 64 KiB covers them. A short or damaged prefix is not locked.
+const LOCK_PREFIX: u64 = 64 * 1024;
 
 /// Largest `CONTAINER` read.
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
@@ -115,6 +132,10 @@ pub struct SharedChart {
     /// The signed `ACCESS` list and the rights it gives, already checked against this
     /// chart (`None`: the vault has no write rights).
     pub(crate) access: Option<(crate::access::Access, crate::access::Rights)>,
+    /// Container 3: items and lists are sealed to readers. Container 2 is `false`.
+    pub sealed: bool,
+    /// Full readers (`SHARED` `to=` lines). Empty unless [`Self::sealed`].
+    pub recipients: Vec<PublicIdentity>,
 }
 
 /// One entry of a version list.
@@ -122,7 +143,10 @@ pub struct SharedChart {
 enum Entry {
     File {
         rel: String,
+        /// SHA-256 of the file bytes.
         digest: [u8; 32],
+        /// Container 3 item name. `None` in container 2, where the stored name is `digest`.
+        item: Option<[u8; 32]>,
         size: u64,
         detail: FileDetail,
     },
@@ -130,6 +154,17 @@ enum Entry {
         rel: String,
         detail: FileDetail,
     },
+}
+
+/// A version list after it has been opened and parsed. The name key, when present, is
+/// wiped when this value is dropped.
+struct OpenedList {
+    entries: Vec<Entry>,
+    version: u32,
+    key: Option<Zeroizing<[u8; 32]>>,
+    /// Plain tree true-name (container 3). The chart stores only the keyed form.
+    real_tree: Option<[u8; 32]>,
+    real_modes: Option<[u8; 32]>,
 }
 
 /// What `export` wrote.
@@ -220,17 +255,19 @@ pub(crate) fn place_new(part: &Path, out: &Path) -> Result<()> {
 
 // ---------------------------------------------------------------- detection
 
-/// True when `dir` holds a shared-file vault manifest.
-pub fn is_shared_codex(dir: &Path) -> bool {
-    let Ok(raw) = read_capped(
+struct ManifestBits {
+    version: Option<u32>,
+    kind: Option<String>,
+    layout: Option<String>,
+}
+
+fn read_manifest_bits(dir: &Path) -> Option<ManifestBits> {
+    let raw = read_capped(
         &dir.join(crate::container::CONTAINER_FILE),
         MAX_MANIFEST_BYTES,
-    ) else {
-        return false;
-    };
-    let Ok(text) = String::from_utf8(raw) else {
-        return false;
-    };
+    )
+    .ok()?;
+    let text = String::from_utf8(raw).ok()?;
     let mut version = None;
     let mut kind = None;
     let mut layout = None;
@@ -248,9 +285,66 @@ pub fn is_shared_codex(dir: &Path) -> bool {
             }
         }
     }
-    version == Some(CONTAINER_VERSION)
-        && kind.as_deref() == Some("vault")
-        && layout.as_deref() == Some(LAYOUT)
+    Some(ManifestBits {
+        version,
+        kind,
+        layout,
+    })
+}
+
+fn is_shared_bits(b: &ManifestBits) -> bool {
+    matches!(
+        b.version,
+        Some(CONTAINER_VERSION | SEALED_CONTAINER_VERSION)
+    ) && b.kind.as_deref() == Some("vault")
+        && b.layout.as_deref() == Some(LAYOUT)
+}
+
+/// True when `dir` holds a shared-file vault manifest (container 2 or 3).
+pub fn is_shared_codex(dir: &Path) -> bool {
+    read_manifest_bits(dir).is_some_and(|b| is_shared_bits(&b))
+}
+
+/// True when `dir` is a shared-file vault sealed to readers (container 3).
+pub fn is_sealed_codex(dir: &Path) -> bool {
+    read_manifest_bits(dir).is_some_and(|b| {
+        b.version == Some(SEALED_CONTAINER_VERSION)
+            && b.kind.as_deref() == Some("vault")
+            && b.layout.as_deref() == Some(LAYOUT)
+    })
+}
+
+fn codex_dir_of(path: &Path) -> PathBuf {
+    let p = if path.exists() {
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+    if crate::container::has_suffix(&p) {
+        p
+    } else {
+        crate::container::with_suffix(&p)
+    }
+}
+
+/// Refuse a shared-file `CONTAINER` this build does not know. Known values (2 and 3)
+/// and anything that is not `layout=shared` are left alone. Nothing is written.
+pub fn reject_unknown(path: &Path) -> Result<()> {
+    let Some(b) = read_manifest_bits(&codex_dir_of(path)) else {
+        return Ok(());
+    };
+    if b.kind.as_deref() != Some("vault") || b.layout.as_deref() != Some(LAYOUT) {
+        return Ok(());
+    }
+    match b.version {
+        Some(CONTAINER_VERSION | SEALED_CONTAINER_VERSION) => Ok(()),
+        Some(v) => Err(err(format!(
+            "Codex layout {v} is newer than this sigil understands ({SEALED_CONTAINER_VERSION}); upgrade sigil"
+        ))),
+        None => Err(err(
+            "Codex layout is newer than this sigil understands; upgrade sigil",
+        )),
+    }
 }
 
 /// The live folder and Codex for `path` (the live folder or its `name.sigil/`), when it is a
@@ -276,8 +370,16 @@ pub fn detect(path: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 /// Refuse `what` on a shared-file vault (commands this layout does not offer yet).
+///
+/// A sealed vault (container 3) says "with readers", so a caller can tell the two apart.
+/// Container 2 keeps the original sentence.
 pub fn refuse_if_shared(path: &Path, what: &str) -> Result<()> {
-    if detect(path).is_some() {
+    if let Some((_, dir)) = detect(path) {
+        if is_sealed_codex(&dir) {
+            return Err(err(format!(
+                "{what} is not available for a shared-file vault with readers yet"
+            )));
+        }
         return Err(err(format!(
             "{what} is not available for a shared-file vault yet"
         )));
@@ -314,6 +416,111 @@ fn modes_digest_of(entries: &[Entry]) -> [u8; 32] {
     sha256(manifest.as_bytes())
 }
 
+// ---------------------------------------------------------------- sealed names
+
+/// HKDF-SHA256 (RFC 5869) sub-key of the name key. Wiped on drop.
+fn subkey(k: &[u8; 32], info: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
+    let hk = hkdf::Hkdf::<sha2::Sha256>::new(Some(NAME_KEY_SALT), k);
+    let mut okm = Zeroizing::new([0u8; 32]);
+    hk.expand(info, &mut okm[..])
+        .map_err(|_| err("HKDF expand failed"))?;
+    Ok(okm)
+}
+
+/// HMAC-SHA256 of `data` under the sub-key named `info`.
+fn hmac_named(k: &[u8; 32], info: &[u8], data: &[u8]) -> Result<[u8; 32]> {
+    let sub = subkey(k, info)?;
+    crate::privacy::keyed_fingerprint(&sub, data)
+}
+
+/// SHA-256 of a label line plus the sorted, deduplicated X25519 hex keys.
+fn readerset_digest(readers: &[PublicIdentity]) -> [u8; 32] {
+    let mut xs: Vec<[u8; 32]> = readers.iter().map(|r| r.x25519_pk).collect();
+    xs.sort_unstable();
+    xs.dedup();
+    let mut s = String::from(READERS_LABEL);
+    for x in xs {
+        s.push_str(&hex32(&x));
+        s.push('\n');
+    }
+    sha256(s.as_bytes())
+}
+
+/// Signed read scopes as public keys (the signing half is unused for wrapping).
+fn scopes_of(c: &SharedChart) -> Vec<(String, PublicIdentity)> {
+    if !c.sealed {
+        return Vec::new();
+    }
+    let Some((_, rights)) = &c.access else {
+        return Vec::new();
+    };
+    rights
+        .readers
+        .iter()
+        .map(|(p, k)| {
+            (
+                p.clone(),
+                PublicIdentity {
+                    x25519_pk: *k,
+                    ed25519_pk: [0u8; 32],
+                },
+            )
+        })
+        .collect()
+}
+
+fn readers_for_file(c: &SharedChart, rel: &str) -> Vec<PublicIdentity> {
+    crate::folder::readers_of(rel, &c.recipients, &scopes_of(c))
+}
+
+/// Item name: HMAC(K_item, readerset digest || content SHA-256).
+fn item_name(k: &[u8; 32], readers: &[PublicIdentity], content: &[u8; 32]) -> Result<[u8; 32]> {
+    let rd = readerset_digest(readers);
+    let mut msg = [0u8; 64];
+    msg[..32].copy_from_slice(&rd);
+    msg[32..].copy_from_slice(content);
+    let sub = subkey(k, b"item name")?;
+    crate::privacy::keyed_fingerprint(&sub, &msg)
+}
+
+fn stored_name(digest: &[u8; 32], item: Option<[u8; 32]>) -> [u8; 32] {
+    item.unwrap_or(*digest)
+}
+
+fn dedup_ids(rs: &[PublicIdentity]) -> Vec<PublicIdentity> {
+    let mut out: Vec<PublicIdentity> = Vec::with_capacity(rs.len());
+    for r in rs {
+        if !out.iter().any(|o| o.x25519_pk == r.x25519_pk) {
+            out.push(r.clone());
+        }
+    }
+    out
+}
+
+/// The name key for a commit. The first version draws a new one. Later versions open
+/// the tip list with `signer`. Missing key: say to add `--identity`, and write nothing.
+fn name_key_for(c: &SharedChart, signer: Option<&Identity>) -> Result<Zeroizing<[u8; 32]>> {
+    if c.versions.is_empty() {
+        let mut k = Zeroizing::new([0u8; 32]);
+        crate::getrandom(&mut k[..])?;
+        return Ok(k);
+    }
+    let Some(id) = signer else {
+        return Err(err(format!(
+            "{} is a shared-file vault with readers: add --identity with a key that opens it; nothing was written",
+            shown(&c.live)
+        )));
+    };
+    let tip = version(c, Some(c.tip))?;
+    let (list, _) = read_list_checked(c, tip, std::slice::from_ref(id))?;
+    list.key.ok_or_else(|| {
+        err(format!(
+            "version list for v{} has no name key; nothing was written",
+            tip.n
+        ))
+    })
+}
+
 // ---------------------------------------------------------------- chart
 
 fn parse_hex32(s: &str) -> Result<[u8; 32]> {
@@ -324,6 +531,15 @@ fn parse_hex32(s: &str) -> Result<[u8; 32]> {
 
 fn render_chart(c: &SharedChart) -> String {
     let mut s = format!("{CHART_MAGIC}\ntip={}\n", c.tip);
+    // `to=` lines exist only on a sealed chart, directly under `tip=`. A container-2
+    // chart is the same bytes as before this field existed.
+    if c.sealed {
+        for r in &c.recipients {
+            s.push_str("to=");
+            s.push_str(&crate::vault::recipient_token(r));
+            s.push('\n');
+        }
+    }
     for v in &c.versions {
         s.push_str(&format!(
             "v {} {} {} {} {} {} {}\n",
@@ -352,6 +568,7 @@ fn parse_chart(text: &str, live: &Path, dir: &Path) -> Result<SharedChart> {
     }
     let mut tip = None;
     let mut versions: Vec<SharedVersion> = Vec::new();
+    let mut recipients = Vec::new();
     let mut seen = HashSet::new();
     for line in lines {
         if let Some(rest) = line.strip_prefix("v ") {
@@ -390,6 +607,11 @@ fn parse_chart(text: &str, live: &Path, dir: &Path) -> Result<SharedChart> {
                     .parse::<u32>()
                     .map_err(|_| err("SHARED chart: bad tip"))?,
             );
+        } else if let Some(t) = line.strip_prefix("to=") {
+            recipients.push(
+                crate::vault::parse_recipient_token(t.trim())
+                    .map_err(|_| err("SHARED chart: bad to= recipient"))?,
+            );
         } else if line.contains('=') {
             continue;
         } else {
@@ -408,6 +630,9 @@ fn parse_chart(text: &str, live: &Path, dir: &Path) -> Result<SharedChart> {
         tip,
         versions,
         access: None,
+        // `load_at` sets this from the manifest. A chart parsed on its own is not sealed.
+        sealed: false,
+        recipients,
     })
 }
 
@@ -422,6 +647,17 @@ fn load_at(live: &Path, dir: &Path) -> Result<SharedChart> {
     let raw = read_capped(&dir.join(CHART_FILE), MAX_CHART_BYTES)?;
     let text = String::from_utf8(raw).map_err(|_| err("SHARED chart is not UTF-8"))?;
     let mut c = parse_chart(&text, live, dir)?;
+    c.sealed = is_sealed_codex(dir);
+    if c.sealed {
+        if c.recipients.is_empty() {
+            return Err(err(
+                "SHARED chart: a sealed shared-file vault needs a to= line; refusing",
+            ));
+        }
+    } else {
+        // Container 2 ignores `to=` lines, the same way it ignores any other new field.
+        c.recipients.clear();
+    }
     c.access = signed_rights(&c).map_err(|e| err(format!("{}: {e}", shown(dir))))?;
     Ok(c)
 }
@@ -501,15 +737,55 @@ fn held_of(entries: &[Entry]) -> crate::vault::Held {
 }
 
 /// The list of version `v`, checked against the signed record when there is one.
-fn read_list_checked(c: &SharedChart, v: &SharedVersion) -> Result<(Vec<Entry>, bool)> {
-    read_list(&c.dir, v, signed_file(c, v.n)?)
+///
+/// A sealed chart must open a v2 list, and a container-2 chart a v1 list. For a sealed
+/// vault the list's real tree and modes, keyed under the list's name key, must equal the
+/// chart fields (that binds the name key to the chart, and so to the signed entries).
+fn read_list_checked(
+    c: &SharedChart,
+    v: &SharedVersion,
+    identities: &[Identity],
+) -> Result<(OpenedList, bool)> {
+    let (list, mended) = read_list(&c.dir, v, signed_file(c, v.n)?, identities)?;
+    if c.sealed {
+        if list.version != 2 {
+            return Err(err(format!(
+                "version list for v{} is not a sealed list (sigil-shared-list=2); refusing",
+                v.n
+            )));
+        }
+        let key = list
+            .key
+            .as_ref()
+            .ok_or_else(|| err(format!("version list for v{} has no name key", v.n)))?;
+        let real_tree = list
+            .real_tree
+            .ok_or_else(|| err(format!("version list for v{} has no tree", v.n)))?;
+        let real_modes = list
+            .real_modes
+            .ok_or_else(|| err(format!("version list for v{} has no modes", v.n)))?;
+        let mac_tree = hmac_named(key, b"tree", &real_tree)?;
+        let mac_modes = hmac_named(key, b"modes", &real_modes)?;
+        if mac_tree != v.tree || mac_modes != v.modes {
+            return Err(err(format!(
+                "version list for v{} does not match the SHARED chart; nothing was written",
+                v.n
+            )));
+        }
+    } else if list.version != 1 {
+        return Err(err(format!(
+            "version list for v{} is not sigil-shared-list=1; refusing",
+            v.n
+        )));
+    }
+    Ok((list, mended))
 }
 
 /// Before version `n` is read: every version up to it signed by a writer limited to
 /// paths, back to the last version by an unlimited writer, must change nothing outside
 /// those paths compared with the version before it. Lists hold every file's fingerprint
 /// and mode, so this needs no key and opens no file content.
-fn check_limits_upto(c: &SharedChart, n: u32, then: &str) -> Result<()> {
+fn check_limits_upto(c: &SharedChart, n: u32, then: &str, identities: &[Identity]) -> Result<()> {
     let Some((_, rights)) = &c.access else {
         return Ok(());
     };
@@ -525,7 +801,7 @@ fn check_limits_upto(c: &SharedChart, n: u32, then: &str) -> Result<()> {
     };
     let held = |m: u32| -> Result<crate::vault::Held> {
         let v = version(c, Some(m))?;
-        Ok(held_of(&read_list_checked(c, v)?.0))
+        Ok(held_of(&read_list_checked(c, v, identities)?.0.entries))
     };
     let mut before = match ns.get(start + 1) {
         Some(_) => held(ns[start])?,
@@ -547,7 +823,12 @@ fn check_limits_upto(c: &SharedChart, n: u32, then: &str) -> Result<()> {
 
 /// The write-limit check for `vault export`, `status`, `versions` and `restore` of a
 /// shared-file vault (see [`crate::vault::check_limits`]). Nothing to do without limits.
-pub fn check_limits(path: &Path, scope: crate::vault::LimitScope, then: &str) -> Result<()> {
+pub fn check_limits(
+    path: &Path,
+    scope: crate::vault::LimitScope,
+    then: &str,
+    identities: &[Identity],
+) -> Result<()> {
     let c = load(path)?;
     let Some((_, rights)) = &c.access else {
         return Ok(());
@@ -574,7 +855,7 @@ pub fn check_limits(path: &Path, scope: crate::vault::LimitScope, then: &str) ->
     };
     for n in ends {
         version(&c, Some(n))?;
-        check_limits_upto(&c, n, then)?;
+        check_limits_upto(&c, n, then, identities)?;
     }
     Ok(())
 }
@@ -592,11 +873,14 @@ pub fn access_chart(path: &Path) -> Result<Chart> {
 
 /// For `vault access --start`: open every version's list (it must match the chart) and
 /// return the SHA-256 of each `lists/vN.sg1`, as the first admin vouches for them.
-pub(crate) fn list_files_to_vouch(path: &Path) -> Result<Vec<(u32, [u8; 32])>> {
+pub(crate) fn list_files_to_vouch(
+    path: &Path,
+    identities: &[Identity],
+) -> Result<Vec<(u32, [u8; 32])>> {
     let c = load(path)?;
     let mut out = Vec::with_capacity(c.versions.len());
     for v in &c.versions {
-        read_list(&c.dir, v, None)?;
+        read_list_checked(&c, v, identities)?;
         out.push((v.n, sha256_path(&list_path(&c.dir, v.n))?));
     }
     Ok(out)
@@ -627,6 +911,16 @@ fn write_gate<'a>(c: &SharedChart, signer: Option<&'a Identity>) -> Result<Optio
             "key {} is not a writer of {name}; nothing was written. An admin can add it: sigil vault access {name} --add-writer KEY.pub",
             crate::access::short(&k)
         )));
+    }
+    // An unsigned edit of the SHARED `to=` lines must not decide who the next version
+    // is sealed to. Container 2 has no `to=` lines, so this only runs when sealed.
+    if c.sealed {
+        let last = rights.versions.last().map(|v| v.to);
+        if last != Some(crate::access::recipients_digest(&c.recipients)) {
+            return Err(err(format!(
+                "the remembered recipients of {name} (SHARED to= lines) differ from the last signed version; nothing was written"
+            )));
+        }
     }
     Ok(Some(Gate {
         access: access.clone(),
@@ -659,7 +953,7 @@ fn sign_and_write(c: &SharedChart, g: &Gate<'_>, file: [u8; 32]) -> Result<([u8;
             time: v.time,
             modes: Some(v.modes),
             file,
-            to: crate::access::recipients_digest(&[]),
+            to: crate::access::recipients_digest(&c.recipients),
         };
         let (a, r) =
             crate::access::append(&g.access, &g.rights, crate::access::Op::Version(sv), g.id)?;
@@ -730,23 +1024,40 @@ fn path_ok(rel: &str) -> bool {
     !rel.is_empty() && rel.len() <= MAX_PATH_BYTES && crate::details::safe_folder(rel)
 }
 
-fn render_list(entries: &[Entry]) -> String {
-    let mut s = format!("{LIST_MAGIC}\n");
+/// File and folder lines only (no magic, no name key).
+fn render_body(entries: &[Entry], sealed: bool) -> String {
+    let mut s = String::new();
     for e in entries {
         match e {
             Entry::File {
                 rel,
                 digest,
+                item,
                 size,
                 detail,
-            } => s.push_str(&format!(
-                "F {} {size} {:o} {} {} {}\n",
-                hex32(digest),
-                detail.mode,
-                detail.secs,
-                detail.nanos,
-                escape(rel)
-            )),
+            } => {
+                if sealed {
+                    let name = item.unwrap_or(*digest);
+                    s.push_str(&format!(
+                        "F {} {} {size} {:o} {} {} {}\n",
+                        hex32(digest),
+                        hex32(&name),
+                        detail.mode,
+                        detail.secs,
+                        detail.nanos,
+                        escape(rel)
+                    ));
+                } else {
+                    s.push_str(&format!(
+                        "F {} {size} {:o} {} {} {}\n",
+                        hex32(digest),
+                        detail.mode,
+                        detail.secs,
+                        detail.nanos,
+                        escape(rel)
+                    ));
+                }
+            }
             Entry::Folder { rel, detail } => s.push_str(&format!(
                 "D {:o} {} {} {}\n",
                 detail.mode,
@@ -759,12 +1070,88 @@ fn render_list(entries: &[Entry]) -> String {
     s
 }
 
-fn parse_list(text: &str) -> Result<Vec<Entry>> {
-    let mut lines = text.lines();
-    if lines.next() != Some(LIST_MAGIC) {
-        return Err(err("version list: missing sigil-shared-list=1"));
+fn render_list(entries: &[Entry]) -> String {
+    let mut s = format!("{LIST_MAGIC}\n");
+    s.push_str(&render_body(entries, false));
+    s
+}
+
+/// Container-3 list text. The body is built first, then the name key is written into one
+/// string of the exact size, so the key is never copied by a growing buffer.
+fn render_sealed_list(
+    key: &[u8; 32],
+    tree: &[u8; 32],
+    modes: &[u8; 32],
+    entries: &[Entry],
+) -> Result<Zeroizing<String>> {
+    let body = render_body(entries, true);
+    let magic = format!("{LIST_MAGIC_V2}\n");
+    // key= + 64 hex + newline, and the same for tree= and modes=.
+    let cap = magic.len() + (4 + 64 + 1) + (5 + 64 + 1) + (6 + 64 + 1) + body.len();
+    let mut s = Zeroizing::new(String::with_capacity(cap));
+    s.push_str(&magic);
+    s.push_str("key=");
+    push_hex(&mut s, key);
+    s.push('\n');
+    s.push_str("tree=");
+    push_hex(&mut s, tree);
+    s.push('\n');
+    s.push_str("modes=");
+    push_hex(&mut s, modes);
+    s.push('\n');
+    s.push_str(&body);
+    if s.len() != cap {
+        return Err(err("internal: sealed list was the wrong size"));
     }
+    Ok(s)
+}
+
+/// Append the lowercase hex of `bytes` without allocating a second buffer.
+fn push_hex(s: &mut String, bytes: &[u8; 32]) {
+    const H: &[u8; 16] = b"0123456789abcdef";
+    for b in bytes {
+        s.push(H[(b >> 4) as usize] as char);
+        s.push(H[(b & 0xf) as usize] as char);
+    }
+}
+
+fn parse_hex_key(s: &str) -> Result<[u8; 32]> {
+    let v = hex::decode(s).map_err(|_| err("version list: bad digest"))?;
+    v.try_into()
+        .map_err(|_| err("version list: bad digest length"))
+}
+
+fn parse_list(text: &str) -> Result<OpenedList> {
+    let mut lines = text.lines();
+    let magic = lines.next().unwrap_or("");
+    let version = if magic == LIST_MAGIC {
+        1
+    } else if magic == LIST_MAGIC_V2 {
+        2
+    } else {
+        return Err(err("version list: missing sigil-shared-list=1"));
+    };
     let bad = || err("version list: malformed line");
+    let mut key = None;
+    let mut real_tree = None;
+    let mut real_modes = None;
+    if version == 2 {
+        let key_line = lines.next().unwrap_or("");
+        let tree_line = lines.next().unwrap_or("");
+        let modes_line = lines.next().unwrap_or("");
+        let kh = key_line
+            .strip_prefix("key=")
+            .ok_or_else(|| err("version list: missing key="))?;
+        let th = tree_line
+            .strip_prefix("tree=")
+            .ok_or_else(|| err("version list: missing tree="))?;
+        let mh = modes_line
+            .strip_prefix("modes=")
+            .ok_or_else(|| err("version list: missing modes="))?;
+        key = Some(Zeroizing::new(parse_hex_key(kh)?));
+        real_tree = Some(parse_hex_key(th)?);
+        real_modes = Some(parse_hex_key(mh)?);
+    }
     let mut out = Vec::new();
     let mut names = HashSet::new();
     for line in lines {
@@ -780,20 +1167,41 @@ fn parse_list(text: &str) -> Result<Vec<Entry>> {
         let secs = |s: &str| s.parse::<i64>().map_err(|_| bad());
         let nanos = |s: &str| s.parse::<u32>().map_err(|_| bad());
         let e = if let Some(rest) = line.strip_prefix("F ") {
-            let f: Vec<&str> = rest.splitn(6, ' ').collect();
-            if f.len() != 6 {
-                return Err(bad());
-            }
-            let d = hex::decode(f[0]).map_err(|_| bad())?;
-            Entry::File {
-                digest: d.try_into().map_err(|_| bad())?,
-                size: f[1].parse::<u64>().map_err(|_| bad())?,
-                detail: FileDetail {
-                    mode: mode(f[2])?,
-                    secs: secs(f[3])?,
-                    nanos: nanos(f[4])?,
-                },
-                rel: unescape(f[5])?,
+            if version == 2 {
+                let f: Vec<&str> = rest.splitn(7, ' ').collect();
+                if f.len() != 7 {
+                    return Err(bad());
+                }
+                let d = hex::decode(f[0]).map_err(|_| bad())?;
+                let item = hex::decode(f[1]).map_err(|_| bad())?;
+                Entry::File {
+                    digest: d.try_into().map_err(|_| bad())?,
+                    item: Some(item.try_into().map_err(|_| bad())?),
+                    size: f[2].parse::<u64>().map_err(|_| bad())?,
+                    detail: FileDetail {
+                        mode: mode(f[3])?,
+                        secs: secs(f[4])?,
+                        nanos: nanos(f[5])?,
+                    },
+                    rel: unescape(f[6])?,
+                }
+            } else {
+                let f: Vec<&str> = rest.splitn(6, ' ').collect();
+                if f.len() != 6 {
+                    return Err(bad());
+                }
+                let d = hex::decode(f[0]).map_err(|_| bad())?;
+                Entry::File {
+                    digest: d.try_into().map_err(|_| bad())?,
+                    item: None,
+                    size: f[1].parse::<u64>().map_err(|_| bad())?,
+                    detail: FileDetail {
+                        mode: mode(f[2])?,
+                        secs: secs(f[3])?,
+                        nanos: nanos(f[4])?,
+                    },
+                    rel: unescape(f[5])?,
+                }
             }
         } else if let Some(rest) = line.strip_prefix("D ") {
             let f: Vec<&str> = rest.splitn(4, ' ').collect();
@@ -822,7 +1230,13 @@ fn parse_list(text: &str) -> Result<Vec<Entry>> {
         }
         out.push(e);
     }
-    Ok(out)
+    Ok(OpenedList {
+        entries: out,
+        version,
+        key,
+        real_tree,
+        real_modes,
+    })
 }
 
 fn list_path(dir: &Path, n: u32) -> PathBuf {
@@ -831,12 +1245,12 @@ fn list_path(dir: &Path, n: u32) -> PathBuf {
 
 /// Open a sealed object. A torn or damaged one is mended in memory; the healed bytes are
 /// returned so the caller can store them only after its own fingerprint check passes.
-fn open_sealed(raw: Vec<u8>) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
-    match crate::unseal_ex_keys(&raw, None, &[], &[]) {
+fn open_sealed(raw: Vec<u8>, identities: &[Identity]) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+    match crate::unseal_ex_keys(&raw, None, &[], identities) {
         Ok(plain) if !crate::work::star_torn(&raw) => Ok((plain, None)),
         opened => match crate::pieces::mend_bytes(&raw) {
             Ok(healed) => {
-                let plain = crate::unseal_ex_keys(&healed, None, &[], &[])?;
+                let plain = crate::unseal_ex_keys(&healed, None, &[], identities)?;
                 Ok((plain, Some(healed)))
             }
             Err(e) => match opened {
@@ -865,7 +1279,8 @@ fn read_list(
     dir: &Path,
     v: &SharedVersion,
     signed: Option<[u8; 32]>,
-) -> Result<(Vec<Entry>, bool)> {
+    identities: &[Identity],
+) -> Result<(OpenedList, bool)> {
     let p = list_path(dir, v.n);
     let raw = read_capped(&p, MAX_LIST_SEAL_BYTES)
         .map_err(|e| err(format!("version list for v{}: {e}", v.n)))?;
@@ -886,10 +1301,13 @@ fn read_list(
         )));
     }
     let (plain, healed) = match rebuilt {
-        Some(h) => (crate::unseal_ex_keys(&h, None, &[], &[])?, Some(h)),
-        None => open_sealed(raw)
+        Some(h) => (crate::unseal_ex_keys(&h, None, &[], identities)?, Some(h)),
+        None => open_sealed(raw, identities)
             .map_err(|e| err(format!("version list for v{} cannot be opened: {e}", v.n)))?,
     };
+    // The list names every file and, when sealed, holds the name key. Keep that text in
+    // one buffer that is wiped on drop; parsing borrows it.
+    let plain = Zeroizing::new(plain);
     // A list that hashes to its signed record is kept exactly as it is.
     let healed = if as_signed { None } else { healed };
     if plain.len() > MAX_LIST_BYTES {
@@ -902,8 +1320,8 @@ fn read_list(
         )));
     }
     let mended = keep_healed(&p, healed)?;
-    let text = String::from_utf8(plain).map_err(|_| err("version list is not UTF-8"))?;
-    Ok((parse_list(&text)?, mended))
+    let text = std::str::from_utf8(&plain).map_err(|_| err("version list is not UTF-8"))?;
+    Ok((parse_list(text)?, mended))
 }
 
 // ---------------------------------------------------------------- items
@@ -920,9 +1338,11 @@ fn item_cap(size: u64) -> u64 {
     size.saturating_mul(2).saturating_add(16 << 20)
 }
 
-/// Cheap check that a stored item is in place for `digest`: a regular file within its
-/// size bound whose header names the same fingerprint and length.
-fn item_present(path: &Path, digest: &[u8; 32], size: u64) -> bool {
+/// Cheap check that a stored item is in place. Container 2: the header names the same
+/// fingerprint and length. Container 3: a regular encrypted file within the size bound
+/// (the header holds a keyed fingerprint, not the plain digest; the list check still
+/// refuses a bad item when it is opened).
+fn item_present(path: &Path, digest: &[u8; 32], size: u64, sealed: bool) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
@@ -937,6 +1357,7 @@ fn item_present(path: &Path, digest: &[u8; 32], size: u64) -> bool {
         return false;
     }
     match crate::header::read_header(&head) {
+        Ok(h) if sealed => h.encrypted(),
         Ok(h) => h.digest == *digest && h.orig_len == size,
         Err(_) => false,
     }
@@ -944,7 +1365,17 @@ fn item_present(path: &Path, digest: &[u8; 32], size: u64) -> bool {
 
 /// Seal the live file `src` as the item for `digest` (streaming; one extra repair piece).
 /// Refuses when the file changed after it was fingerprinted.
-fn seal_item(src: &Path, dest: &Path, digest: &[u8; 32], size: u64) -> Result<()> {
+///
+/// `recipients` empty is the container-2 seal (header digest is the plain SHA-256).
+/// Otherwise the seal is encrypt-to those readers, and the check is a fresh hash and
+/// length of the source: the header no longer carries the plain digest.
+fn seal_item(
+    src: &Path,
+    dest: &Path,
+    digest: &[u8; 32],
+    size: u64,
+    recipients: &[PublicIdentity],
+) -> Result<()> {
     let parent = dest.parent().ok_or_else(|| err("bad item path"))?;
     fs::create_dir_all(parent).map_err(io)?;
     let part = crate::folder::scratch_beside(dest, "part");
@@ -964,7 +1395,7 @@ fn seal_item(src: &Path, dest: &Path, digest: &[u8; 32], size: u64) -> Result<()
         None,
         crate::DEFAULT_PIECE,
         &*crate::mds::default_backend(),
-        &[],
+        recipients,
         &opts,
     )?;
     let changed = || {
@@ -973,7 +1404,14 @@ fn seal_item(src: &Path, dest: &Path, digest: &[u8; 32], size: u64) -> Result<()
             shown(src)
         ))
     };
-    if len != size || !item_present(&part, digest, size) {
+    let sealed = !recipients.is_empty();
+    if sealed {
+        let now = sha256_path(src)?;
+        let now_len = fs::metadata(src).map_err(io)?.len();
+        if len != size || now != *digest || now_len != size {
+            return Err(changed());
+        }
+    } else if len != size || !item_present(&part, digest, size, false) {
         return Err(changed());
     }
     fs::File::open(&part)
@@ -1011,15 +1449,18 @@ impl<W: Write> Write for Hashing<'_, W> {
 /// size and fingerprint. `Ok(false)`: the stored copy needs the in-memory repair path.
 /// A failed check is an error; the stage is thrown away, so nothing reaches the live
 /// folder or an export.
+#[allow(clippy::too_many_arguments)]
 fn stream_item<W: Write>(
     dir: &Path,
+    name: &[u8; 32],
     digest: &[u8; 32],
     size: u64,
     rel: &str,
     out: &mut W,
     scratch: &Path,
+    identities: &[Identity],
 ) -> Result<bool> {
-    let p = item_path(dir, digest);
+    let p = item_path(dir, name);
     let missing = |e: String| {
         err(format!(
             "stored copy of {rel} is missing or unreadable ({e}); nothing was written"
@@ -1037,7 +1478,7 @@ fn stream_item<W: Write>(
         hash: <sha2::Sha256 as sha2::Digest>::new(),
         len: 0,
     };
-    match crate::unseal_file_classic_verified(&p, &mut w, None, &[], &[], scratch) {
+    match crate::unseal_file_classic_verified(&p, &mut w, None, &[], identities, scratch) {
         Ok(Some(_)) => {}
         Ok(None) | Err(_) => return Ok(false),
     }
@@ -1052,14 +1493,21 @@ fn stream_item<W: Write>(
 
 /// Read, check and return the bytes of the item for `digest`. A damaged item within its
 /// repair budget is mended and the healed copy kept.
-fn fetch_item(dir: &Path, digest: &[u8; 32], size: u64, rel: &str) -> Result<(Vec<u8>, bool)> {
-    let p = item_path(dir, digest);
+fn fetch_item(
+    dir: &Path,
+    name: &[u8; 32],
+    digest: &[u8; 32],
+    size: u64,
+    rel: &str,
+    identities: &[Identity],
+) -> Result<(Vec<u8>, bool)> {
+    let p = item_path(dir, name);
     let raw = read_capped(&p, item_cap(size)).map_err(|e| {
         err(format!(
             "stored copy of {rel} is missing or unreadable ({e}); nothing was written"
         ))
     })?;
-    let (plain, healed) = open_sealed(raw).map_err(|e| {
+    let (plain, healed) = open_sealed(raw, identities).map_err(|e| {
         err(format!(
             "stored copy of {rel} cannot be opened ({e}); nothing was written"
         ))
@@ -1077,8 +1525,15 @@ fn fetch_item(dir: &Path, digest: &[u8; 32], size: u64, rel: &str) -> Result<(Ve
 
 /// Start a shared-file vault for the live folder `path`: create `path.sigil/` and save v1.
 /// The Codex is built in a hidden scratch folder and renamed into place at the end, so a
-/// failure leaves nothing behind.
+/// failure leaves nothing behind. Container 2 (no readers).
 pub fn track(path: &Path) -> Result<TrackReport> {
+    track_with(path, &[])
+}
+
+/// Like [`track`]. Empty `recipients` writes container 2, byte for byte as [`track`].
+/// Any recipient writes container 3: every file is sealed to those keys, and later
+/// `vault access --add-reader` can add path-scoped readers.
+pub fn track_with(path: &Path, recipients: &[PublicIdentity]) -> Result<TrackReport> {
     let live = fs::canonicalize(path).map_err(|e| err(format!("{}: {e}", shown(path))))?;
     if !live.is_dir() {
         return Err(err(
@@ -1104,12 +1559,17 @@ pub fn track(path: &Path) -> Result<TrackReport> {
     let res = (|| -> Result<CommitReport> {
         fs::create_dir_all(stage.join(ITEMS_DIR)).map_err(io)?;
         fs::create_dir_all(stage.join(LISTS_DIR)).map_err(io)?;
+        let recipients = dedup_ids(recipients);
+        let sealed = !recipients.is_empty();
+        let container = if sealed {
+            SEALED_CONTAINER_VERSION
+        } else {
+            CONTAINER_VERSION
+        };
         write_atomic(
             &stage.join(crate::container::CONTAINER_FILE),
-            format!(
-                "sigil-container={CONTAINER_VERSION}\nkind=vault\nname={name}\nlayout={LAYOUT}\n"
-            )
-            .as_bytes(),
+            format!("sigil-container={container}\nkind=vault\nname={name}\nlayout={LAYOUT}\n")
+                .as_bytes(),
         )?;
         let empty = SharedChart {
             live: live.clone(),
@@ -1117,6 +1577,8 @@ pub fn track(path: &Path) -> Result<TrackReport> {
             tip: 0,
             versions: Vec::new(),
             access: None,
+            sealed,
+            recipients,
         };
         let r = commit_into(&live, &stage, empty, true, None)?;
         fs::rename(&stage, &dir).map_err(io)?;
@@ -1201,6 +1663,7 @@ fn commit_into(
         entries.push(Entry::File {
             rel: rel.clone(),
             digest,
+            item: None,
             size,
             detail: FileDetail::of(&meta),
         });
@@ -1229,11 +1692,26 @@ fn commit_into(
         .collect();
     let tree = tree_digest_of(&triples);
     let modes = modes_digest_of(&entries);
+    // A sealed vault's chart stores keyed digests. The name key comes from the tip list
+    // (or is drawn for the first version) before anything is written.
+    let name_key = if chart.sealed {
+        Some(name_key_for(&chart, signer)?)
+    } else {
+        None
+    };
+    let (chart_tree, chart_modes) = if let Some(k) = &name_key {
+        (
+            hmac_named(k, b"tree", &tree)?,
+            hmac_named(k, b"modes", &modes)?,
+        )
+    } else {
+        (tree, modes)
+    };
     if let Some(tip) = chart.versions.iter().find(|v| v.n == chart.tip) {
-        if tip.tree == tree && tip.modes == modes && !force {
+        if tip.tree == chart_tree && tip.modes == chart_modes && !force {
             return Ok(CommitReport {
                 version: tip.n,
-                digest: tree,
+                digest: chart_tree,
                 size: tip.size,
                 skipped: true,
                 note: None,
@@ -1242,20 +1720,69 @@ fn commit_into(
             });
         }
     }
+    let ids: &[Identity] = match signer {
+        Some(id) => std::slice::from_ref(id),
+        None => &[],
+    };
     if let Some(g) = &gate {
         let paths = g.rights.limits_of(&crate::access::signer_key(g.id));
         if !paths.is_empty() && !crate::vault::skip_limit_check() {
-            check_commit_within(&chart, &entries, &paths)?;
+            check_commit_within(&chart, &entries, &paths, ids)?;
+        }
+    }
+    // One stored object per item name. Container 2 names an item by its content digest.
+    // Container 3 names it by a keyed fingerprint of (readers, content), so the same
+    // bytes with a different reader set are a different item.
+    struct Job {
+        src: PathBuf,
+        size: u64,
+        digest: [u8; 32],
+        readers: Vec<PublicIdentity>,
+    }
+    let mut jobs: HashMap<[u8; 32], Job> = HashMap::new();
+    if let Some(k) = &name_key {
+        for e in &mut entries {
+            if let Entry::File {
+                rel,
+                digest,
+                item,
+                size,
+                ..
+            } = e
+            {
+                let readers = readers_for_file(&chart, rel);
+                let name = item_name(k, &readers, digest)?;
+                *item = Some(name);
+                let (src, _) = sources.get(digest).ok_or_else(|| err("missing source"))?;
+                jobs.entry(name).or_insert_with(|| Job {
+                    src: src.clone(),
+                    size: *size,
+                    digest: *digest,
+                    readers: readers.clone(),
+                });
+            }
+        }
+    } else {
+        for (digest, (src, size)) in &sources {
+            jobs.insert(
+                *digest,
+                Job {
+                    src: src.clone(),
+                    size: *size,
+                    digest: *digest,
+                    readers: Vec::new(),
+                },
+            );
         }
     }
     // 1. Items that are not stored yet (or whose stored copy has no valid header).
-    let mut order: Vec<&[u8; 32]> = sources.keys().collect();
+    let mut order: Vec<[u8; 32]> = jobs.keys().copied().collect();
     order.sort();
-    for d in order {
-        let (src, size) = &sources[d];
-        let dest = item_path(dir, d);
-        if !item_present(&dest, d, *size) {
-            seal_item(src, &dest, d, *size)?;
+    for name in &order {
+        let job = &jobs[name];
+        let dest = item_path(dir, name);
+        if !item_present(&dest, &job.digest, job.size, chart.sealed) {
+            seal_item(&job.src, &dest, &job.digest, job.size, &job.readers)?;
         }
     }
     // 2. The version list, 3. the chart. A crash before 3 leaves only unreferenced files.
@@ -1266,29 +1793,49 @@ fn commit_into(
         .max()
         .unwrap_or(0)
         .saturating_add(1);
-    let text = render_list(&entries);
-    let list_digest = sha256(text.as_bytes());
-    let sealed = crate::seal(
-        text.as_bytes(),
-        Mode::Reflection,
-        None,
-        &format!("v{next}"),
-        false,
-    )?;
+    let (list_bytes, list_digest) = if let Some(k) = &name_key {
+        let text = render_sealed_list(k, &tree, &modes, &entries)?;
+        let digest = sha256(text.as_bytes());
+        let readers = crate::folder::all_readers(&chart.recipients, &scopes_of(&chart));
+        let bytes = crate::seal_kn_to(
+            text.as_bytes(),
+            Mode::Reflection,
+            None,
+            &format!("v{next}"),
+            false,
+            "",
+            &[],
+            None,
+            crate::DEFAULT_PIECE,
+            &readers,
+        )?;
+        (bytes, digest)
+    } else {
+        let text = render_list(&entries);
+        let digest = sha256(text.as_bytes());
+        let bytes = crate::seal(
+            text.as_bytes(),
+            Mode::Reflection,
+            None,
+            &format!("v{next}"),
+            false,
+        )?;
+        (bytes, digest)
+    };
     fs::create_dir_all(dir.join(LISTS_DIR)).map_err(io)?;
-    write_atomic(&list_path(dir, next), &sealed)?;
+    write_atomic(&list_path(dir, next), &list_bytes)?;
     chart.versions.push(SharedVersion {
         n: next,
         time: now_unix(),
-        tree,
-        modes,
+        tree: chart_tree,
+        modes: chart_modes,
         size: total,
         files: files.len() as u64,
         list: list_digest,
     });
     chart.tip = next;
     let signed = match &gate {
-        Some(g) => Some(sign_and_write(&chart, g, sha256(&sealed))?),
+        Some(g) => Some(sign_and_write(&chart, g, sha256(&list_bytes))?),
         None => {
             write_atomic(&dir.join(CHART_FILE), render_chart(&chart).as_bytes())?;
             None
@@ -1296,7 +1843,7 @@ fn commit_into(
     };
     Ok(CommitReport {
         version: next,
-        digest: tree,
+        digest: chart_tree,
         size: total,
         skipped: false,
         note: None,
@@ -1307,9 +1854,14 @@ fn commit_into(
 
 /// A writer limited to `paths` may commit only when every file outside them is exactly
 /// as in the tip (none added, deleted, renamed, changed or given other permissions).
-fn check_commit_within(c: &SharedChart, now: &[Entry], paths: &[String]) -> Result<()> {
+fn check_commit_within(
+    c: &SharedChart,
+    now: &[Entry],
+    paths: &[String],
+    identities: &[Identity],
+) -> Result<()> {
     let tip = version(c, None)?;
-    let before = held_of(&read_list_checked(c, tip)?.0);
+    let before = held_of(&read_list_checked(c, tip, identities)?.0.entries);
     let only = paths
         .iter()
         .map(|p| crate::shown::name(p))
@@ -1326,11 +1878,43 @@ fn check_commit_within(c: &SharedChart, now: &[Entry], paths: &[String]) -> Resu
 
 // ---------------------------------------------------------------- read side
 
-/// Rebuild version `v` into the new folder `stage` and check it against the chart.
-/// Returns how many stored objects were mended on the way.
-fn build_tree(c: &SharedChart, v: &SharedVersion, stage: &Path) -> Result<usize> {
+/// True when the item's key wrap reads and none of `identities` opens it.
+/// Damage, a missing file or an unencrypted item is not locked: the open that follows
+/// reports the real failure.
+fn file_is_locked(dir: &Path, name: &[u8; 32], identities: &[Identity]) -> bool {
+    let p = item_path(dir, name);
+    let Ok(meta) = fs::symlink_metadata(&p) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    let Ok(f) = fs::File::open(&p) else {
+        return false;
+    };
+    let mut buf = Vec::new();
+    if f.take(LOCK_PREFIX).read_to_end(&mut buf).is_err() || buf.is_empty() {
+        return false;
+    }
+    crate::mount::no_identity_opens(&buf, identities)
+}
+
+/// Rebuild version `v` into the new folder `stage`.
+///
+/// `mine`: write only the files `identities` open, and return the locked paths. A full
+/// restore (`mine` false) refuses before creating `stage` when any file is locked, then
+/// checks the rebuilt folder against the list's real tree (the chart field, for container 2).
+/// Returns `(mended objects, files written, locked paths)`.
+fn build_tree(
+    c: &SharedChart,
+    v: &SharedVersion,
+    stage: &Path,
+    identities: &[Identity],
+    mine: bool,
+) -> Result<(usize, u32, Vec<String>)> {
     let dir = c.dir.as_path();
-    let (entries, list_mended) = read_list_checked(c, v)?;
+    let (list, list_mended) = read_list_checked(c, v, identities)?;
+    let entries = &list.entries;
     let file_count = entries
         .iter()
         .filter(|e| matches!(e, Entry::File { .. }))
@@ -1341,23 +1925,63 @@ fn build_tree(c: &SharedChart, v: &SharedVersion, stage: &Path) -> Result<usize>
             v.n, v.files
         )));
     }
+    let mut locked = Vec::new();
+    if c.sealed {
+        for e in entries {
+            if let Entry::File {
+                rel, digest, item, ..
+            } = e
+            {
+                let name = stored_name(digest, *item);
+                if file_is_locked(dir, &name, identities) {
+                    locked.push(rel.clone());
+                }
+            }
+        }
+    }
+    if !mine && !locked.is_empty() {
+        return Err(err(format!(
+            "locked: {} (no key for this file)",
+            crate::shown::name(&locked[0])
+        )));
+    }
+    if mine && locked.len() as u64 == file_count {
+        return Err(err(
+            "no key opens a file in this version; nothing was written",
+        ));
+    }
     let mut mended = usize::from(list_mended);
     fs::create_dir(stage).map_err(io)?;
+    // Keyed by the stored item name, never by the plain content digest: two paths with
+    // the same bytes and different readers are different items, and a locked path is
+    // never filled from another path.
     let mut written: HashMap<[u8; 32], PathBuf> = HashMap::new();
-    for e in &entries {
+    let mut files_written = 0u32;
+    for e in entries {
         match e {
             Entry::Folder { rel, .. } => {
-                fs::create_dir_all(stage.join(rel)).map_err(io)?;
+                if !mine {
+                    fs::create_dir_all(stage.join(rel)).map_err(io)?;
+                }
             }
             Entry::File {
-                rel, digest, size, ..
+                rel,
+                digest,
+                item,
+                size,
+                ..
             } => {
+                if locked.iter().any(|p| p == rel) {
+                    continue;
+                }
+                let name = stored_name(digest, *item);
                 let out = stage.join(rel);
                 if let Some(parent) = out.parent() {
                     fs::create_dir_all(parent).map_err(io)?;
                 }
-                if let Some(first) = written.get(digest) {
+                if let Some(first) = written.get(&name) {
                     fs::copy(first, &out).map_err(io)?;
+                    files_written = files_written.saturating_add(1);
                     continue;
                 }
                 let mut f = fs::OpenOptions::new()
@@ -1365,32 +1989,41 @@ fn build_tree(c: &SharedChart, v: &SharedVersion, stage: &Path) -> Result<usize>
                     .create_new(true)
                     .open(&out)
                     .map_err(io)?;
-                if *size <= IN_MEMORY_MAX || !stream_item(dir, digest, *size, rel, &mut f, stage)? {
-                    let (bytes, m) = fetch_item(dir, digest, *size, rel)?;
+                if *size <= IN_MEMORY_MAX
+                    || !stream_item(dir, &name, digest, *size, rel, &mut f, stage, identities)?
+                {
+                    let (bytes, m) = fetch_item(dir, &name, digest, *size, rel, identities)?;
                     mended += usize::from(m);
                     f.set_len(0).map_err(io)?;
                     f.seek(std::io::SeekFrom::Start(0)).map_err(io)?;
                     f.write_all(&bytes).map_err(io)?;
                 }
-                written.insert(*digest, out);
+                written.insert(name, out);
+                files_written = files_written.saturating_add(1);
             }
         }
     }
     // Permissions and modified times, after every byte is in place.
-    for e in &entries {
+    for e in entries {
         let (rel, detail) = match e {
             Entry::File { rel, detail, .. } | Entry::Folder { rel, detail } => (rel, detail),
         };
-        apply_detail(&stage.join(rel), detail);
+        let path = stage.join(rel);
+        if path.exists() {
+            apply_detail(&path, detail);
+        }
     }
-    let (digest, _size, _n) = crate::vault::tree_digest(stage)?;
-    if digest != v.tree {
-        return Err(err(format!(
-            "rebuilt folder does not match the tree true-name of v{}; nothing was written",
-            v.n
-        )));
+    if !mine {
+        let (digest, _size, _n) = crate::vault::tree_digest(stage)?;
+        let expect = list.real_tree.unwrap_or(v.tree);
+        if digest != expect {
+            return Err(err(format!(
+                "rebuilt folder does not match the tree true-name of v{}; nothing was written",
+                v.n
+            )));
+        }
     }
-    Ok(mended)
+    Ok((mended, files_written, locked))
 }
 
 /// Apply stored permissions (only real permission bits) and the modified time, best effort.
@@ -1413,26 +2046,18 @@ fn apply_detail(path: &Path, d: &FileDetail) {
     }
 }
 
-/// Drift of the live folder against the tip.
+/// Drift of the live folder against the tip. A sealed vault needs [`status_keys`].
 pub fn status(path: &Path) -> Result<StatusReport> {
+    status_keys(path, &[])
+}
+
+/// Like [`status`]. For a sealed vault, `identities` open the tip list and the drift
+/// check compares `HMAC(K_tree, live tree)` with the chart. The report carries those
+/// keyed digests only. Container 2 ignores `identities` and reports the plain tree.
+pub fn status_keys(path: &Path, identities: &[Identity]) -> Result<StatusReport> {
     let c = load(path)?;
     let tip = version(&c, None)?;
-    let drift_of = |d: Option<[u8; 32]>| match d {
-        None => Drift::MissingLive,
-        Some(d) if d == tip.tree => Drift::Match,
-        Some(_) => Drift::Changed,
-    };
-    let live_digest = if c.live.is_dir() {
-        Some(crate::vault::tree_digest(&c.live)?.0)
-    } else {
-        None
-    };
-    let drift = if !list_path(&c.dir, tip.n).is_file() {
-        Drift::MissingSeal
-    } else {
-        drift_of(live_digest)
-    };
-    Ok(StatusReport {
+    let report = |drift: Drift, live_digest: Option<[u8; 32]>| StatusReport {
         live: c.live.clone(),
         vault_dir: c.dir.clone(),
         tip: c.tip,
@@ -1440,7 +2065,46 @@ pub fn status(path: &Path) -> Result<StatusReport> {
         live_digest,
         tip_digest: Some(tip.tree),
         tip_size: Some(tip.size),
-    })
+    };
+    if !list_path(&c.dir, tip.n).is_file() {
+        return Ok(report(Drift::MissingSeal, None));
+    }
+    if !c.sealed {
+        let live_digest = if c.live.is_dir() {
+            Some(crate::vault::tree_digest(&c.live)?.0)
+        } else {
+            None
+        };
+        let drift = match live_digest {
+            None => Drift::MissingLive,
+            Some(d) if d == tip.tree => Drift::Match,
+            Some(_) => Drift::Changed,
+        };
+        return Ok(report(drift, live_digest));
+    }
+    if identities.is_empty() {
+        return Err(err(format!(
+            "{} is a shared-file vault with readers: add --identity with a key that opens it",
+            shown(&c.live)
+        )));
+    }
+    let (list, _) = read_list_checked(&c, tip, identities)?;
+    let key = list
+        .key
+        .as_ref()
+        .ok_or_else(|| err(format!("version list for v{} has no name key", tip.n)))?;
+    let live_digest = if c.live.is_dir() {
+        let plain = crate::vault::tree_digest(&c.live)?.0;
+        Some(hmac_named(key, b"tree", &plain)?)
+    } else {
+        None
+    };
+    let drift = match live_digest {
+        None => Drift::MissingLive,
+        Some(d) if d == tip.tree => Drift::Match,
+        Some(_) => Drift::Changed,
+    };
+    Ok(report(drift, live_digest))
 }
 
 /// The version stack, in the shape `vault versions` prints.
@@ -1467,7 +2131,7 @@ fn to_chart(c: &SharedChart) -> Chart {
             .collect(),
         retention: RetentionPolicy::Full,
         kind: ChartKind::Folder,
-        recipients: Vec::new(),
+        recipients: c.recipients.clone(),
         plain_ok: false,
         signed: c.access.is_some(),
     }
@@ -1494,14 +2158,14 @@ pub fn restore_keys(
 ) -> Result<RestoreReport> {
     let c = load(path)?;
     let v = version(&c, version_n)?.clone();
-    check_limits_upto(&c, v.n, "; nothing was restored")?;
+    check_limits_upto(&c, v.n, "; nothing was restored", identities)?;
     let live = c.live.clone();
     if live.exists() && !live.is_dir() {
         return Err(err(format!("live path {} is not a folder", shown(&live))));
     }
     let stage = stage_beside(&live, "sigil-restore");
     let res = (|| -> Result<(usize, Option<u32>)> {
-        let m = build_tree(&c, &v, &stage)?;
+        let (m, _, _) = build_tree(&c, &v, &stage, identities, false)?;
         // Only after the version rebuilt and checked: save edits that match no version.
         let saved_first = if force {
             None
@@ -1531,14 +2195,18 @@ fn save_unsaved(live: &Path, c: &SharedChart, identities: &[Identity]) -> Result
         return Ok(None);
     }
     let (d, _, files) = crate::vault::tree_digest(live)?;
-    if files == 0 || c.versions.iter().any(|x| x.tree == d) {
+    if files == 0 || version_holds_tree(c, d, identities)? {
         return Ok(None);
     }
-    let signer = c.access.as_ref().and_then(|(_, r)| {
+    let signer = if let Some((_, r)) = &c.access {
         identities
             .iter()
             .find(|id| r.writers.contains(&crate::access::signer_key(id)))
-    });
+    } else if c.sealed {
+        identities.first()
+    } else {
+        None
+    };
     let r = commit_into(live, &c.dir, c.clone(), false, signer).map_err(|e| {
         err(format!(
             "{} has unsaved edits and they could not be saved as a new version first ({e}); \
@@ -1549,10 +2217,71 @@ fn save_unsaved(live: &Path, c: &SharedChart, identities: &[Identity]) -> Result
     Ok(Some(r.version))
 }
 
+/// True when some saved version's chart tree is `live_tree` (plain for container 2,
+/// keyed under the name key for a sealed vault).
+fn version_holds_tree(
+    c: &SharedChart,
+    live_tree: [u8; 32],
+    identities: &[Identity],
+) -> Result<bool> {
+    if !c.sealed {
+        return Ok(c.versions.iter().any(|x| x.tree == live_tree));
+    }
+    let tip = version(c, None)?;
+    let (list, _) = read_list_checked(c, tip, identities)?;
+    let key = list
+        .key
+        .as_ref()
+        .ok_or_else(|| err("sealed version list has no name key"))?;
+    let keyed = hmac_named(key, b"tree", &live_tree)?;
+    Ok(c.versions.iter().any(|x| x.tree == keyed))
+}
+
+/// Write the files of a sealed vault that `identities` open into `out` (a new folder).
+/// Locked paths are listed and not written. A key that opens nothing writes nothing.
+/// Container 2 is refused with the same sentence `vault restore --mine` has always used.
+pub fn restore_mine(
+    path: &Path,
+    version_n: Option<u32>,
+    identities: &[Identity],
+    out: &Path,
+) -> Result<(u32, u32, Vec<String>)> {
+    let c = load(path)?;
+    if !c.sealed {
+        return Err(err(
+            "vault restore --mine is not available for a shared-file vault yet",
+        ));
+    }
+    if out.exists() {
+        return Err(err(format!(
+            "{} already exists; nothing was written",
+            shown(out)
+        )));
+    }
+    let v = version(&c, version_n)?.clone();
+    check_limits_upto(&c, v.n, "; nothing was written", identities)?;
+    let stage = stage_beside(out, "sigil-mine");
+    let res = (|| -> Result<(u32, Vec<String>)> {
+        let (_, n, locked) = build_tree(&c, &v, &stage, identities, true)?;
+        fs::rename(&stage, out).map_err(io)?;
+        Ok((n, locked))
+    })();
+    if res.is_err() {
+        let _ = fs::remove_dir_all(&stage);
+    }
+    let (n, locked) = res?;
+    Ok((v.n, n, locked))
+}
+
 /// Write version `version_n` (default: tip) as a standalone Tome `.sg1` at `out`, which any
-/// sigil opens without the Codex. Never overwrites `out`.
+/// sigil opens without the Codex. Never overwrites `out`. Refused for a sealed vault.
 pub fn export(path: &Path, version_n: Option<u32>, out: &Path) -> Result<ExportReport> {
     let c = load(path)?;
+    if c.sealed {
+        return Err(err(
+            "vault export is not available for a shared-file vault with readers yet",
+        ));
+    }
     let v = version(&c, version_n)?.clone();
     if out.exists() {
         return Err(err(format!(
@@ -1560,11 +2289,11 @@ pub fn export(path: &Path, version_n: Option<u32>, out: &Path) -> Result<ExportR
             shown(out)
         )));
     }
-    check_limits_upto(&c, v.n, "; nothing was written")?;
+    check_limits_upto(&c, v.n, "; nothing was written", &[])?;
     let stage = stage_beside(out, "sigil-export");
     let part = crate::folder::scratch_beside(out, "part");
     let res = (|| -> Result<()> {
-        build_tree(&c, &v, &stage)?;
+        build_tree(&c, &v, &stage, &[], false)?;
         crate::folder::inscribe_dir_to(
             &stage,
             &part,
@@ -1632,7 +2361,7 @@ mod tests {
         for e in [
             restore(&live, Some(3), true).unwrap_err(),
             export(&live, Some(3), &out).unwrap_err(),
-            check_limits(&live, crate::vault::LimitScope::All, "").unwrap_err(),
+            check_limits(&live, crate::vault::LimitScope::All, "", &[]).unwrap_err(),
         ] {
             let e = e.to_string();
             assert!(
@@ -1671,7 +2400,7 @@ mod tests {
         let t = format!("{LIST_MAGIC}\nF {d} 1 644 0 0 {long}\n");
         assert!(parse_list(&t).is_err(), "too long");
         let t = format!("{LIST_MAGIC}\nF {d} 1 644 0 0 ok name.txt\n");
-        assert_eq!(parse_list(&t).unwrap().len(), 1);
+        assert_eq!(parse_list(&t).unwrap().entries.len(), 1);
     }
 
     #[test]
@@ -1698,6 +2427,8 @@ mod tests {
                 })
                 .collect(),
             access: None,
+            sealed: false,
+            recipients: Vec::new(),
         };
         let back = parse_chart(&render_chart(&c), p, p).unwrap();
         assert_eq!(back.versions, c.versions);
@@ -1744,5 +2475,187 @@ mod tests {
         assert_eq!((h0.k, h0.n), (12, 16));
         assert_eq!((h1.k, h1.n), (12, 17));
         assert_eq!(crate::unseal(&one, None).unwrap(), data);
+    }
+
+    fn put_file(
+        tag: &str,
+        name: &str,
+        data: &[u8],
+    ) -> (crate::test_tmp::Scratch, std::path::PathBuf) {
+        let d = crate::test_tmp::scratch(tag);
+        let live = d.join("box");
+        fs::create_dir_all(&live).unwrap();
+        fs::write(live.join(name), data).unwrap();
+        (d, live)
+    }
+
+    /// One-byte and all-zero inputs are real files, not "blank". They round-trip.
+    #[test]
+    fn sealed_edge_bytes_round_trip() {
+        use crate::edge_inputs::{self as edge, Fill};
+        let cases = [
+            ("z0", edge::bytes(Fill::Zeros, 0, 1)),
+            ("z1", edge::bytes(Fill::Zeros, 1, 1)),
+            ("ff1", edge::bytes(Fill::Same, 1, 1)),
+            ("r15", edge::bytes(Fill::Random, 15, 2)),
+            ("r16", edge::bytes(Fill::Random, 16, 3)),
+            ("r17", edge::bytes(Fill::Random, 17, 4)),
+            ("alt32", edge::bytes(Fill::Alternating, 32, 5)),
+            ("z64", edge::bytes(Fill::Zeros, 64, 6)),
+        ];
+        for (tag, data) in cases {
+            let (_d, live) = put_file(&format!("sealed-edge-{tag}"), "f.bin", &data);
+            let id = Identity::generate().unwrap();
+            track_with(&live, &[id.public()]).unwrap();
+            let out = live.parent().unwrap().join(format!("out-{tag}"));
+            let (_v, n, locked) =
+                restore_mine(&live, None, std::slice::from_ref(&id), &out).unwrap();
+            assert!(locked.is_empty(), "{tag}");
+            assert_eq!(n, 1, "{tag}");
+            assert_eq!(fs::read(out.join("f.bin")).unwrap(), data, "{tag}");
+            // A key in no reader set writes nothing.
+            let other = Identity::generate().unwrap();
+            let miss = live.parent().unwrap().join(format!("miss-{tag}"));
+            assert!(restore_mine(&live, None, std::slice::from_ref(&other), &miss).is_err());
+            assert!(!miss.exists(), "{tag}");
+        }
+    }
+
+    #[test]
+    fn sealed_damage_uses_edge_helpers_and_fails_closed() {
+        use crate::edge_inputs::{self as edge, Fill};
+        let data = edge::bytes(Fill::Random, 256, 9);
+        let (d, live) = put_file("sealed-damage", "f.bin", &data);
+        let id = Identity::generate().unwrap();
+        track_with(&live, &[id.public()]).unwrap();
+        let item = item_files_under(&d.join("box.sigil"))[0].clone();
+        let raw = fs::read(&item).unwrap();
+        let flipped = edge::flip_body_bits(&raw, &[0], 3);
+        fs::write(&item, &flipped).unwrap();
+        let _ = restore_keys(&live, None, true, std::slice::from_ref(&id));
+        assert_eq!(fs::read(live.join("f.bin")).unwrap(), data, "bit flip");
+        fs::write(&item, &raw[..raw.len() / 2]).unwrap();
+        let _ = restore_keys(&live, None, true, std::slice::from_ref(&id));
+        assert_eq!(
+            fs::read(live.join("f.bin")).unwrap(),
+            data,
+            "truncated item"
+        );
+        // List marker: flipping the first byte must not yield different bytes.
+        let list = d.join("box.sigil/lists/v1.sg1");
+        let mut list_bytes = fs::read(&list).unwrap();
+        list_bytes[0] ^= 0xff;
+        fs::write(&list, &list_bytes).unwrap();
+        let _ = restore_keys(&live, None, true, std::slice::from_ref(&id));
+        assert_eq!(fs::read(live.join("f.bin")).unwrap(), data, "list marker");
+    }
+
+    #[test]
+    fn container2_names_match_sha256_sealed_names_do_not() {
+        use crate::edge_inputs::{self as edge, Fill};
+        let data = edge::bytes(Fill::Counting, 40, 11);
+        let digest = crate::sha256(&data);
+        let (_d2, live2) = put_file("diff-c2", "f.bin", &data);
+        track(&live2).unwrap();
+        let names2 = item_files_under(&_d2.join("box.sigil"));
+        assert_eq!(names2.len(), 1);
+        assert_eq!(
+            names2[0].file_stem().unwrap().to_str().unwrap(),
+            hex32(&digest),
+            "container 2 item name is the content hash"
+        );
+        let tree = crate::vault::tree_digest(&live2).unwrap().0;
+        let id = Identity::generate().unwrap();
+        let (_d3, live3) = put_file("diff-c3", "f.bin", &data);
+        track_with(&live3, &[id.public()]).unwrap();
+        let names3 = item_files_under(&_d3.join("box.sigil"));
+        let stem = names3[0].file_stem().unwrap().to_str().unwrap().to_string();
+        assert_ne!(stem, hex32(&digest));
+        assert_ne!(stem, hex32(&tree));
+        let raw = fs::read(&names3[0]).unwrap();
+        let (h, ..) = crate::verify(&raw).unwrap();
+        assert_ne!(h.digest, digest);
+        assert_ne!(h.digest, tree);
+        let shared = fs::read_to_string(_d3.join("box.sigil/SHARED")).unwrap();
+        assert!(!shared.contains(&hex32(&digest)));
+        assert!(!shared.contains(&hex32(&tree)));
+        let out = _d3.join("back");
+        restore_mine(&live3, None, std::slice::from_ref(&id), &out).unwrap();
+        assert_eq!(fs::read(out.join("f.bin")).unwrap(), data);
+        // Same bytes through container 2.
+        let back2 = _d2.join("back");
+        restore(&live2, None, true).unwrap();
+        assert_eq!(fs::read(live2.join("f.bin")).unwrap(), data);
+        let _ = back2;
+    }
+
+    #[test]
+    fn sealed_chart_without_readers_is_refused() {
+        let (d, live) = put_file("sealed-noto", "f.bin", b"x");
+        track_with(&live, &[Identity::generate().unwrap().public()]).unwrap();
+        let chart = d.join("box.sigil/SHARED");
+        let text = fs::read_to_string(&chart).unwrap();
+        let stripped: String = text
+            .lines()
+            .filter(|l| !l.starts_with("to="))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(&chart, stripped).unwrap();
+        let e = load(&live).unwrap_err().to_string();
+        assert!(e.contains("to="), "{e}");
+    }
+
+    #[test]
+    fn unknown_container_version_is_refused() {
+        let (_d, live) = put_file("sealed-v4", "f.bin", b"x");
+        track(&live).unwrap();
+        let c = live.parent().unwrap().join("box.sigil/CONTAINER");
+        let text = fs::read_to_string(&c)
+            .unwrap()
+            .replace("sigil-container=2", "sigil-container=4");
+        fs::write(&c, text).unwrap();
+        let e = reject_unknown(&live).unwrap_err().to_string();
+        assert!(e.contains("newer") && e.contains("upgrade sigil"), "{e}");
+        let before = fs::read(live.join("f.bin")).unwrap();
+        assert!(restore(&live, None, true).is_err());
+        assert_eq!(fs::read(live.join("f.bin")).unwrap(), before);
+    }
+
+    fn item_files_under(codex: &Path) -> Vec<PathBuf> {
+        let mut v = Vec::new();
+        fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(rd) = fs::read_dir(d) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().and_then(|s| s.to_str()) == Some("sg1") {
+                    out.push(p);
+                }
+            }
+        }
+        walk(&codex.join("items"), &mut v);
+        v.sort();
+        v
+    }
+}
+
+#[cfg(test)]
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(6))]
+    #[test]
+    fn sealed_proptest_round_trip(
+        data in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..48usize)
+    ) {
+        let d = crate::test_tmp::scratch("sealed-prop");
+        let live = d.join("box");
+        fs::create_dir_all(&live).unwrap();
+        fs::write(live.join("f.bin"), &data).unwrap();
+        let id = crate::keys::Identity::generate().unwrap();
+        crate::shared::track_with(&live, &[id.public()]).unwrap();
+        let out = d.join("out");
+        crate::shared::restore_mine(&live, None, std::slice::from_ref(&id), &out).unwrap();
+        assert_eq!(fs::read(out.join("f.bin")).unwrap(), data);
     }
 }

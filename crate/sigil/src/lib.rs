@@ -254,11 +254,12 @@ pub use vault::{
     list_versions as vault_list_versions,
     maybe_prune_after_commit as vault_maybe_prune_after_commit, prune as vault_prune,
     prune_with as vault_prune_with, restore as vault_restore, set_retention as vault_set_retention,
-    status as vault_status, track as vault_track, vault_dir_for, CommitReport as VaultCommitReport,
-    DirtyMeta as VaultDirtyMeta, Drift as VaultDrift, PruneReport as VaultPruneReport,
-    RestoreReport as VaultRestoreReport, RetentionPolicy as VaultRetention,
-    StatusReport as VaultStatusReport, TrackReport as VaultTrackReport, CHART_NAME as VAULT_CHART,
-    DIRTY_NAME as VAULT_DIRTY, VAULT_SUFFIX,
+    status as vault_status, status_keys as vault_status_keys, track as vault_track, vault_dir_for,
+    CommitReport as VaultCommitReport, DirtyMeta as VaultDirtyMeta, Drift as VaultDrift,
+    PruneReport as VaultPruneReport, RestoreReport as VaultRestoreReport,
+    RetentionPolicy as VaultRetention, StatusReport as VaultStatusReport,
+    TrackReport as VaultTrackReport, CHART_NAME as VAULT_CHART, DIRTY_NAME as VAULT_DIRTY,
+    VAULT_SUFFIX,
 };
 pub use work::{
     check_pack_headers, check_pack_label, choose_overture, even_chunk, index_pack, index_pack_keys,

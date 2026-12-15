@@ -799,11 +799,11 @@ fn load_chart_unchecked(vault_dir: &Path) -> Result<Chart> {
 }
 
 /// CHART token for one recipient: `<x25519 hex>.<ed25519 hex>` (public halves only).
-fn recipient_token(r: &PublicIdentity) -> String {
+pub(crate) fn recipient_token(r: &PublicIdentity) -> String {
     format!("{}.{}", hex::encode(r.x25519_pk), hex::encode(r.ed25519_pk))
 }
 
-fn parse_recipient_token(s: &str) -> Result<PublicIdentity> {
+pub(crate) fn parse_recipient_token(s: &str) -> Result<PublicIdentity> {
     let (x, e) = s.split_once('.').unwrap_or((s, ""));
     let x =
         parse_hex32(x).map_err(|_| crate::Error::Msg(format!("bad CHART to= recipient: {s}")))?;
@@ -1260,8 +1260,9 @@ pub fn check_limits(
     wards: &[(String, String)],
     then: &str,
 ) -> Result<()> {
+    crate::shared::reject_unknown(path)?;
     if crate::shared::detect(path).is_some() {
-        return crate::shared::check_limits(path, scope, then);
+        return crate::shared::check_limits(path, scope, then, identities);
     }
     let (_live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
@@ -1314,6 +1315,16 @@ pub fn restore_mine(
     wards: &[(String, String)],
     out: &Path,
 ) -> Result<(u32, u32, Vec<String>)> {
+    crate::shared::reject_unknown(path)?;
+    if shared_is_sealed(path) {
+        if pass.is_some() || !wards.is_empty() {
+            return Err(crate::Error::Msg(
+                "vault restore --mine is not available for a shared-file vault with readers yet"
+                    .into(),
+            ));
+        }
+        return crate::shared::restore_mine(path, version, identities, out);
+    }
     crate::shared::refuse_if_shared(path, "vault restore --mine")?;
     let (_live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
@@ -1694,8 +1705,15 @@ fn seal_version(
 
 /// Drift of live vs tip true-name.
 pub fn status(path: &Path) -> Result<StatusReport> {
+    status_keys(path, &[])
+}
+
+/// Like [`status`]. A sealed shared-file vault opens its tip list with `identities` and
+/// reports only keyed digests. Other vaults ignore `identities`.
+pub fn status_keys(path: &Path, identities: &[Identity]) -> Result<StatusReport> {
+    crate::shared::reject_unknown(path)?;
     if crate::shared::detect(path).is_some() {
-        return crate::shared::status(path);
+        return crate::shared::status_keys(path, identities);
     }
     let (live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
@@ -1807,7 +1825,15 @@ pub fn commit_signed(
     wards: &[(String, String)],
     signer: Option<&Identity>,
 ) -> Result<CommitReport> {
+    crate::shared::reject_unknown(path)?;
     if crate::shared::detect(path).is_some() {
+        if shared_is_sealed(path) && (pass.is_some() || !recipients.is_empty() || !wards.is_empty())
+        {
+            return Err(crate::Error::Msg(
+                "--pass, --to and --ward are not available for a shared-file vault with readers yet"
+                    .into(),
+            ));
+        }
         shared_options_ok(mode, pass, recipients, wards)?;
         return crate::shared::commit_signed(path, force, signer);
     }
@@ -2313,6 +2339,7 @@ fn read_export_payload(export_dir: &Path) -> Result<Vec<u8>> {
 
 /// List versions from the chart (full retention).
 pub fn list_versions(path: &Path) -> Result<Chart> {
+    crate::shared::reject_unknown(path)?;
     if crate::shared::detect(path).is_some() {
         return crate::shared::versions(path);
     }
@@ -2357,8 +2384,19 @@ pub fn restore_ex(
     wards: &[(String, String)],
     force: bool,
 ) -> Result<RestoreReport> {
+    crate::shared::reject_unknown(path)?;
     if crate::shared::detect(path).is_some() {
-        shared_options_ok(Mode::Reflection, pass, &[], wards)?;
+        if pass.is_some() || !wards.is_empty() {
+            if shared_is_sealed(path) {
+                return Err(crate::Error::Msg(
+                    "--pass and --ward are not available for a shared-file vault with readers yet"
+                        .into(),
+                ));
+            }
+            return Err(crate::Error::Msg(
+                "a shared-file vault cannot be locked yet (no --pass, --to or --ward); use a vault in the default layout for locked versions".into(),
+            ));
+        }
         return crate::shared::restore_keys(path, version, force, identities);
     }
     let (live, vault_dir) = resolve_paths(path)?;
@@ -2967,8 +3005,13 @@ pub fn maybe_prune_after_commit(
     Ok(Some(prune_with(path, keep, cold, force_drop)?))
 }
 
+fn shared_is_sealed(path: &Path) -> bool {
+    crate::shared::detect(path).is_some_and(|(_, dir)| crate::shared::is_sealed_codex(&dir))
+}
+
 /// Options a shared-file vault cannot take yet: locking (`--pass`, `--to`, `--ward`) and
-/// modes other than Reflection.
+/// modes other than Reflection. `track --shared --to` does not use this: `--to` there
+/// opts into the sealed layout.
 fn shared_options_ok(
     mode: Mode,
     pass: Option<&str>,
@@ -2996,14 +3039,27 @@ pub fn track_shared(
     recipients: &[PublicIdentity],
     wards: &[(String, String)],
 ) -> Result<TrackReport> {
-    shared_options_ok(mode, pass, recipients, wards)?;
+    crate::shared::reject_unknown(live)?;
+    if pass.is_some() || !wards.is_empty() {
+        let msg = if !recipients.is_empty() {
+            "--pass and --ward are not available for a shared-file vault with readers yet"
+        } else {
+            "a shared-file vault cannot be locked yet (no --pass, --to or --ward); use a vault in the default layout for locked versions"
+        };
+        return Err(crate::Error::Msg(msg.into()));
+    }
+    if mode != Mode::Reflection {
+        return Err(crate::Error::Msg(
+            "a shared-file vault stores Reflection seals only (leave out --mode)".into(),
+        ));
+    }
     if vault_dir_for(live).join(CHART_NAME).is_file() {
         return Err(crate::Error::Msg(format!(
             "already tracked in the default layout ({}); the layout of an existing vault does not change",
             vault_dir_for(live).display()
         )));
     }
-    crate::shared::track(live)
+    crate::shared::track_with(live, recipients)
 }
 
 /// Write one version (default: tip) as a standalone `.sg1` at `out`, which opens without
@@ -3014,6 +3070,7 @@ pub fn export(
     version: Option<u32>,
     out: &Path,
 ) -> Result<crate::shared::ExportReport> {
+    crate::shared::reject_unknown(path)?;
     if crate::shared::detect(path).is_some() {
         return crate::shared::export(path, version, out);
     }
@@ -3107,6 +3164,7 @@ fn scopes_json(list: &[(String, [u8; 32])]) -> String {
 }
 
 fn checked_chart(path: &Path) -> Result<Chart> {
+    crate::shared::reject_unknown(path)?;
     if crate::shared::detect(path).is_some() {
         return crate::shared::access_chart(path);
     }
@@ -3209,7 +3267,7 @@ pub fn access_start(path: &Path, id: &Identity) -> Result<AccessReport> {
     if crate::shared::is_shared_codex(&chart.vault_dir) {
         // Shared-file layout: each version is its list `lists/vN.sg1` (which names every
         // stored item by fingerprint); each list must open and match the chart first.
-        let files = crate::shared::list_files_to_vouch(path)?;
+        let files = crate::shared::list_files_to_vouch(path, std::slice::from_ref(id))?;
         let same = files.len() == chart.versions.len()
             && files
                 .iter()
@@ -3276,6 +3334,7 @@ pub fn access_change(path: &Path, id: &Identity, changes: &[AccessChange]) -> Re
         ));
     };
     let shared = crate::shared::is_shared_codex(&chart.vault_dir);
+    let sealed = crate::shared::is_sealed_codex(&chart.vault_dir);
     let me = crate::access::signer_key(id);
     if !r.admins.contains(&me) {
         return Err(crate::Error::Msg(format!(
@@ -3313,7 +3372,7 @@ pub fn access_change(path: &Path, id: &Identity, changes: &[AccessChange]) -> Re
                 }
                 v
             }
-            AccessChange::AddReader(..) | AccessChange::RemoveReader(..) if shared => {
+            AccessChange::AddReader(..) | AccessChange::RemoveReader(..) if shared && !sealed => {
                 return Err(crate::Error::Msg(
                     "read scopes are not available for a shared-file vault yet; nothing was changed"
                         .into(),

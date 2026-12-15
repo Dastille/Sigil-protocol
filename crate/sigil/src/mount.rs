@@ -1605,7 +1605,7 @@ fn peek_file(path: &Path, n: u64) -> Result<Vec<u8>> {
 /// `identities` unwraps it. Anything else (no lock, a passphrase-only lock, a wrap that
 /// cannot be read) is `false`: the caller then reads it as usual and gets the usual
 /// result, so damage is never reported as "locked".
-fn no_identity_opens(star: &[u8], identities: &[Identity]) -> bool {
+pub(crate) fn no_identity_opens(star: &[u8], identities: &[Identity]) -> bool {
     let Ok((h, _, _)) = locate_header(star) else {
         return false;
     };

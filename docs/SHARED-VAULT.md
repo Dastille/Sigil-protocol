@@ -8,6 +8,7 @@ vaults and plain `.sg1` files are not changed and read exactly as before.
 
 ```
 sigil vault track --shared photos/     # start a shared-file vault for a folder
+sigil vault track --shared --to OWNER.pub photos/   # same layout, sealed to readers
 sigil vault commit photos/             # save a new version (only new or changed files are stored)
 sigil vault versions photos/
 sigil vault restore --version 2 photos/
@@ -116,11 +117,14 @@ guessing (test `hostile_codex_is_bounded`):
 ## What it does not do yet
 
 These are refused with "not available for a shared-file vault yet" rather than guessed
-(test `unsupported_commands_refuse`):
+(test `unsupported_commands_refuse`). On a sealed vault the same commands say "with readers
+yet" (test `sealed_export_mount_and_pass_are_refused`):
 
-* Locked vaults: `--pass`, `--pass-file`, `--talisman`, `--to` and `--ward`. A shared
-  layout for locked vaults needs fingerprints that do not reveal file contents and is a
-  separate change.
+* Locked vaults: `--pass`, `--pass-file`, `--talisman` and `--ward`. `track --shared --to`
+  is the sealed layout in the next section. `commit --to` is still refused: readers are
+  set at track and with `vault access`. `--pass` and `--ward` on a sealed vault are
+  refused with "not available for a shared-file vault with readers yet" (test
+  `sealed_export_mount_and_pass_are_refused`).
 * Modes other than Reflection, and single-file vaults.
 * `vault prune`, `remove`, `retention`, setting `recipients`, `commit --keep`,
   `--cold` and `--force-drop`, `gc`, `detect` and `tidy`.
@@ -128,7 +132,105 @@ These are refused with "not available for a shared-file vault yet" rather than g
 
 Write rights (`sigil vault access`: signed writers, admins and write limits) work as in the
 default layout, with `ACCESS` beside `SHARED`; see [ACCESS-RIGHTS.md](ACCESS-RIGHTS.md).
-Read scopes are refused (this layout has no locks).
+Read scopes on a container-2 vault are refused (that layout has no locks). On a sealed
+vault they are the next section.
+
+## Readers (`track --shared --to`)
+
+`sigil vault track --shared --to OWNER.pub DIR` writes container **3** (`sigil-container=3`,
+`layout=shared`). `OWNER` opens every file. An admin then adds path readers with the same
+signed command as a folder vault:
+
+```
+sigil vault access DIR --add-reader photos=sam.pub --identity ADMIN.sgk
+sigil vault commit DIR --identity ADMIN.sgk
+sigil vault restore DIR --mine -o copy --identity sam.sgk
+```
+
+`track --shared` without `--to` still writes container 2, and that Codex is unchanged by
+status, versions, restore and a no-change commit (test
+`container2_is_unchanged_and_version4_is_refused`). The default manifest parser refuses a
+container version above 1 with "upgrade sigil" and writes nothing (test
+`older_readers_refuse_layout_2`); container 3 is accepted only by the shared-vault check,
+so a build whose shared-vault check stops at 2 takes that refusal. This build refuses
+container 4 the same way (test `container2_is_unchanged_and_version4_is_refused`, and
+`shared::tests::unknown_container_version_is_refused`).
+
+What is stored:
+
+* `SHARED` gains `to=<x25519 hex>.<ed25519 hex>` lines under `tip=`, and only then. A
+  sealed chart with no `to=` line is refused (`shared::tests::sealed_chart_without_readers_is_refused`).
+  The version line's tree and permissions fields are HMAC-SHA256 of the real digests under
+  sub-keys of a name key, not the plain digests.
+* The name key is 32 random bytes drawn at track. It is stored only inside the version
+  list. Sub-keys are HKDF-SHA256 (RFC 5869) with a fixed salt and the info strings
+  `item name`, `tree` and `modes`. MACs are HMAC-SHA256 (RFC 2104), the same construction
+  as `privacy::keyed_fingerprint`.
+* The version list is `sigil-shared-list=2`: the name key, the real tree, the real
+  permissions digest, then `F` lines that name both the content SHA-256 and the item.
+  It is an encrypt-to seal for every full reader and every scoped reader. A sealed chart
+  with a container-2 list, or the reverse, is refused.
+* An item's file name is HMAC(item-name sub-key, reader-set digest || content SHA-256).
+  The same bytes with the same readers are one item. Different readers are a different
+  item, so the next commit after a reader is added or removed stores new items.
+  `shared::tests::container2_names_match_sha256_sealed_names_do_not` checks that a
+  container-2 name is the content hash and a sealed name is not, and that no `SHARED`
+  field or item-header digest equals that hash or the plain tree digest. The same check
+  on a vault with overlapping scopes is `no_plain_fingerprint_and_reader_size_cost`.
+* Each item is an ordinary encrypt-to Reflection seal of those readers, still with one
+  extra repair piece. The header digest is the per-file keyed fingerprint, not the plain
+  SHA-256.
+
+Who reads what. A file's readers are every `--to` key plus each signed scope whose path
+covers it (the same rule as a Tome). `overlapping_scopes_restore_exactly_their_files`
+checks three overlapping scopes: the `--to` key restores every file, a `photos/` key
+restores only that tree, and a key for `photos/2026/` and `docs/` restores only those,
+each with the original bytes. Anything else is listed `locked: PATH (no key for this file)`
+and is not created, including when another path holds the same bytes. Exit code 7 when
+anything is locked. A default restore that meets a locked file refuses with that sentence
+and leaves the live folder untouched
+(`scope_miss_locks_and_default_restore_writes_nothing`). A key in no reader set is refused
+and writes nothing (`wrong_key_writes_nothing`). One-byte, all-zero, empty and block-sized
+files round-trip (`shared::tests::sealed_edge_bytes_round_trip`, and
+`shared::sealed_proptest_round_trip` for random bodies up to 48 bytes).
+
+A commit on a sealed vault needs `--identity` with a key that opens the tip list, because
+that is where the name key is. With write rights on, that key must also be a writer
+(`unsigned_scope_edit_is_refused`). `commit --to` stays refused. The signed version's
+recipient digest is the `to=` set. If those lines differ from the last signed version,
+the commit refuses and writes nothing (same test).
+
+Damage fails closed: a bit flip or a cut in an item or a list, a flipped first byte of a
+list, two items swapped under each other's names, or an item re-sealed to the wrong key
+is either repaired to the original bytes or refused, and a refusal writes nothing
+(`item_and_list_damage_fails_closed`,
+`swapped_items_and_wrong_recipient_fail_closed`,
+`shared::tests::sealed_damage_uses_edge_helpers_and_fails_closed`). An `ACCESS` line edited
+by hand to change a reader is refused on load (`unsigned_scope_edit_is_refused`).
+
+After `--remove-reader` and a commit, that key cannot open a file saved after the removal,
+and it still opens the copy saved before (`removed_reader_keeps_the_old_copy_only`).
+
+`vault versions` needs no key. `vault status` on a sealed vault uses the `--identity` keys
+and prints only the keyed digests. Track of a sealed vault does not print a status line,
+because track has no key to open the list it just sealed.
+
+Measured on the two-file folder in `no_plain_fingerprint_and_reader_size_cost` (release
+numbers are not claimed; this is the test build): the Codex is 12,542 bytes with one
+`--to` key, 13,281 with two, and 14,020 with three, 739 bytes more per added reader.
+
+What this layout does not do:
+
+* `export`, `mount`, `prune` and `gc` are refused ("not available for a shared-file vault
+  with readers yet"), as are `--pass` and `--ward` (test
+  `sealed_export_mount_and_pass_are_refused`).
+* The full readers are fixed at `track --to`. `vault access` adds and removes path scopes
+  only.
+* Every reader of the version list sees every name, size and content fingerprint, and
+  holds the name key. A removed reader keeps that key, so they can still test whether a
+  guessed file is present. The key is not rotated on removal.
+* Without write rights there is no write integrity: whoever can edit the Codex can change
+  `SHARED`. With write rights on, a changed `to=` line or an unsigned scope is refused.
 
 Other limits:
 

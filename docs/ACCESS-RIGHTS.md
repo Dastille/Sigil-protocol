@@ -44,7 +44,8 @@ current `sigil` accepts:
   To start smaller, export the tip and keep it in a new vault. `vault recipients` is
   refused too (it would change recipients without a signature).
 * In the shared-file layout (`track --shared`) write rights and write limits work the
-  same way; read scopes are refused there (see "Shared-file vault" below).
+  same way. Read scopes work when the vault was sealed with `--to` (container 3); they
+  stay refused on a container-2 vault (see "Shared-file vault" below).
 * If the computer stops between the two writes of a commit (the signed list, then the
   `CHART`), the vault refuses to open until the `CHART` line for that version is put back.
 
@@ -132,9 +133,16 @@ sigil vault access album --limit-writer photos=bob.sgk.pub --identity me.sgk
   layout. Restore and export also check each list file against its signed SHA-256; a
   damaged list is accepted only when repair rebuilds exactly the signed bytes.
 * `vault restore` saves unsaved edits first only with a writer's key (`--identity`).
-* Write limits are checked from the lists, so readers need no key for that check.
-* Read scopes (`--add-reader`) are refused: this layout has no locks
-  ([ACCESS-AND-MOUNT-DESIGN.md](ACCESS-AND-MOUNT-DESIGN.md), section 16.4).
+* Write limits are checked from the lists. On a container-2 vault that needs no key. On a
+  sealed vault the list is encrypted, so the check uses the `--identity` keys.
+* Read scopes (`--add-reader`) are refused on a container-2 vault: that layout has no
+  locks. On a sealed vault (`track --shared --to`) they are built: the next commit seals
+  each file to the `--to` keys plus every scope that covers it, and `vault restore --mine`
+  writes only those files
+  ([ACCESS-AND-MOUNT-DESIGN.md](ACCESS-AND-MOUNT-DESIGN.md), section 16.4;
+  [SHARED-VAULT.md](SHARED-VAULT.md#readers-track---shared---to); tests
+  `overlapping_scopes_restore_exactly_their_files` and
+  `unsigned_scope_edit_is_refused` in `crate/sigil/tests/cli_shared_readers.rs`).
 
 Tests: `crate/sigil/tests/cli_shared_access.rs` and
 `shared::tests::forged_version_by_a_limited_writer_is_refused_on_read`.
