@@ -532,3 +532,229 @@ fn word_edges() {
     assert!(has_uuid("id 0a1b2c3d-0000-4000-8000-00000000abcd."));
     assert!(!has_uuid("0a1b2c3d-0000-4000-8000"));
 }
+
+#[derive(Debug)]
+struct FailureRow {
+    files: String,
+    guard: String,
+}
+
+fn strip_ticks(cell: &str) -> String {
+    cell.replace('`', "").trim().to_string()
+}
+
+/// Split a markdown table line into trimmed cells. A trailing pipe is optional.
+fn table_cells(line: &str) -> Option<Vec<String>> {
+    let trimmed = line.trim();
+    if !trimmed.contains('|') {
+        return None;
+    }
+    let trimmed = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let trimmed = trimmed.strip_suffix('|').unwrap_or(trimmed);
+    Some(trimmed.split('|').map(|c| c.trim().to_string()).collect())
+}
+
+fn is_header(cells: &[String]) -> bool {
+    cells.len() == 5
+        && cells[0] == "Date"
+        && cells[1] == "Files"
+        && cells[2] == "Failure pattern"
+        && cells[3] == "Guarding test"
+        && cells[4] == "Fix"
+}
+
+fn is_separator(cells: &[String]) -> bool {
+    !cells.is_empty()
+        && cells
+            .iter()
+            .all(|c| !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':') && c.contains('-'))
+}
+
+fn parse_failure_memory(text: &str) -> Result<Vec<FailureRow>, String> {
+    let mut rows = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let Some(cells) = table_cells(line) else {
+            continue;
+        };
+        if is_header(&cells) || is_separator(&cells) {
+            continue;
+        }
+        if cells.len() != 5 {
+            return Err(format!(
+                "line {}: expected 5 cells, found {}",
+                n + 1,
+                cells.len()
+            ));
+        }
+        if strip_ticks(&cells[4]).is_empty() {
+            return Err(format!("line {}: Fix cell is empty", n + 1));
+        }
+        rows.push(FailureRow {
+            files: strip_ticks(&cells[1]),
+            guard: strip_ticks(&cells[3]),
+        });
+    }
+    if rows.is_empty() {
+        return Err("failure memory table has no rows".to_string());
+    }
+    Ok(rows)
+}
+
+fn rust_sources(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
+        for entry in entries {
+            let entry = entry.unwrap_or_else(|e| panic!("dirent: {e}"));
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let text = fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+                out.push(text);
+            }
+        }
+    }
+    out
+}
+
+/// `fn name` as a whole word, so `fn seal` does not match `fn seal_ex`.
+fn sources_have_fn(sources: &[String], name: &str) -> bool {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    let needle = format!("fn {name}");
+    for text in sources {
+        let bytes = text.as_bytes();
+        let mut from = 0;
+        while let Some(rel) = text[from..].find(&needle) {
+            let at = from + rel;
+            let end = at + needle.len();
+            let before_ok =
+                at == 0 || (!bytes[at - 1].is_ascii_alphanumeric() && bytes[at - 1] != b'_');
+            let after_ok =
+                end == bytes.len() || (!bytes[end].is_ascii_alphanumeric() && bytes[end] != b'_');
+            if before_ok && after_ok {
+                return true;
+            }
+            from = at + 1;
+        }
+    }
+    false
+}
+
+fn check_failure_rows(root: &Path, rows: &[FailureRow], sources: &[String]) -> Result<(), String> {
+    for (i, row) in rows.iter().enumerate() {
+        let at = format!("row {}", i + 1);
+        if row.files == "process" {
+            continue;
+        }
+        if row.files.is_empty() {
+            return Err(format!("{at}: Files cell is empty"));
+        }
+        for path in row.files.split(',') {
+            let path = path.trim();
+            if path.is_empty() || !root.join(path).exists() {
+                return Err(format!("{at}: Files path does not exist: {path}"));
+            }
+        }
+        if !sources_have_fn(sources, &row.guard) {
+            return Err(format!(
+                "{at}: Guarding test `{0}` has no fn {0} under crate/sigil/",
+                row.guard
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn expect_parse_err(text: &str, needle: &str) {
+    let err = parse_failure_memory(text).expect_err(text);
+    assert!(
+        err.contains(needle),
+        "error `{err}` does not contain `{needle}`"
+    );
+}
+
+fn expect_rows_ok(root: &Path, sources: &[String], text: &str, n: usize) {
+    let rows = parse_failure_memory(text).unwrap_or_else(|e| panic!("{text}: {e}"));
+    assert_eq!(rows.len(), n, "{text}");
+    check_failure_rows(root, &rows, sources).unwrap_or_else(|e| panic!("{text}: {e}"));
+}
+
+/// The failure-memory table names files and tests that exist. Lives in this
+/// program so the suite does not gain another test binary.
+///
+/// Header and separator rows are skipped. Extra spaces, backticks around names
+/// and paths, and a trailing pipe are all accepted. An empty table, a row with
+/// the wrong number of cells, an empty Fix cell, a missing file, or a guarding
+/// test with no `fn` under `crate/sigil/` fails. A process row (Files is the
+/// word `process`) does not need a function.
+#[test]
+fn failure_memory_rows_match_the_tree() {
+    let root = repo_root();
+    let sources = rust_sources(&root.join("crate/sigil"));
+    let text = fs::read_to_string(root.join("docs/FAILURE-MEMORY.md"))
+        .unwrap_or_else(|e| panic!("read docs/FAILURE-MEMORY.md: {e}"));
+    let rows =
+        parse_failure_memory(&text).unwrap_or_else(|e| panic!("docs/FAILURE-MEMORY.md: {e}"));
+    check_failure_rows(&root, &rows, &sources)
+        .unwrap_or_else(|e| panic!("docs/FAILURE-MEMORY.md: {e}"));
+
+    // A name that is only a prefix of a real function is not that function.
+    assert!(sources_have_fn(&sources, "seal"));
+    assert!(!sources_have_fn(&sources, "sea"));
+    assert!(!sources_have_fn(
+        &sources,
+        "padding_shard_with_rotten_crc_is_not_unrecoverab"
+    ));
+
+    let good = "\
+| Date | Files | Failure pattern | Guarding test | Fix |
+| --- | --- | --- | --- | --- |
+| :--- | :--- | :--- | :--- | :--- |
+|  2026-01-01  |  `crate/sigil/src/lib.rs`  |  one pattern.  |  `seal`  |  #1  |
+| 2026-01-02 | crate/sigil/src/lib.rs | one pattern. | seal | #1
+| 2026-01-03 | `process` | one pattern. | Scope | #1 |
+";
+    expect_rows_ok(&root, &sources, good, 3);
+
+    expect_parse_err("", "no rows");
+    expect_parse_err(
+        "| Date | Files | Failure pattern | Guarding test | Fix |\n| --- | --- | --- | --- | --- |\n",
+        "no rows",
+    );
+    expect_parse_err(
+        "| 2026-01-01 | crate/sigil/src/lib.rs | one pattern. | seal |\n",
+        "expected 5 cells, found 4",
+    );
+    expect_parse_err(
+        "| 2026-01-01 | crate/sigil/src/lib.rs | one pattern. | seal |  |\n",
+        "Fix cell is empty",
+    );
+
+    let missing_fn = "\
+| 2026-01-01 | `crate/sigil/src/lib.rs` | one pattern. | `this_test_does_not_exist` | #1 |
+";
+    let rows = parse_failure_memory(missing_fn).unwrap();
+    let err = check_failure_rows(&root, &rows, &sources).unwrap_err();
+    assert!(err.contains("this_test_does_not_exist"), "{err}");
+
+    let missing_path = "\
+| 2026-01-01 | crate/sigil/src/no-such-file.rs | one pattern. | seal | #1 |
+";
+    let rows = parse_failure_memory(missing_path).unwrap();
+    let err = check_failure_rows(&root, &rows, &sources).unwrap_err();
+    assert!(err.contains("no-such-file.rs"), "{err}");
+
+    // The shortest repeated cell is not a path, not a function, and not `process`.
+    let same = "| x | x | x | x | x |\n";
+    let rows = parse_failure_memory(same).unwrap();
+    let err = check_failure_rows(&root, &rows, &sources).unwrap_err();
+    assert!(err.contains("does not exist"), "{err}");
+
+    // A row of single dashes is a separator, not a broken data row.
+    expect_parse_err("prose without a table\n| - | - | - | - | - |\n", "no rows");
+}
