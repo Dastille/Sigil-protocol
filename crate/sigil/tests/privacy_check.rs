@@ -546,7 +546,7 @@ fn strip_ticks(cell: &str) -> String {
 /// Split a markdown table line into trimmed cells. A trailing pipe is optional.
 fn table_cells(line: &str) -> Option<Vec<String>> {
     let trimmed = line.trim();
-    if !trimmed.contains('|') {
+    if !trimmed.starts_with('|') {
         return None;
     }
     let trimmed = trimmed.strip_prefix('|').unwrap_or(trimmed);
@@ -645,10 +645,23 @@ fn sources_have_fn(sources: &[String], name: &str) -> bool {
     false
 }
 
+fn agents_has_heading(root: &Path, guard: &str) -> bool {
+    let heading = format!("## {guard}");
+    let text = fs::read_to_string(root.join("AGENTS.md"))
+        .unwrap_or_else(|e| panic!("read AGENTS.md: {e}"));
+    text.lines().any(|line| line.trim() == heading)
+}
+
 fn check_failure_rows(root: &Path, rows: &[FailureRow], sources: &[String]) -> Result<(), String> {
     for (i, row) in rows.iter().enumerate() {
         let at = format!("row {}", i + 1);
         if row.files == "process" {
+            if row.guard.is_empty() {
+                return Err(format!("{at}: Guarding test cell is empty"));
+            }
+            if !agents_has_heading(root, &row.guard) {
+                return Err(format!("{at}: AGENTS.md has no heading `## {}`", row.guard));
+            }
             continue;
         }
         if row.files.is_empty() {
@@ -688,10 +701,11 @@ fn expect_rows_ok(root: &Path, sources: &[String], text: &str, n: usize) {
 /// program so the suite does not gain another test binary.
 ///
 /// Header and separator rows are skipped. Extra spaces, backticks around names
-/// and paths, and a trailing pipe are all accepted. An empty table, a row with
-/// the wrong number of cells, an empty Fix cell, a missing file, or a guarding
-/// test with no `fn` under `crate/sigil/` fails. A process row (Files is the
-/// word `process`) does not need a function.
+/// and paths, and a trailing pipe are all accepted. A prose line that contains
+/// a pipe is not a row. An empty table, a row with the wrong number of cells,
+/// an empty Fix cell, a missing file, or a guarding test with no `fn` under
+/// `crate/sigil/` fails. A process row (Files is the word `process`) names an
+/// `AGENTS.md` heading (`##` plus the cell) and does not need a function.
 #[test]
 fn failure_memory_rows_match_the_tree() {
     let root = repo_root();
@@ -757,4 +771,28 @@ fn failure_memory_rows_match_the_tree() {
 
     // A row of single dashes is a separator, not a broken data row.
     expect_parse_err("prose without a table\n| - | - | - | - | - |\n", "no rows");
+
+    // A prose line that contains a pipe is not a table row.
+    let prose = "\
+see a | b in the text
+| Date | Files | Failure pattern | Guarding test | Fix |
+| --- | --- | --- | --- | --- |
+| 2026-01-01 | crate/sigil/src/lib.rs | one pattern. | seal | #1 |
+see a | b in the text
+";
+    expect_rows_ok(&root, &sources, prose, 1);
+
+    let empty_guard = "\
+| 2026-01-01 | process | one pattern. |  | #1 |
+";
+    let rows = parse_failure_memory(empty_guard).unwrap();
+    let err = check_failure_rows(&root, &rows, &sources).unwrap_err();
+    assert!(err.contains("empty"), "{err}");
+
+    let missing_section = "\
+| 2026-01-01 | `process` | one pattern. | `No Such Section` | #1 |
+";
+    let rows = parse_failure_memory(missing_section).unwrap();
+    let err = check_failure_rows(&root, &rows, &sources).unwrap_err();
+    assert!(err.contains("No Such Section"), "{err}");
 }
