@@ -44,8 +44,12 @@ current `sigil` accepts:
   To start smaller, export the tip and keep it in a new vault. `vault recipients` is
   refused too (it would change recipients without a signature).
 * In the shared-file layout (`track --shared`) write rights and write limits work the
-  same way. Read scopes work when the vault was sealed with `--to` (container 3); they
-  stay refused on a container-2 vault (see "Shared-file vault" below).
+  same way. A sealed vault (`track --shared --to`) turns write rights on at track unless
+  `--no-write-rights` is passed
+  (`track_with_identity_signs_v1_before_the_codex_is_in_place`,
+  `track_without_identity_refuses_and_writes_nothing`). Read scopes work when the vault
+  was sealed with `--to` (container 3); they stay refused on a container-2 vault (see
+  "Shared-file vault" below).
 * If the computer stops between the two writes of a commit (the signed list, then the
   `CHART`), the vault refuses to open until the `CHART` line for that version is put back.
 

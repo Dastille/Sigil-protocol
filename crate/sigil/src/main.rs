@@ -1533,9 +1533,16 @@ enum VaultCmd {
         ward_file: Vec<String>,
         /// Folder only: store each distinct file once and share it between versions
         /// (shared-file layout; much smaller when most files stay the same). With --to,
-        /// each file is sealed to those readers.
+        /// each file is sealed to those readers and write rights turn on.
         #[arg(long)]
         shared: bool,
+        /// Sealed shared-file vault (`--shared --to`): this key (.sgk) is the first admin
+        /// and writer. Write rights are signed before the Codex is in place.
+        #[arg(long = "identity", value_name = "KEY.sgk")]
+        identity: Option<PathBuf>,
+        /// Sealed shared-file vault (`--shared --to`): leave write rights off.
+        #[arg(long = "no-write-rights", conflicts_with = "identity")]
+        no_write_rights: bool,
     },
     /// Report drift of live bytes vs tip true-name (match | changed | missing-seal | missing-live).
     /// Default names the live file, tip and drift only; paths and digests are behind --details.
@@ -1793,6 +1800,11 @@ enum VaultCmd {
         /// Take one path away from a limited writer (not its last); repeatable; admin
         #[arg(long = "unlimit-writer", value_name = "PATH=KEY")]
         unlimit_writer: Vec<String>,
+        /// Sealed shared-file vault: retire the name key. The next commit draws a new one.
+        /// Needs an admin --identity. Does nothing until that commit, and nothing without
+        /// this signature.
+        #[arg(long = "rotate-key")]
+        rotate_key: bool,
         /// Your key (.sgk) that signs the change
         #[arg(long = "identity", value_name = "YOUR.sgk")]
         identity: Option<PathBuf>,
@@ -8185,14 +8197,44 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             ward,
             ward_file,
             shared,
+            identity,
+            no_write_rights,
             json,
         } => {
             let pass = pass.or(pass_file);
             let pass = resolve_pass(pass, talisman)?;
             let recipients = load_recipients(&to)?;
             let wards = parse_wards(&ward, &ward_file, true)?;
+            let sealed = shared && !recipients.is_empty();
+            if no_write_rights && !sealed {
+                return Err("--no-write-rights is only for a sealed shared-file vault (--shared --to); nothing was written".into());
+            }
+            if identity.is_some() && !sealed {
+                return Err("--identity on vault track is only for a sealed shared-file vault (--shared --to); nothing was written".into());
+            }
+            if sealed && identity.is_none() && !no_write_rights {
+                return Err("a sealed shared-file vault turns write rights on at track: add --identity KEY.sgk, or pass --no-write-rights; nothing was written".into());
+            }
+            let signer = identity.as_deref().map(load_identity).transpose()?;
             let report = if shared {
-                sigil::vault_track_shared(&path, mode.into(), pass.as_deref(), &recipients, &wards)?
+                if let Some(id) = &signer {
+                    sigil::vault_track_shared_rights(
+                        &path,
+                        mode.into(),
+                        pass.as_deref(),
+                        &recipients,
+                        &wards,
+                        id,
+                    )?
+                } else {
+                    sigil::vault_track_shared(
+                        &path,
+                        mode.into(),
+                        pass.as_deref(),
+                        &recipients,
+                        &wards,
+                    )?
+                }
             } else {
                 vault_track_ex(&path, mode.into(), pass.as_deref(), &recipients, &wards)?
             };
@@ -8678,6 +8720,7 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             remove_reader,
             limit_writer,
             unlimit_writer,
+            rotate_key,
             identity,
             pin,
             json,
@@ -8688,7 +8731,8 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                 || !add_reader.is_empty()
                 || !remove_reader.is_empty()
                 || !limit_writer.is_empty()
-                || !unlimit_writer.is_empty();
+                || !unlimit_writer.is_empty()
+                || rotate_key;
             if pin.is_some() && (start || changing) {
                 return Err(
                     "--pin checks only; run it without --start / --add-* / --remove".into(),
@@ -8725,6 +8769,9 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                     }
                     for (p, k) in parse_readers_for(&unlimit_writer)? {
                         changes.push(sigil::VaultAccessChange::UnlimitWriter(p, k));
+                    }
+                    if rotate_key {
+                        changes.push(sigil::VaultAccessChange::RotateKey);
                     }
                     report = Some(sigil::vault_access_change(&path, &id, &changes)?);
                 }

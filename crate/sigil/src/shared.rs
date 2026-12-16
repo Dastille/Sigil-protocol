@@ -24,10 +24,13 @@
 //!   anything is written to the live folder or an export.
 //! * Everything read from the Codex is bounded (bytes, counts, path length) and refused
 //!   when a bound is crossed (fail closed). Symbolic links inside the Codex are refused.
-//! * Write rights (`sigil vault access`) work as in the default layout: the same signed
-//!   `ACCESS` list sits beside `SHARED`, each version entry signs the `SHARED` line and the
-//!   SHA-256 of `lists/vN.sg1`, and every load checks the chart against it. No file of the
-//!   layout changes; a vault without `ACCESS` reads and writes exactly as before.
+//! * `sigil vault track --shared --to --identity` turns write rights on before the Codex
+//!   is renamed into place. `--no-write-rights` is the opt-out (`write-rights=off` on
+//!   `SHARED`). Container 2 (`track --shared` without `--to`) has no `ACCESS` by default.
+//!   The signed list is the same `ACCESS` file as the default layout, plus a `rotate-key`
+//!   entry that raises the name-key epoch. Every load checks the chart, the `to=` lines
+//!   and each list file's hash against it. A vault without `ACCESS` reads and writes as
+//!   before.
 //!
 //! See `docs/SHARED-VAULT.md`.
 
@@ -136,6 +139,9 @@ pub struct SharedChart {
     pub sealed: bool,
     /// Full readers (`SHARED` `to=` lines). Empty unless [`Self::sealed`].
     pub recipients: Vec<PublicIdentity>,
+    /// `track --shared --to --no-write-rights`: the chart records that write rights
+    /// were left off. Container 2 is never this.
+    pub write_rights_off: bool,
 }
 
 /// One entry of a version list.
@@ -165,6 +171,8 @@ struct OpenedList {
     /// Plain tree true-name (container 3). The chart stores only the keyed form.
     real_tree: Option<[u8; 32]>,
     real_modes: Option<[u8; 32]>,
+    /// Key epoch recorded in the list (`0` when the line is absent).
+    epoch: u64,
 }
 
 /// What `export` wrote.
@@ -210,6 +218,41 @@ fn read_capped(path: &Path, cap: u64) -> Result<Vec<u8>> {
 
 fn shown(p: &Path) -> String {
     crate::shown::name(&p.to_string_lossy())
+}
+
+/// Drop a `write-rights=off` line so [`crate::vault::access_start`] can turn rights on.
+/// No such line is a no-op. The chart's signed fields are not this line.
+pub(crate) fn clear_write_rights_off(dir: &Path) -> Result<()> {
+    let path = dir.join(CHART_FILE);
+    let text = fs::read_to_string(&path).map_err(io)?;
+    const LINE: &str = "write-rights=off\n";
+    if !text.contains(LINE) {
+        return Ok(());
+    }
+    write_atomic(&path, text.replacen(LINE, "", 1).as_bytes())
+}
+
+/// Sign v1 (and only v1, at track) in a scratch Codex that has no `ACCESS` yet.
+fn start_rights_here(c: &SharedChart, id: &Identity) -> Result<()> {
+    let to = crate::access::recipients_digest(&c.recipients);
+    let mut adopt = Vec::with_capacity(c.versions.len());
+    for v in &c.versions {
+        let file = sha256_path(&list_path(&c.dir, v.n))?;
+        adopt.push(crate::access::SignedVersion {
+            n: v.n,
+            seal: signed_seal_name(v.n),
+            digest: v.tree,
+            size: v.size,
+            time: v.time,
+            modes: Some(v.modes),
+            file,
+            to,
+        });
+    }
+    let (a, r) = crate::access::start(id, adopt)?;
+    check_signed_chart(&r, c)?;
+    crate::access::write(&c.dir, &a)?;
+    Ok(())
 }
 
 /// Write `bytes` to `dest` through a sibling scratch file, flushed to disk, then renamed
@@ -497,13 +540,27 @@ fn dedup_ids(rs: &[PublicIdentity]) -> Vec<PublicIdentity> {
     out
 }
 
-/// The name key for a commit. The first version draws a new one. Later versions open
-/// the tip list with `signer`. Missing key: say to add `--identity`, and write nothing.
-fn name_key_for(c: &SharedChart, signer: Option<&Identity>) -> Result<Zeroizing<[u8; 32]>> {
+fn fresh_name_key() -> Result<Zeroizing<[u8; 32]>> {
+    let mut k = Zeroizing::new([0u8; 32]);
+    crate::getrandom(&mut k[..])?;
+    Ok(k)
+}
+
+/// Signed reader removals plus `rotate-key` entries. Zero when write rights are off.
+fn access_key_epoch(c: &SharedChart) -> u64 {
+    c.access.as_ref().map(|(_, r)| r.key_epoch).unwrap_or(0)
+}
+
+/// The name key for a commit, and the epoch to record in the new list.
+///
+/// The first version draws a key. Later versions keep the tip list's key, unless the
+/// signed list now holds more removals or `rotate-key` entries than that list's epoch:
+/// then this commit draws a new key and every item is stored under a new name. Older
+/// lists keep the key they were made with.
+fn name_key_for(c: &SharedChart, signer: Option<&Identity>) -> Result<(Zeroizing<[u8; 32]>, u64)> {
+    let epoch = access_key_epoch(c);
     if c.versions.is_empty() {
-        let mut k = Zeroizing::new([0u8; 32]);
-        crate::getrandom(&mut k[..])?;
-        return Ok(k);
+        return Ok((fresh_name_key()?, epoch));
     }
     let Some(id) = signer else {
         return Err(err(format!(
@@ -513,12 +570,22 @@ fn name_key_for(c: &SharedChart, signer: Option<&Identity>) -> Result<Zeroizing<
     };
     let tip = version(c, Some(c.tip))?;
     let (list, _) = read_list_checked(c, tip, std::slice::from_ref(id))?;
-    list.key.ok_or_else(|| {
+    if epoch < list.epoch {
+        return Err(err(format!(
+            "version list for v{} names key epoch {} but the signed list has {epoch}; refusing",
+            tip.n, list.epoch
+        )));
+    }
+    if epoch > list.epoch {
+        return Ok((fresh_name_key()?, epoch));
+    }
+    let key = list.key.ok_or_else(|| {
         err(format!(
             "version list for v{} has no name key; nothing was written",
             tip.n
         ))
-    })
+    })?;
+    Ok((key, epoch))
 }
 
 // ---------------------------------------------------------------- chart
@@ -538,6 +605,9 @@ fn render_chart(c: &SharedChart) -> String {
             s.push_str("to=");
             s.push_str(&crate::vault::recipient_token(r));
             s.push('\n');
+        }
+        if c.write_rights_off {
+            s.push_str("write-rights=off\n");
         }
     }
     for v in &c.versions {
@@ -569,6 +639,7 @@ fn parse_chart(text: &str, live: &Path, dir: &Path) -> Result<SharedChart> {
     let mut tip = None;
     let mut versions: Vec<SharedVersion> = Vec::new();
     let mut recipients = Vec::new();
+    let mut write_rights_off = false;
     let mut seen = HashSet::new();
     for line in lines {
         if let Some(rest) = line.strip_prefix("v ") {
@@ -612,6 +683,10 @@ fn parse_chart(text: &str, live: &Path, dir: &Path) -> Result<SharedChart> {
                 crate::vault::parse_recipient_token(t.trim())
                     .map_err(|_| err("SHARED chart: bad to= recipient"))?,
             );
+        } else if line == "write-rights=off" {
+            write_rights_off = true;
+        } else if line.starts_with("write-rights=") {
+            return Err(err("SHARED chart: bad write-rights="));
         } else if line.contains('=') {
             continue;
         } else {
@@ -633,6 +708,7 @@ fn parse_chart(text: &str, live: &Path, dir: &Path) -> Result<SharedChart> {
         // `load_at` sets this from the manifest. A chart parsed on its own is not sealed.
         sealed: false,
         recipients,
+        write_rights_off,
     })
 }
 
@@ -657,9 +733,59 @@ fn load_at(live: &Path, dir: &Path) -> Result<SharedChart> {
     } else {
         // Container 2 ignores `to=` lines, the same way it ignores any other new field.
         c.recipients.clear();
+        c.write_rights_off = false;
     }
     c.access = signed_rights(&c).map_err(|e| err(format!("{}: {e}", shown(dir))))?;
+    if c.sealed && c.write_rights_off && c.access.is_some() {
+        return Err(err(
+            "SHARED says write-rights=off but this vault has a signed ACCESS list; refusing",
+        ));
+    }
+    if let Some((_, rights)) = &c.access {
+        if c.sealed {
+            let signed_to = rights.versions.last().map(|v| v.to);
+            if signed_to != Some(crate::access::recipients_digest(&c.recipients)) {
+                return Err(err(
+                    "the remembered recipients (SHARED to= lines) differ from the last signed version; refusing",
+                ));
+            }
+        }
+        ensure_signed_list_bytes(&c)?;
+    }
     Ok(c)
+}
+
+/// Every signed list file must hash to the signed record, or repair to those exact bytes.
+/// A replaced list (a new seal, a forged epoch) does not repair back, so it is refused
+/// before any command uses the vault. Nothing is decrypted.
+fn ensure_signed_list_bytes(c: &SharedChart) -> Result<()> {
+    let Some((_, rights)) = &c.access else {
+        return Ok(());
+    };
+    for v in &c.versions {
+        let want = rights.version(v.n).map(|s| s.file).ok_or_else(|| {
+            err(format!(
+                "v{} is not signed by a writer of this vault; refusing",
+                v.n
+            ))
+        })?;
+        let p = list_path(&c.dir, v.n);
+        let raw = read_capped(&p, MAX_LIST_SEAL_BYTES)
+            .map_err(|e| err(format!("version list for v{}: {e}", v.n)))?;
+        if sha256(&raw) == want {
+            continue;
+        }
+        match crate::pieces::mend_bytes(&raw) {
+            Ok(h) if sha256(&h) == want => write_atomic(&p, &h)?,
+            _ => {
+                return Err(err(format!(
+                    "version list for v{} differs from the signed record (changed after signing, or damaged past repair); refusing",
+                    v.n
+                )))
+            }
+        }
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- write rights
@@ -771,6 +897,20 @@ fn read_list_checked(
                 "version list for v{} does not match the SHARED chart; nothing was written",
                 v.n
             )));
+        }
+        if let Some((_, rights)) = &c.access {
+            let expect = rights.epoch_of(v.n).ok_or_else(|| {
+                err(format!(
+                    "v{} is not signed by a writer of this vault; refusing",
+                    v.n
+                ))
+            })?;
+            if list.epoch != expect {
+                return Err(err(format!(
+                    "version list for v{} names key epoch {} but the signed list has {expect}; refusing",
+                    v.n, list.epoch
+                )));
+            }
         }
     } else if list.version != 1 {
         return Err(err(format!(
@@ -1082,12 +1222,19 @@ fn render_sealed_list(
     key: &[u8; 32],
     tree: &[u8; 32],
     modes: &[u8; 32],
+    epoch: u64,
     entries: &[Entry],
 ) -> Result<Zeroizing<String>> {
     let body = render_body(entries, true);
     let magic = format!("{LIST_MAGIC_V2}\n");
-    // key= + 64 hex + newline, and the same for tree= and modes=.
-    let cap = magic.len() + (4 + 64 + 1) + (5 + 64 + 1) + (6 + 64 + 1) + body.len();
+    let epoch_s = epoch.to_string();
+    // key= + 64 hex + newline, and the same for tree= and modes=, then epoch=.
+    let cap = magic.len()
+        + (4 + 64 + 1)
+        + (5 + 64 + 1)
+        + (6 + 64 + 1)
+        + ("epoch=".len() + epoch_s.len() + 1)
+        + body.len();
     let mut s = Zeroizing::new(String::with_capacity(cap));
     s.push_str(&magic);
     s.push_str("key=");
@@ -1098,6 +1245,9 @@ fn render_sealed_list(
     s.push('\n');
     s.push_str("modes=");
     push_hex(&mut s, modes);
+    s.push('\n');
+    s.push_str("epoch=");
+    s.push_str(&epoch_s);
     s.push('\n');
     s.push_str(&body);
     if s.len() != cap {
@@ -1121,8 +1271,28 @@ fn parse_hex_key(s: &str) -> Result<[u8; 32]> {
         .map_err(|_| err("version list: bad digest length"))
 }
 
+/// `key=` decoded straight into a wiped 32-byte buffer. A short, long or non-hex value
+/// is an error. The key is never held in a `Vec` or a plain array.
+fn parse_name_key(s: &str) -> Result<Zeroizing<[u8; 32]>> {
+    let mut k = Zeroizing::new([0u8; 32]);
+    if hex::decode_to_slice(s, &mut k[..]).is_err() {
+        return Err(err("version list: bad key="));
+    }
+    Ok(k)
+}
+
+/// Canonical decimal: digits only, no sign, no leading zero. Overflow is an error.
+fn parse_epoch(s: &str) -> Result<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) || (s.len() > 1 && s.starts_with('0'))
+    {
+        return Err(err("version list: bad epoch="));
+    }
+    s.parse::<u64>()
+        .map_err(|_| err("version list: bad epoch="))
+}
+
 fn parse_list(text: &str) -> Result<OpenedList> {
-    let mut lines = text.lines();
+    let mut lines = text.lines().peekable();
     let magic = lines.next().unwrap_or("");
     let version = if magic == LIST_MAGIC {
         1
@@ -1135,6 +1305,7 @@ fn parse_list(text: &str) -> Result<OpenedList> {
     let mut key = None;
     let mut real_tree = None;
     let mut real_modes = None;
+    let mut epoch = 0u64;
     if version == 2 {
         let key_line = lines.next().unwrap_or("");
         let tree_line = lines.next().unwrap_or("");
@@ -1148,9 +1319,15 @@ fn parse_list(text: &str) -> Result<OpenedList> {
         let mh = modes_line
             .strip_prefix("modes=")
             .ok_or_else(|| err("version list: missing modes="))?;
-        key = Some(Zeroizing::new(parse_hex_key(kh)?));
+        key = Some(parse_name_key(kh)?);
         real_tree = Some(parse_hex_key(th)?);
         real_modes = Some(parse_hex_key(mh)?);
+        if let Some(line) = lines.peek().copied() {
+            if let Some(rest) = line.strip_prefix("epoch=") {
+                epoch = parse_epoch(rest)?;
+                lines.next();
+            }
+        }
     }
     let mut out = Vec::new();
     let mut names = HashSet::new();
@@ -1236,6 +1413,7 @@ fn parse_list(text: &str) -> Result<OpenedList> {
         key,
         real_tree,
         real_modes,
+        epoch,
     })
 }
 
@@ -1243,20 +1421,31 @@ fn list_path(dir: &Path, n: u32) -> PathBuf {
     dir.join(LISTS_DIR).join(format!("v{n}.sg1"))
 }
 
+/// Plaintext of one seal, wiped on drop, and the healed seal bytes when mend ran.
+type OpenedSeal = (Zeroizing<Vec<u8>>, Option<Vec<u8>>);
+
 /// Open a sealed object. A torn or damaged one is mended in memory; the healed bytes are
 /// returned so the caller can store them only after its own fingerprint check passes.
-fn open_sealed(raw: Vec<u8>, identities: &[Identity]) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
-    match crate::unseal_ex_keys(&raw, None, &[], identities) {
-        Ok(plain) if !crate::work::star_torn(&raw) => Ok((plain, None)),
-        opened => match crate::pieces::mend_bytes(&raw) {
-            Ok(healed) => {
-                let plain = crate::unseal_ex_keys(&healed, None, &[], identities)?;
-                Ok((plain, Some(healed)))
-            }
-            Err(e) => match opened {
-                Ok(plain) => Ok((plain, None)),
-                Err(_) => Err(e),
-            },
+///
+/// Both plaintext buffers are wiped on drop: the first unseal, which is dropped when
+/// mend runs, and the plaintext that is returned.
+fn open_sealed(raw: Vec<u8>, identities: &[Identity]) -> Result<OpenedSeal> {
+    let first = crate::unseal_ex_keys(&raw, None, &[], identities).map(Zeroizing::new);
+    if !crate::work::star_torn(&raw) {
+        if let Ok(plain) = first {
+            return Ok((plain, None));
+        }
+    }
+    match crate::pieces::mend_bytes(&raw) {
+        Ok(healed) => {
+            // Wipe the first plaintext before the second unseal allocates another.
+            drop(first);
+            let plain = Zeroizing::new(crate::unseal_ex_keys(&healed, None, &[], identities)?);
+            Ok((plain, Some(healed)))
+        }
+        Err(e) => match first {
+            Ok(plain) => Ok((plain, None)),
+            Err(_) => Err(e),
         },
     }
 }
@@ -1301,13 +1490,15 @@ fn read_list(
         )));
     }
     let (plain, healed) = match rebuilt {
-        Some(h) => (crate::unseal_ex_keys(&h, None, &[], identities)?, Some(h)),
+        Some(h) => (
+            Zeroizing::new(crate::unseal_ex_keys(&h, None, &[], identities)?),
+            Some(h),
+        ),
         None => open_sealed(raw, identities)
             .map_err(|e| err(format!("version list for v{} cannot be opened: {e}", v.n)))?,
     };
-    // The list names every file and, when sealed, holds the name key. Keep that text in
-    // one buffer that is wiped on drop; parsing borrows it.
-    let plain = Zeroizing::new(plain);
+    // The list names every file and, when sealed, holds the name key. `plain` is wiped
+    // on drop; parsing borrows it.
     // A list that hashes to its signed record is kept exactly as it is.
     let healed = if as_signed { None } else { healed };
     if plain.len() > MAX_LIST_BYTES {
@@ -1500,7 +1691,7 @@ fn fetch_item(
     size: u64,
     rel: &str,
     identities: &[Identity],
-) -> Result<(Vec<u8>, bool)> {
+) -> Result<(Zeroizing<Vec<u8>>, bool)> {
     let p = item_path(dir, name);
     let raw = read_capped(&p, item_cap(size)).map_err(|e| {
         err(format!(
@@ -1531,9 +1722,35 @@ pub fn track(path: &Path) -> Result<TrackReport> {
 }
 
 /// Like [`track`]. Empty `recipients` writes container 2, byte for byte as [`track`].
-/// Any recipient writes container 3: every file is sealed to those keys, and later
-/// `vault access --add-reader` can add path-scoped readers.
+/// Any recipient writes container 3 with write rights left off (`write-rights=off` on
+/// the chart): the explicit opt-out. [`track_with_rights`] is the sealed default.
 pub fn track_with(path: &Path, recipients: &[PublicIdentity]) -> Result<TrackReport> {
+    track_in(path, recipients, None)
+}
+
+/// Sealed shared-file vault with write rights on from the first byte of the Codex.
+///
+/// `id` is the first admin and writer and signs v1. `ACCESS` is written in the scratch
+/// Codex before that folder is renamed into place, so a failure leaves no Codex.
+/// `recipients` must be non-empty.
+pub fn track_with_rights(
+    path: &Path,
+    recipients: &[PublicIdentity],
+    id: &Identity,
+) -> Result<TrackReport> {
+    if recipients.is_empty() {
+        return Err(err(
+            "--identity on vault track is only for a sealed shared-file vault (--shared --to); nothing was written",
+        ));
+    }
+    track_in(path, recipients, Some(id))
+}
+
+fn track_in(
+    path: &Path,
+    recipients: &[PublicIdentity],
+    signer: Option<&Identity>,
+) -> Result<TrackReport> {
     let live = fs::canonicalize(path).map_err(|e| err(format!("{}: {e}", shown(path))))?;
     if !live.is_dir() {
         return Err(err(
@@ -1579,8 +1796,13 @@ pub fn track_with(path: &Path, recipients: &[PublicIdentity]) -> Result<TrackRep
             access: None,
             sealed,
             recipients,
+            write_rights_off: sealed && signer.is_none(),
         };
-        let r = commit_into(&live, &stage, empty, true, None)?;
+        let r = commit_into(&live, &stage, empty, true, signer)?;
+        if let Some(id) = signer {
+            let c = load_at(&live, &stage)?;
+            start_rights_here(&c, id)?;
+        }
         fs::rename(&stage, &dir).map_err(io)?;
         Ok(r)
     })();
@@ -1693,11 +1915,13 @@ fn commit_into(
     let tree = tree_digest_of(&triples);
     let modes = modes_digest_of(&entries);
     // A sealed vault's chart stores keyed digests. The name key comes from the tip list
-    // (or is drawn for the first version) before anything is written.
-    let name_key = if chart.sealed {
-        Some(name_key_for(&chart, signer)?)
+    // (or is drawn for the first version, and again when the key epoch moved) before
+    // anything is written.
+    let (name_key, list_epoch) = if chart.sealed {
+        let (k, epoch) = name_key_for(&chart, signer)?;
+        (Some(k), epoch)
     } else {
-        None
+        (None, 0)
     };
     let (chart_tree, chart_modes) = if let Some(k) = &name_key {
         (
@@ -1794,7 +2018,7 @@ fn commit_into(
         .unwrap_or(0)
         .saturating_add(1);
     let (list_bytes, list_digest) = if let Some(k) = &name_key {
-        let text = render_sealed_list(k, &tree, &modes, &entries)?;
+        let text = render_sealed_list(k, &tree, &modes, list_epoch, &entries)?;
         let digest = sha256(text.as_bytes());
         let readers = crate::folder::all_readers(&chart.recipients, &scopes_of(&chart));
         let bytes = crate::seal_kn_to(
@@ -1940,8 +2164,14 @@ fn build_tree(
         }
     }
     if !mine && !locked.is_empty() {
+        let rest = locked.len() - 1;
+        let more = if rest == 0 {
+            String::new()
+        } else {
+            format!(" and {rest} more")
+        };
         return Err(err(format!(
-            "locked: {} (no key for this file)",
+            "locked: {} (no key for this file){more}; nothing was written",
             crate::shown::name(&locked[0])
         )));
     }
@@ -2065,6 +2295,7 @@ pub fn status_keys(path: &Path, identities: &[Identity]) -> Result<StatusReport>
         live_digest,
         tip_digest: Some(tip.tree),
         tip_size: Some(tip.size),
+        write_rights_off: c.write_rights_off,
     };
     if !list_path(&c.dir, tip.n).is_file() {
         return Ok(report(Drift::MissingSeal, None));
@@ -2134,6 +2365,7 @@ fn to_chart(c: &SharedChart) -> Chart {
         recipients: c.recipients.clone(),
         plain_ok: false,
         signed: c.access.is_some(),
+        write_rights_off: c.write_rights_off,
     }
 }
 
@@ -2227,14 +2459,32 @@ fn version_holds_tree(
     if !c.sealed {
         return Ok(c.versions.iter().any(|x| x.tree == live_tree));
     }
+    // Each version list carries the name key it was made with. After a rotation the
+    // tip key does not open an older version's tree mac, so each list is checked with
+    // its own key. A list this key cannot open is skipped; the tip must open.
     let tip = version(c, None)?;
-    let (list, _) = read_list_checked(c, tip, identities)?;
-    let key = list
-        .key
-        .as_ref()
-        .ok_or_else(|| err("sealed version list has no name key"))?;
-    let keyed = hmac_named(key, b"tree", &live_tree)?;
-    Ok(c.versions.iter().any(|x| x.tree == keyed))
+    let mut matched = false;
+    for v in &c.versions {
+        let opened = read_list_checked(c, v, identities);
+        let list = if v.n == tip.n {
+            opened?.0
+        } else {
+            match opened {
+                Ok((list, _)) => list,
+                Err(_) => continue,
+            }
+        };
+        let key = list
+            .key
+            .as_ref()
+            .ok_or_else(|| err("sealed version list has no name key"))?;
+        let keyed = hmac_named(key, b"tree", &live_tree)?;
+        if v.tree == keyed {
+            matched = true;
+            break;
+        }
+    }
+    Ok(matched)
 }
 
 /// Write the files of a sealed vault that `identities` open into `out` (a new folder).
@@ -2429,6 +2679,7 @@ mod tests {
             access: None,
             sealed: false,
             recipients: Vec::new(),
+            write_rights_off: false,
         };
         let back = parse_chart(&render_chart(&c), p, p).unwrap();
         assert_eq!(back.versions, c.versions);
@@ -2638,6 +2889,348 @@ mod tests {
         walk(&codex.join("items"), &mut v);
         v.sort();
         v
+    }
+
+    fn list_text(path: &std::path::Path, id: &Identity) -> String {
+        let raw = fs::read(path).unwrap();
+        let plain = crate::unseal_ex_keys(&raw, None, &[], std::slice::from_ref(id)).unwrap();
+        String::from_utf8(plain).unwrap()
+    }
+
+    fn codex_bytes(root: &std::path::Path) -> u64 {
+        fn walk(d: &std::path::Path, n: &mut u64) {
+            let Ok(rd) = fs::read_dir(d) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, n);
+                } else if let Ok(m) = fs::metadata(&p) {
+                    *n += m.len();
+                }
+            }
+        }
+        let mut n = 0;
+        walk(root, &mut n);
+        n
+    }
+
+    /// `key=` is decoded straight into a fixed buffer. A short, long or non-hex value
+    /// is an error, never a panic, and the error names the field.
+    #[test]
+    fn sealed_list_rejects_bad_key_without_panic() {
+        let good = "ab".repeat(32);
+        let head = format!("{LIST_MAGIC_V2}\nkey={{}}\ntree={good}\nmodes={good}\n");
+        for bad in [
+            "",
+            "a",
+            "aa",
+            "zz",
+            &"gg".repeat(32),
+            &"ab".repeat(31),
+            &"ab".repeat(33),
+        ] {
+            let text = head.replace("{}", bad);
+            match parse_list(&text) {
+                Err(e) => {
+                    let err = e.to_string();
+                    assert!(err.contains("bad key="), "{bad}: {err}");
+                }
+                Ok(_) => panic!("{bad} was accepted"),
+            }
+        }
+        let ok = head.replace("{}", &good);
+        assert!(parse_list(&ok).is_ok(), "64 hex digits is a key");
+        // 32 zero bytes is a real key. It is all one byte, and it is not rejected.
+        let zeros = "00".repeat(32);
+        match parse_list(&head.replace("{}", &zeros)) {
+            Ok(v) => assert!(v.key.as_ref().is_some_and(|k| k.iter().all(|b| *b == 0))),
+            Err(e) => panic!("all-zero key: {e}"),
+        }
+        // A round-1 list has no epoch line: that is epoch 0. A canonical epoch=0 is
+        // accepted. A non-canonical number is refused.
+        let with_epoch = format!("{ok}epoch=0\n");
+        let parsed = match parse_list(&with_epoch) {
+            Ok(v) => v,
+            Err(e) => panic!("epoch=0: {e}"),
+        };
+        assert_eq!(parsed.epoch, 0);
+        let bare = match parse_list(&ok) {
+            Ok(v) => v,
+            Err(e) => panic!("no epoch line: {e}"),
+        };
+        assert_eq!(bare.epoch, 0);
+        for bad in ["", "-1", "+1", "01", "1.0", "x"] {
+            let text = format!("{ok}epoch={bad}\n");
+            assert!(parse_list(&text).is_err(), "epoch={bad}");
+        }
+    }
+
+    /// Default restore names the first locked file and, when more are locked, how many.
+    #[test]
+    fn default_restore_locked_message_omits_zero_more() {
+        let d = crate::test_tmp::scratch("locked-msg");
+        let live = d.join("box");
+        fs::create_dir_all(live.join("photos")).unwrap();
+        fs::write(live.join("photos/a.txt"), b"photo").unwrap();
+        fs::write(live.join("readme.txt"), b"hello").unwrap();
+        let admin = Identity::generate().unwrap();
+        let bob = Identity::generate().unwrap();
+        track_with(&live, &[admin.public()]).unwrap();
+        crate::vault::access_start(&live, &admin).unwrap();
+        crate::vault::access_change(
+            &live,
+            &admin,
+            &[crate::vault::AccessChange::AddReader(
+                "photos".into(),
+                bob.public(),
+            )],
+        )
+        .unwrap();
+        commit_signed(&live, true, Some(&admin)).unwrap();
+        let before = fs::read(live.join("readme.txt")).unwrap();
+        let e = restore_keys(&live, None, true, std::slice::from_ref(&bob))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("locked: readme.txt (no key for this file); nothing was written"),
+            "{e}"
+        );
+        assert!(!e.contains("more"), "{e}");
+        assert_eq!(fs::read(live.join("readme.txt")).unwrap(), before);
+        fs::create_dir_all(live.join("docs")).unwrap();
+        fs::write(live.join("docs/n.txt"), b"note").unwrap();
+        commit_signed(&live, false, Some(&admin)).unwrap();
+        let e = restore_keys(&live, None, true, std::slice::from_ref(&bob))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("(no key for this file) and 1 more; nothing was written"),
+            "{e}"
+        );
+        assert_eq!(fs::read(live.join("readme.txt")).unwrap(), before);
+    }
+
+    /// One signed removal draws a new name key. The old key cannot name the new items,
+    /// and the files whose readers did not change are stored again. Old items stay.
+    #[test]
+    fn name_key_rotates_on_signed_remove() {
+        let d = crate::test_tmp::scratch("rotate-remove");
+        let live = d.join("box");
+        fs::create_dir_all(live.join("photos")).unwrap();
+        fs::write(live.join("photos/a.txt"), b"photo-a").unwrap();
+        fs::write(live.join("readme.txt"), b"hello").unwrap();
+        let admin = Identity::generate().unwrap();
+        let bob = Identity::generate().unwrap();
+        track_with(&live, &[admin.public()]).unwrap();
+        crate::vault::access_start(&live, &admin).unwrap();
+        crate::vault::access_change(
+            &live,
+            &admin,
+            &[crate::vault::AccessChange::AddReader(
+                "photos".into(),
+                bob.public(),
+            )],
+        )
+        .unwrap();
+        commit_signed(&live, true, Some(&admin)).unwrap();
+        let codex = d.join("box.sigil");
+        let v2 = list_text(&codex.join("lists/v2.sg1"), &admin);
+        let key_v2 = name_key_line(&v2);
+        let readme_v2 = item_of(&v2, "readme.txt");
+        let bytes_before = codex_bytes(&codex);
+        let items_before = item_files_under(&codex);
+        crate::vault::access_change(
+            &live,
+            &admin,
+            &[crate::vault::AccessChange::RemoveReader(
+                "photos".into(),
+                bob.public(),
+            )],
+        )
+        .unwrap();
+        let t0 = std::time::Instant::now();
+        commit_signed(&live, true, Some(&admin)).unwrap();
+        let dt = t0.elapsed();
+        let bytes_after = codex_bytes(&codex);
+        let v3 = list_text(&codex.join("lists/v3.sg1"), &admin);
+        let key_v3 = name_key_line(&v3);
+        assert!(key_v2 != key_v3, "name key was not rotated");
+        assert!(
+            v3.contains("\nepoch=1\n") || v3.starts_with("epoch=1\n"),
+            "new list epoch: {v3}"
+        );
+        let raw3 = fs::read(codex.join("lists/v3.sg1")).unwrap();
+        assert!(
+            crate::unseal_ex_keys(&raw3, None, &[], std::slice::from_ref(&bob)).is_err(),
+            "removed reader opened the new list"
+        );
+        let raw2 = fs::read(codex.join("lists/v2.sg1")).unwrap();
+        assert!(crate::unseal_ex_keys(&raw2, None, &[], std::slice::from_ref(&bob)).is_ok());
+        let readme_v3 = item_of(&v3, "readme.txt");
+        assert_ne!(
+            readme_v2, readme_v3,
+            "a file whose readers did not change kept its item name"
+        );
+        for p in &items_before {
+            assert!(p.exists(), "old item was removed: {}", p.display());
+        }
+        let c = load(&live).unwrap();
+        let (list, _) = read_list_checked(
+            &c,
+            version(&c, Some(3)).unwrap(),
+            std::slice::from_ref(&admin),
+        )
+        .unwrap();
+        for e in &list.entries {
+            if let Entry::File {
+                rel, digest, item, ..
+            } = e
+            {
+                let readers = readers_for_file(&c, rel);
+                let old = item_name(&key_v2, &readers, digest).unwrap();
+                assert_ne!(Some(old), *item, "{rel} still named by the old key");
+                let new = item_name(&key_v3, &readers, digest).unwrap();
+                assert_eq!(Some(new), *item, "{rel}");
+            }
+        }
+        let out_old = d.join("old");
+        let (_v, n, locked) =
+            restore_mine(&live, Some(2), std::slice::from_ref(&admin), &out_old).unwrap();
+        assert!(locked.is_empty());
+        assert_eq!(n, 2);
+        assert_eq!(fs::read(out_old.join("readme.txt")).unwrap(), b"hello");
+        assert_eq!(fs::read(out_old.join("photos/a.txt")).unwrap(), b"photo-a");
+        let out_new = d.join("new");
+        let (_v, n, locked) =
+            restore_mine(&live, Some(3), std::slice::from_ref(&admin), &out_new).unwrap();
+        assert!(locked.is_empty());
+        assert_eq!(n, 2);
+        assert_eq!(fs::read(out_new.join("readme.txt")).unwrap(), b"hello");
+        eprintln!(
+            "rotating commit: {:?}  codex bytes {bytes_before} -> {bytes_after}",
+            dt
+        );
+        assert!(
+            bytes_after > bytes_before,
+            "re-store did not grow the Codex"
+        );
+    }
+
+    /// Two commits with no reader removal keep the name key and do not store items again.
+    #[test]
+    fn plain_commits_keep_the_name_key() {
+        let d = crate::test_tmp::scratch("plain-key");
+        let live = d.join("box");
+        fs::create_dir_all(&live).unwrap();
+        fs::write(live.join("a.txt"), b"one").unwrap();
+        fs::write(live.join("b.txt"), b"two").unwrap();
+        let admin = Identity::generate().unwrap();
+        track_with(&live, &[admin.public()]).unwrap();
+        crate::vault::access_start(&live, &admin).unwrap();
+        let codex = d.join("box.sigil");
+        let items = item_files_under(&codex);
+        let snap: Vec<Vec<u8>> = items.iter().map(|p| fs::read(p).unwrap()).collect();
+        let k1 = name_key_line(&list_text(&codex.join("lists/v1.sg1"), &admin));
+        commit_signed(&live, true, Some(&admin)).unwrap();
+        let k2 = name_key_line(&list_text(&codex.join("lists/v2.sg1"), &admin));
+        assert_eq!(k1, k2, "plain commit rotated the name key");
+        commit_signed(&live, true, Some(&admin)).unwrap();
+        let k3 = name_key_line(&list_text(&codex.join("lists/v3.sg1"), &admin));
+        assert_eq!(k1, k3, "second plain commit rotated the name key");
+        let after = item_files_under(&codex);
+        assert_eq!(after.len(), snap.len(), "plain commits stored items again");
+        for (p, bytes) in after.iter().zip(snap) {
+            assert_eq!(fs::read(p).unwrap(), bytes, "{}", p.display());
+        }
+    }
+
+    /// A list resealed with a different epoch, and a SHARED line updated to match that
+    /// plaintext, is still refused: the signed file hash does not move.
+    #[test]
+    fn forged_epoch_list_and_chart_are_refused() {
+        let (d, live) = put_file("forged-epoch", "f.bin", b"epoch");
+        let admin = Identity::generate().unwrap();
+        track_with(&live, &[admin.public()]).unwrap();
+        crate::vault::access_start(&live, &admin).unwrap();
+        let codex = d.join("box.sigil");
+        let list_path = codex.join("lists/v1.sg1");
+        let mut text = list_text(&list_path, &admin);
+        if let Some(at) = text.find("epoch=") {
+            let end = text[at..].find('\n').unwrap() + at;
+            text.replace_range(at..end, "epoch=9");
+        } else {
+            text.push_str("epoch=9\n");
+        }
+        let sealed = crate::seal_kn_to(
+            text.as_bytes(),
+            Mode::Reflection,
+            None,
+            "v1",
+            false,
+            "",
+            &[],
+            None,
+            crate::DEFAULT_PIECE,
+            &[admin.public()],
+        )
+        .unwrap();
+        fs::write(&list_path, &sealed).unwrap();
+        let digest = hex32(&sha256(text.as_bytes()));
+        let chart_path = codex.join(CHART_FILE);
+        let chart = fs::read_to_string(&chart_path).unwrap();
+        let mut out = String::new();
+        for line in chart.lines() {
+            if let Some(rest) = line.strip_prefix("v ") {
+                let mut f: Vec<&str> = rest.split(' ').collect();
+                assert_eq!(f.len(), 7);
+                f[6] = &digest;
+                out.push_str("v ");
+                out.push_str(&f.join(" "));
+            } else {
+                out.push_str(line);
+            }
+            out.push('\n');
+        }
+        fs::write(&chart_path, &out).unwrap();
+        let live_before = fs::read(live.join("f.bin")).unwrap();
+        assert!(versions(&live).is_err(), "versions accepted a forged list");
+        assert!(status_keys(&live, std::slice::from_ref(&admin)).is_err());
+        assert!(restore_keys(&live, None, true, std::slice::from_ref(&admin)).is_err());
+        assert_eq!(fs::read(live.join("f.bin")).unwrap(), live_before);
+    }
+
+    fn name_key_line(text: &str) -> [u8; 32] {
+        let line = text.lines().find(|l| l.starts_with("key=")).unwrap();
+        let mut k = [0u8; 32];
+        hex::decode_to_slice(&line[4..], &mut k).unwrap();
+        k
+    }
+
+    fn item_of(text: &str, rel: &str) -> String {
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("F ") {
+                let f: Vec<&str> = rest.splitn(7, ' ').collect();
+                if f.len() == 7 && f[6] == rel {
+                    return f[1].to_string();
+                }
+            }
+        }
+        panic!("no item for {rel}");
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
+        #[test]
+        fn sealed_key_line_never_panics(
+            s in proptest::string::string_regex("[ -~]{0,80}").unwrap()
+        ) {
+            let good = "00".repeat(32);
+            let text = format!("{LIST_MAGIC_V2}\nkey={s}\ntree={good}\nmodes={good}\n");
+            let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_list(&text)));
+            let parsed = parsed.expect("parser panicked on key=");
+            let hex_ok = s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+            assert_eq!(parsed.is_ok(), hex_ok, "{s:?}");
+        }
     }
 }
 

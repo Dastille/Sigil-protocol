@@ -7,6 +7,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -82,11 +83,16 @@ fn sealed_album(tag: &str) -> common::Scratch {
     fs::write(d.join("album/readme.txt"), b"hello").unwrap();
     ok(
         &d,
-        &["vault", "track", "--shared", "--to", "a.sgk.pub", "album"],
-    );
-    ok(
-        &d,
-        &["vault", "access", "album", "--start", "--identity", "a.sgk"],
+        &[
+            "vault",
+            "track",
+            "--shared",
+            "--to",
+            "a.sgk.pub",
+            "--identity",
+            "a.sgk",
+            "album",
+        ],
     );
     ok(
         &d,
@@ -264,6 +270,12 @@ fn scope_miss_locks_and_default_restore_writes_nothing() {
     );
     assert!(t.contains("locked:"), "{t}");
     assert!(t.contains("(no key for this file)"), "{t}");
+    // Two files are locked for b (docs/plan.md and readme.txt): the first is named
+    // and the other is counted. A refusal writes nothing.
+    assert!(
+        t.contains(" and 1 more; nothing was written"),
+        "default restore should name one locked file and count the rest: {t}"
+    );
     assert_eq!(snap(&d.join("album")), live, "live folder untouched");
     assert_eq!(snap(&d.join("album.sigil")), codex);
     // The same key still writes only its own files, and never a zero-byte stand-in.
@@ -644,6 +656,8 @@ fn no_plain_fingerprint_and_reader_size_cost() {
             args.push("--to".into());
             args.push(format!("k{i}.sgk.pub"));
         }
+        args.push("--identity".into());
+        args.push("k0.sgk".into());
         args.push("box".into());
         let argref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
         ok(&t, &argref);
@@ -714,4 +728,413 @@ fn hexes(text: &str) -> Vec<String> {
 
 fn hex_of(b: &[u8; 32]) -> String {
     sigil::hex32(b)
+}
+
+fn codex_hashes(codex: &Path) -> Vec<(String, [u8; 32])> {
+    snap(codex)
+        .into_iter()
+        .map(|(p, b)| (p.display().to_string(), sigil::sha256(&b)))
+        .collect()
+}
+
+/// Every reader command refuses, and the Codex bytes are unchanged.
+fn readers_refuse(d: &Path, live: &BTreeMap<PathBuf, Vec<u8>>) {
+    let hashes = codex_hashes(&d.join("album.sigil"));
+    for args in [
+        vec!["vault", "status", "album", "--identity", "a.sgk"],
+        vec!["vault", "versions", "album"],
+        vec!["vault", "access", "album"],
+        vec![
+            "vault",
+            "restore",
+            "album",
+            "--force",
+            "--identity",
+            "a.sgk",
+        ],
+        vec!["vault", "commit", "album", "--force", "--identity", "a.sgk"],
+        vec![
+            "vault",
+            "restore",
+            "album",
+            "--force",
+            "--identity",
+            "b.sgk",
+        ],
+    ] {
+        let t = fails(d, &args);
+        assert!(!t.contains("vault restore →"), "{args:?}: {t}");
+        assert_eq!(snap(&d.join("album")), *live, "{args:?}: {t}");
+        assert_eq!(codex_hashes(&d.join("album.sigil")), hashes, "{args:?}");
+    }
+}
+
+#[test]
+fn track_without_identity_refuses_and_writes_nothing() {
+    let d = common::scratch("readers-noid");
+    ok(&d, &["keygen", "-o", "a.sgk"]);
+    fs::create_dir_all(d.join("album")).unwrap();
+    fs::write(d.join("album/a.txt"), b"hi").unwrap();
+    let t = fails(
+        &d,
+        &["vault", "track", "--shared", "--to", "a.sgk.pub", "album"],
+    );
+    assert!(
+        t.contains("--identity")
+            && t.contains("--no-write-rights")
+            && t.contains("nothing was written"),
+        "{t}"
+    );
+    assert_eq!(
+        t.trim().lines().count(),
+        1,
+        "refusal should be one line: {t:?}"
+    );
+    assert!(!d.join("album.sigil").exists(), "Codex was written: {t}");
+    assert_eq!(fs::read(d.join("album/a.txt")).unwrap(), b"hi");
+}
+
+#[test]
+fn track_with_identity_signs_v1_before_the_codex_is_in_place() {
+    let d = common::scratch("readers-signed");
+    ok(&d, &["keygen", "-o", "a.sgk"]);
+    ok(&d, &["keygen", "-o", "b.sgk"]);
+    fs::create_dir_all(d.join("album")).unwrap();
+    fs::write(d.join("album/a.txt"), b"hi").unwrap();
+    let t = ok(
+        &d,
+        &[
+            "vault",
+            "track",
+            "--shared",
+            "--to",
+            "a.sgk.pub",
+            "--identity",
+            "a.sgk",
+            "album",
+        ],
+    );
+    assert!(t.contains("v1"), "{t}");
+    let acc = fs::read_to_string(d.join("album.sigil/ACCESS")).expect("ACCESS");
+    assert!(acc.contains("op=start"), "{acc}");
+    assert!(acc.contains("op=version"), "{acc}");
+    let view = ok(&d, &["vault", "access", "album"]);
+    assert!(view.contains("write rights  on"), "{view}");
+    assert!(view.contains("1 signed"), "{view}");
+    assert!(view.contains("none unsigned"), "{view}");
+    // A second --start is refused: rights are already on, and v1 stays signed.
+    let again = fails(
+        &d,
+        &["vault", "access", "album", "--start", "--identity", "a.sgk"],
+    );
+    assert!(again.contains("already on"), "{again}");
+    let live = snap(&d.join("album"));
+    // Edited to= line.
+    let chart = d.join("album.sigil/SHARED");
+    let chart_text = fs::read_to_string(&chart).unwrap();
+    let mut flipped = chart_text.clone();
+    let at = flipped.find("to=").expect("to=") + 3;
+    let c = flipped.as_bytes()[at];
+    flipped.replace_range(at..at + 1, if c == b'a' { "b" } else { "a" });
+    fs::write(&chart, &flipped).unwrap();
+    readers_refuse(&d, &live);
+    fs::write(&chart, &chart_text).unwrap();
+    // Edited list (one flipped byte) plus the chart left as it was: still refused.
+    // Chart is restored first so this case is the list alone, then list+chart.
+    let list = d.join("album.sigil/lists/v1.sg1");
+    let list_bytes = fs::read(&list).unwrap();
+    // A different seal, not a one-bit dent: repair must not turn it back into the
+    // signed list. The chart's list digest is left as it was.
+    fs::write(&list, b"not-the-signed-list\n").unwrap();
+    readers_refuse(&d, &live);
+    fs::write(&list, &list_bytes).unwrap();
+    // Unsigned version: an extra SHARED line that no writer signed.
+    let mut extra = chart_text.clone();
+    extra.push_str(
+        "v 2 1 0000000000000000000000000000000000000000000000000000000000000000 \
+         0000000000000000000000000000000000000000000000000000000000000000 1 1 \
+         0000000000000000000000000000000000000000000000000000000000000000\n",
+    );
+    fs::write(&chart, &extra).unwrap();
+    readers_refuse(&d, &live);
+    fs::write(&chart, &chart_text).unwrap();
+    // Unsigned scope: flip one digit of an add-reader line. First add one.
+    ok(
+        &d,
+        &[
+            "vault",
+            "access",
+            "album",
+            "--add-reader",
+            "a.txt=b.sgk.pub",
+            "--identity",
+            "a.sgk",
+        ],
+    );
+    let acc_path = d.join("album.sigil/ACCESS");
+    let orig = fs::read_to_string(&acc_path).unwrap();
+    let mut done = false;
+    let edited = orig
+        .lines()
+        .map(|l| {
+            if !done && l.contains("op=add-reader") {
+                done = true;
+                let at = l.find("path=").expect("path") + "path=".len();
+                let mut s = l.to_string();
+                let c = s.as_bytes()[at];
+                s.replace_range(at..at + 1, if c == b'0' { "1" } else { "0" });
+                s
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert!(done);
+    fs::write(&acc_path, &edited).unwrap();
+    readers_refuse(&d, &live);
+}
+
+#[test]
+fn no_write_rights_is_visible_and_container2_is_unchanged() {
+    let d = common::scratch("readers-optout");
+    ok(&d, &["keygen", "-o", "a.sgk"]);
+    fs::create_dir_all(d.join("album")).unwrap();
+    fs::write(d.join("album/a.txt"), b"hi").unwrap();
+    ok(
+        &d,
+        &[
+            "vault",
+            "track",
+            "--shared",
+            "--to",
+            "a.sgk.pub",
+            "--no-write-rights",
+            "album",
+        ],
+    );
+    assert!(!d.join("album.sigil/ACCESS").exists());
+    let shared = fs::read_to_string(d.join("album.sigil/SHARED")).unwrap();
+    assert!(shared.contains("write-rights=off\n"), "{shared}");
+    let status = ok(&d, &["vault", "status", "album", "--identity", "a.sgk"]);
+    assert!(status.contains("write-rights=off"), "{status}");
+    let versions = ok(&d, &["vault", "versions", "album"]);
+    assert!(versions.contains("write-rights=off"), "{versions}");
+    // Container 2: no ACCESS, no opt-out line, container text unchanged.
+    fs::create_dir_all(d.join("plain")).unwrap();
+    fs::write(d.join("plain/a.txt"), b"hi").unwrap();
+    ok(&d, &["vault", "track", "--shared", "plain"]);
+    let container = fs::read_to_string(d.join("plain.sigil/CONTAINER")).unwrap();
+    assert_eq!(
+        container,
+        "sigil-container=2\nkind=vault\nname=plain\nlayout=shared\n"
+    );
+    assert!(!d.join("plain.sigil/ACCESS").exists());
+    let plain = fs::read_to_string(d.join("plain.sigil/SHARED")).unwrap();
+    assert!(!plain.contains("write-rights"));
+    assert!(!plain.contains("to="));
+    let raw = fs::read(d.join("plain.sigil/lists/v1.sg1")).unwrap();
+    let text = String::from_utf8(sigil::unseal(&raw, None).unwrap()).unwrap();
+    assert!(text.starts_with("sigil-shared-list=1\n"), "{text}");
+    assert!(!text.contains("epoch="));
+}
+
+#[test]
+fn rotate_key_needs_a_signature_and_plain_commits_do_not_rotate() {
+    let d = common::scratch("readers-rotate");
+    ok(&d, &["keygen", "-o", "a.sgk"]);
+    fs::create_dir_all(d.join("album")).unwrap();
+    fs::write(d.join("album/a.txt"), b"v1").unwrap();
+    ok(
+        &d,
+        &[
+            "vault",
+            "track",
+            "--shared",
+            "--to",
+            "a.sgk.pub",
+            "--identity",
+            "a.sgk",
+            "album",
+        ],
+    );
+    let items = snap(&d.join("album.sigil/items"));
+    ok(
+        &d,
+        &["vault", "commit", "album", "--force", "--identity", "a.sgk"],
+    );
+    assert_eq!(
+        snap(&d.join("album.sigil/items")),
+        items,
+        "plain commit re-stored items"
+    );
+    ok(
+        &d,
+        &[
+            "vault",
+            "access",
+            "album",
+            "--rotate-key",
+            "--identity",
+            "a.sgk",
+        ],
+    );
+    let acc = fs::read_to_string(d.join("album.sigil/ACCESS")).unwrap();
+    assert!(acc.contains("op=rotate-key"), "{acc}");
+    // The rotate does not take effect until the next commit, and not without the signature.
+    assert_eq!(snap(&d.join("album.sigil/items")), items);
+    let orig = acc.clone();
+    let mut bad = acc.clone();
+    let at = bad.rfind("op=rotate-key").unwrap();
+    let sig_at = bad[at..].find("sig=").unwrap() + at + 4;
+    let rep = if bad.as_bytes()[sig_at] == b'a' {
+        "b"
+    } else {
+        "a"
+    };
+    bad.replace_range(sig_at..sig_at + 1, rep);
+    fs::write(d.join("album.sigil/ACCESS"), &bad).unwrap();
+    let live = snap(&d.join("album"));
+    let t = fails(&d, &["vault", "status", "album", "--identity", "a.sgk"]);
+    assert!(!t.contains("drift="), "{t}");
+    let t = fails(
+        &d,
+        &["vault", "commit", "album", "--force", "--identity", "a.sgk"],
+    );
+    assert!(
+        t.contains("nothing was written") || t.contains("signature"),
+        "{t}"
+    );
+    assert_eq!(snap(&d.join("album")), live);
+    assert_eq!(snap(&d.join("album.sigil/items")), items);
+    fs::write(d.join("album.sigil/ACCESS"), &orig).unwrap();
+    ok(
+        &d,
+        &["vault", "commit", "album", "--force", "--identity", "a.sgk"],
+    );
+    let after = snap(&d.join("album.sigil/items"));
+    assert_ne!(after, items, "rotate-key commit did not re-store items");
+    // Old item paths are still in the Codex (no gc).
+    for path in items.keys() {
+        assert!(
+            d.join("album.sigil/items").join(path).is_file(),
+            "old item removed: {}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn sealed_item_over_in_memory_max_streams() {
+    let d = common::scratch("readers-stream");
+    ok(&d, &["keygen", "-o", "a.sgk"]);
+    ok(&d, &["keygen", "-o", "b.sgk"]);
+    fs::create_dir_all(d.join("album/other")).unwrap();
+    let big = d.join("album/big.bin");
+    let n = (64u64 << 20) + 1;
+    let mut f = fs::File::create(&big).unwrap();
+    let chunk = vec![0x5au8; 1024 * 1024];
+    let mut left = n;
+    while left > 0 {
+        let m = std::cmp::min(left, chunk.len() as u64) as usize;
+        f.write_all(&chunk[..m]).unwrap();
+        left -= m as u64;
+    }
+    f.sync_all().unwrap();
+    drop(f);
+    fs::write(d.join("album/other/note.txt"), b"note").unwrap();
+    ok(
+        &d,
+        &[
+            "vault",
+            "track",
+            "--shared",
+            "--to",
+            "a.sgk.pub",
+            "--identity",
+            "a.sgk",
+            "album",
+        ],
+    );
+    ok(
+        &d,
+        &[
+            "vault",
+            "access",
+            "album",
+            "--add-reader",
+            "other=b.sgk.pub",
+            "--identity",
+            "a.sgk",
+        ],
+    );
+    ok(
+        &d,
+        &["vault", "commit", "album", "--force", "--identity", "a.sgk"],
+    );
+    let want = sigil::sha256_path(&big).expect("hash");
+    ok(
+        &d,
+        &[
+            "vault",
+            "restore",
+            "album",
+            "--mine",
+            "-o",
+            "out-a",
+            "--identity",
+            "a.sgk",
+        ],
+    );
+    let got = sigil::sha256_path(&d.join("out-a/big.bin")).expect("out");
+    assert_eq!(got, want);
+    assert_eq!(fs::read(d.join("out-a/other/note.txt")).unwrap(), b"note");
+    let b = run(
+        &d,
+        &[
+            "vault",
+            "restore",
+            "album",
+            "--mine",
+            "-o",
+            "out-b",
+            "--identity",
+            "b.sgk",
+        ],
+    );
+    let bt = text(&b);
+    assert_eq!(b.status.code(), Some(7), "{bt}");
+    assert!(bt.contains("locked: big.bin"), "{bt}");
+    assert!(!d.join("out-b/big.bin").exists(), "{bt}");
+    assert_eq!(fs::read(d.join("out-b/other/note.txt")).unwrap(), b"note");
+    // A bit flip in the middle of the stored item: exact bytes, or nothing written.
+    let live_before = fs::read(&big).unwrap();
+    let mut items = item_files(&d.join("album.sigil"));
+    items.sort_by_key(|p| p.metadata().unwrap().len());
+    let item = items.last().unwrap();
+    let len = fs::metadata(item).unwrap().len() as usize;
+    flip_at(item, len / 2);
+    let o = run(
+        &d,
+        &[
+            "vault",
+            "restore",
+            "album",
+            "--force",
+            "--identity",
+            "a.sgk",
+        ],
+    );
+    let now = fs::read(&big).unwrap();
+    if o.status.success() {
+        assert_eq!(now, live_before, "repaired restore wrote different bytes");
+    } else {
+        assert_eq!(
+            now,
+            live_before,
+            "refused restore wrote bytes: {}",
+            text(&o)
+        );
+    }
 }

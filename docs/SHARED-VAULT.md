@@ -8,7 +8,7 @@ vaults and plain `.sg1` files are not changed and read exactly as before.
 
 ```
 sigil vault track --shared photos/     # start a shared-file vault for a folder
-sigil vault track --shared --to OWNER.pub photos/   # same layout, sealed to readers
+sigil vault track --shared --to OWNER.pub --identity ADMIN.sgk photos/   # sealed, write rights on
 sigil vault commit photos/             # save a new version (only new or changed files are stored)
 sigil vault versions photos/
 sigil vault restore --version 2 photos/
@@ -137,9 +137,15 @@ vault they are the next section.
 
 ## Readers (`track --shared --to`)
 
-`sigil vault track --shared --to OWNER.pub DIR` writes container **3** (`sigil-container=3`,
-`layout=shared`). `OWNER` opens every file. An admin then adds path readers with the same
-signed command as a folder vault:
+`sigil vault track --shared --to OWNER.pub --identity ADMIN.sgk DIR` writes container **3**
+(`sigil-container=3`, `layout=shared`) and turns write rights on in that same step.
+`ADMIN` is the first admin and writer. `ACCESS` is signed before the Codex folder is
+renamed into place, so the result is a vault with a signed v1 or no Codex at all (test
+`track_with_identity_signs_v1_before_the_codex_is_in_place`). `OWNER` opens every file.
+`--no-write-rights` leaves the unsigned vault this layout used to write, and records
+`write-rights=off` on `SHARED`, which `vault status` and `vault versions` print (test
+`no_write_rights_is_visible_and_container2_is_unchanged`). An admin adds path readers
+with the same signed command as a folder vault:
 
 ```
 sigil vault access DIR --add-reader photos=sam.pub --identity ADMIN.sgk
@@ -149,12 +155,25 @@ sigil vault restore DIR --mine -o copy --identity sam.sgk
 
 `track --shared` without `--to` still writes container 2, and that Codex is unchanged by
 status, versions, restore and a no-change commit (test
-`container2_is_unchanged_and_version4_is_refused`). The default manifest parser refuses a
-container version above 1 with "upgrade sigil" and writes nothing (test
-`older_readers_refuse_layout_2`); container 3 is accepted only by the shared-vault check,
-so a build whose shared-vault check stops at 2 takes that refusal. This build refuses
-container 4 the same way (test `container2_is_unchanged_and_version4_is_refused`, and
-`shared::tests::unknown_container_version_is_refused`).
+`container2_is_unchanged_and_version4_is_refused`). `track --shared --to` without
+`--identity` refuses in one line and writes no Codex, unless `--no-write-rights` is
+given (test `track_without_identity_refuses_and_writes_nothing`). This is a default
+change for container 3 only. Container 2 is not.
+
+A build that does not know container 3 refuses every vault command on such a Codex and
+writes nothing. Recorded by `scripts/check-older-build-refuses.sh` against the build at
+public commit 5ea9035, on a vault this build created with write rights on: `vault track`
+(the default layout) and `tidy` say "Codex layout 3 is newer than this sigil understands
+(1); upgrade sigil"; `vault track --shared` says "already tracked"; `vault status` says
+"is not kept in a vault"; `vault versions`, `commit`, `restore`, `export`, `access`,
+`recipients` and `retention` say "not tracked"; `vault prune` and `vault remove` say
+"not available for a vault with write rights" (that build sees `ACCESS` and will not
+drop a signed version). Every one of those exits non-zero and the Codex hashes stay the
+same. This build refuses container 4 the same way (test
+`container2_is_unchanged_and_version4_is_refused`, and
+`shared::tests::unknown_container_version_is_refused`). The default manifest parser
+still refuses a container version above 1 with "upgrade sigil" and writes nothing
+(test `older_readers_refuse_layout_2`).
 
 What is stored:
 
@@ -167,9 +186,15 @@ What is stored:
   `item name`, `tree` and `modes`. MACs are HMAC-SHA256 (RFC 2104), the same construction
   as `privacy::keyed_fingerprint`.
 * The version list is `sigil-shared-list=2`: the name key, the real tree, the real
-  permissions digest, then `F` lines that name both the content SHA-256 and the item.
-  It is an encrypt-to seal for every full reader and every scoped reader. A sealed chart
-  with a container-2 list, or the reverse, is refused.
+  permissions digest, `epoch=<n>`, then `F` lines that name both the content SHA-256
+  and the item. `epoch` is how many signed `remove-reader` entries plus signed
+  `rotate-key` entries were in force when that key was made. A list with no epoch line
+  is epoch 0 (a round-1 list). A short, long or non-hex `key=` is refused and does not
+  panic, and a non-canonical epoch (`01`, `+1`, empty) is refused (test
+  `shared::tests::sealed_list_rejects_bad_key_without_panic`, and
+  `shared::tests::sealed_key_line_never_panics` for arbitrary key lines).
+  The list is an encrypt-to seal for every full reader and every scoped reader. A sealed
+  chart with a container-2 list, or the reverse, is refused.
 * An item's file name is HMAC(item-name sub-key, reader-set digest || content SHA-256).
   The same bytes with the same readers are one item. Different readers are a different
   item, so the next commit after a reader is added or removed stores new items.
@@ -187,9 +212,11 @@ checks three overlapping scopes: the `--to` key restores every file, a `photos/`
 restores only that tree, and a key for `photos/2026/` and `docs/` restores only those,
 each with the original bytes. Anything else is listed `locked: PATH (no key for this file)`
 and is not created, including when another path holds the same bytes. Exit code 7 when
-anything is locked. A default restore that meets a locked file refuses with that sentence
-and leaves the live folder untouched
-(`scope_miss_locks_and_default_restore_writes_nothing`). A key in no reader set is refused
+anything is locked. A default restore that meets a locked file refuses with
+`locked: PATH (no key for this file) and N more; nothing was written` (the `and N more`
+is left out when no other file is locked) and leaves the live folder untouched
+(`scope_miss_locks_and_default_restore_writes_nothing`,
+`shared::tests::default_restore_locked_message_omits_zero_more`). A key in no reader set is refused
 and writes nothing (`wrong_key_writes_nothing`). One-byte, all-zero, empty and block-sized
 files round-trip (`shared::tests::sealed_edge_bytes_round_trip`, and
 `shared::sealed_proptest_round_trip` for random bodies up to 48 bytes).
@@ -208,8 +235,46 @@ is either repaired to the original bytes or refused, and a refusal writes nothin
 `shared::tests::sealed_damage_uses_edge_helpers_and_fails_closed`). An `ACCESS` line edited
 by hand to change a reader is refused on load (`unsigned_scope_edit_is_refused`).
 
-After `--remove-reader` and a commit, that key cannot open a file saved after the removal,
-and it still opens the copy saved before (`removed_reader_keeps_the_old_copy_only`).
+The name key rotates only on the first commit after a signed reader removal, and when an
+admin runs `sigil vault access DIR --rotate-key --identity ADMIN.sgk` and then commits.
+An ordinary save does not rotate it and does not store items again (tests
+`shared::tests::plain_commits_keep_the_name_key` and
+`rotate_key_needs_a_signature_and_plain_commits_do_not_rotate`). `--rotate-key` appends
+one admin-signed `ACCESS` entry that raises the epoch; the new key is drawn on the next
+commit. An unsigned rotate entry is refused and the items stay as they are (same test).
+
+After `--remove-reader` and a commit, the removed key cannot open the new list, and no
+new item name equals HMAC(old key, that file's reader set || content SHA-256). It still
+opens the copy saved before the removal. The remaining readers restore the old version
+and the new tip with the original bytes
+(`shared::tests::name_key_rotates_on_signed_remove`,
+`removed_reader_keeps_the_old_copy_only`). A list resealed with a forged epoch, and a
+`SHARED` line updated so its list digest matches that plaintext, is refused by versions,
+status and restore, and the live file is unchanged
+(`shared::tests::forged_epoch_list_and_chart_are_refused`).
+
+Old versions stay readable because each list already holds the name key it was made with
+and is sealed to the readers of that time. No earlier key is copied into the new list.
+Key regression (Fu, Kamara and Kohno, "Key Regression: Enabling Efficient Key
+Distribution for Secure Distributed Storage", NDSS 2006; IACR ePrint 2005/303) would add
+a hash-chain or RSA key-state so the newest key derives the earlier ones. That would
+save nothing here: a reader of an old version opens that version's own list. It is not
+implemented. See [ACCESS-AND-MOUNT-DESIGN.md](ACCESS-AND-MOUNT-DESIGN.md) section 16.4.
+
+On a rotating commit every item is stored again under the new name. The old item files
+stay until a gc exists for this layout, so unchanged files roughly double in space.
+Measured with a test build, not a release build, on two 256 KiB files: the item bytes
+were 11,666 before the rotating commit and 23,332 after (exactly double), both old item
+files were still there, each version-list seal was 4,239 bytes, and the commit took 14
+ms. The two tiny files in `name_key_rotates_on_signed_remove` grew the Codex from 23,369
+bytes to 36,731 in 5.5 ms. The new list is the same shape as the old one (one key and
+one epoch line).
+
+A sealed item larger than 64 MiB is read a window at a time. A reader restores the exact
+bytes, a key that does not read that file is told it is locked and the file is not
+created, and a bit flipped in the middle of the stored item is repaired to the original
+bytes or refused with the live file unchanged
+(`sealed_item_over_in_memory_max_streams`, one file of 64 MiB + 1 byte).
 
 `vault versions` needs no key. `vault status` on a sealed vault uses the `--identity` keys
 and prints only the keyed digests. Track of a sealed vault does not print a status line,
@@ -226,11 +291,15 @@ What this layout does not do:
   `sealed_export_mount_and_pass_are_refused`).
 * The full readers are fixed at `track --to`. `vault access` adds and removes path scopes
   only.
-* Every reader of the version list sees every name, size and content fingerprint, and
-  holds the name key. A removed reader keeps that key, so they can still test whether a
-  guessed file is present. The key is not rotated on removal.
-* Without write rights there is no write integrity: whoever can edit the Codex can change
-  `SHARED`. With write rights on, a changed `to=` line or an unsigned scope is refused.
+* Every reader of a version list sees every name, size and content fingerprint, and holds
+  the name key of that version. A removed reader does not hold the key of a version saved
+  after the removal, so they cannot test a guessed file against those item names
+  (`name_key_rotates_on_signed_remove`). They still hold the key inside older lists.
+* Write rights are on unless the vault was tracked with `--no-write-rights`. With them on,
+  a changed `to=` line, a replaced list, an unsigned version and an unsigned scope are
+  refused by status, versions, access, restore and commit, and nothing is written
+  (`track_with_identity_signs_v1_before_the_codex_is_in_place`). With
+  `--no-write-rights`, whoever can edit the Codex can change `SHARED`.
 
 Other limits:
 
