@@ -535,8 +535,11 @@ fn word_edges() {
 
 #[derive(Debug)]
 struct FailureRow {
+    date: String,
     files: String,
+    pattern: String,
     guard: String,
+    fix: String,
 }
 
 fn strip_ticks(cell: &str) -> String {
@@ -590,8 +593,11 @@ fn parse_failure_memory(text: &str) -> Result<Vec<FailureRow>, String> {
             return Err(format!("line {}: Fix cell is empty", n + 1));
         }
         rows.push(FailureRow {
+            date: cells[0].clone(),
             files: strip_ticks(&cells[1]),
+            pattern: cells[2].clone(),
             guard: strip_ticks(&cells[3]),
+            fix: strip_ticks(&cells[4]),
         });
     }
     if rows.is_empty() {
@@ -620,6 +626,35 @@ fn rust_sources(dir: &Path) -> Vec<String> {
     out
 }
 
+/// `true` when `#[test]` sits above `fn_at`, with only attributes, doc comments,
+/// and blank lines between them.
+fn fn_has_test_attr(text: &str, fn_at: usize) -> bool {
+    let line_start = text[..fn_at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let mut rest = &text[..line_start];
+    let mut saw_test = false;
+    loop {
+        let trimmed = rest.trim_end();
+        if trimmed.is_empty() {
+            break;
+        }
+        let start = trimmed.rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let line = trimmed[start..].trim();
+        if line.starts_with("///") || line.starts_with("//!") {
+            rest = &trimmed[..start];
+            continue;
+        }
+        if let Some(inner) = line.strip_prefix("#[").and_then(|s| s.strip_suffix(']')) {
+            if inner.trim() == "test" {
+                saw_test = true;
+            }
+            rest = &trimmed[..start];
+            continue;
+        }
+        break;
+    }
+    saw_test
+}
+
 /// `fn name` as a whole word, so `fn seal` does not match `fn seal_ex`.
 fn sources_have_fn(sources: &[String], name: &str) -> bool {
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
@@ -636,7 +671,7 @@ fn sources_have_fn(sources: &[String], name: &str) -> bool {
                 at == 0 || (!bytes[at - 1].is_ascii_alphanumeric() && bytes[at - 1] != b'_');
             let after_ok =
                 end == bytes.len() || (!bytes[end].is_ascii_alphanumeric() && bytes[end] != b'_');
-            if before_ok && after_ok {
+            if before_ok && after_ok && fn_has_test_attr(text, at) {
                 return true;
             }
             from = at + 1;
@@ -655,6 +690,9 @@ fn agents_has_heading(root: &Path, guard: &str) -> bool {
 fn check_failure_rows(root: &Path, rows: &[FailureRow], sources: &[String]) -> Result<(), String> {
     for (i, row) in rows.iter().enumerate() {
         let at = format!("row {}", i + 1);
+        if row.pattern.is_empty() {
+            return Err(format!("{at}: Failure pattern cell is empty"));
+        }
         if row.files == "process" {
             if row.guard.is_empty() {
                 return Err(format!("{at}: Guarding test cell is empty"));
@@ -675,9 +713,22 @@ fn check_failure_rows(root: &Path, rows: &[FailureRow], sources: &[String]) -> R
         }
         if !sources_have_fn(sources, &row.guard) {
             return Err(format!(
-                "{at}: Guarding test `{0}` has no fn {0} under crate/sigil/",
+                "{at}: Guarding test `{0}` has no #[test] fn {0} under crate/sigil/",
                 row.guard
             ));
+        }
+    }
+    for i in 0..rows.len() {
+        for j in (i + 1)..rows.len() {
+            let (a, b) = (&rows[i], &rows[j]);
+            if a.date == b.date
+                && a.files == b.files
+                && a.pattern == b.pattern
+                && a.guard == b.guard
+                && a.fix == b.fix
+            {
+                return Err(format!("duplicate row {} and {}", i + 1, j + 1));
+            }
         }
     }
     Ok(())
@@ -704,8 +755,10 @@ fn expect_rows_ok(root: &Path, sources: &[String], text: &str, n: usize) {
 /// and paths, and a trailing pipe are all accepted. A prose line that contains
 /// a pipe is not a row. An empty table, a row with the wrong number of cells,
 /// an empty Fix cell, a missing file, or a guarding test with no `fn` under
-/// `crate/sigil/` fails. A process row (Files is the word `process`) names an
-/// `AGENTS.md` heading (`##` plus the cell) and does not need a function.
+/// `crate/sigil/` fails, as does a helper `fn` with no `#[test]`, an empty
+/// Failure pattern, or two rows whose five cells match after trimming. A
+/// process row (Files is the word `process`) names an `AGENTS.md` heading
+/// (`##` plus the cell) and does not need a function.
 #[test]
 fn failure_memory_rows_match_the_tree() {
     let root = repo_root();
@@ -718,8 +771,10 @@ fn failure_memory_rows_match_the_tree() {
         .unwrap_or_else(|e| panic!("docs/FAILURE-MEMORY.md: {e}"));
 
     // A name that is only a prefix of a real function is not that function.
-    assert!(sources_have_fn(&sources, "seal"));
+    assert!(sources_have_fn(&sources, "word_edges"));
     assert!(!sources_have_fn(&sources, "sea"));
+    assert!(!sources_have_fn(&sources, "strip_ticks"));
+    assert!(!sources_have_fn(&sources, "wait_exit"));
     assert!(!sources_have_fn(
         &sources,
         "padding_shard_with_rotten_crc_is_not_unrecoverab"
@@ -729,8 +784,8 @@ fn failure_memory_rows_match_the_tree() {
 | Date | Files | Failure pattern | Guarding test | Fix |
 | --- | --- | --- | --- | --- |
 | :--- | :--- | :--- | :--- | :--- |
-|  2026-01-01  |  `crate/sigil/src/lib.rs`  |  one pattern.  |  `seal`  |  #1  |
-| 2026-01-02 | crate/sigil/src/lib.rs | one pattern. | seal | #1
+|  2026-01-01  |  `crate/sigil/src/lib.rs`  |  one pattern.  |  `word_edges`  |  #1  |
+| 2026-01-02 | crate/sigil/src/lib.rs | one pattern. | word_edges | #1
 | 2026-01-03 | `process` | one pattern. | Scope | #1 |
 ";
     expect_rows_ok(&root, &sources, good, 3);
@@ -757,7 +812,7 @@ fn failure_memory_rows_match_the_tree() {
     assert!(err.contains("this_test_does_not_exist"), "{err}");
 
     let missing_path = "\
-| 2026-01-01 | crate/sigil/src/no-such-file.rs | one pattern. | seal | #1 |
+| 2026-01-01 | crate/sigil/src/no-such-file.rs | one pattern. | word_edges | #1 |
 ";
     let rows = parse_failure_memory(missing_path).unwrap();
     let err = check_failure_rows(&root, &rows, &sources).unwrap_err();
@@ -777,7 +832,7 @@ fn failure_memory_rows_match_the_tree() {
 see a | b in the text
 | Date | Files | Failure pattern | Guarding test | Fix |
 | --- | --- | --- | --- | --- |
-| 2026-01-01 | crate/sigil/src/lib.rs | one pattern. | seal | #1 |
+| 2026-01-01 | crate/sigil/src/lib.rs | one pattern. | word_edges | #1 |
 see a | b in the text
 ";
     expect_rows_ok(&root, &sources, prose, 1);
@@ -795,4 +850,33 @@ see a | b in the text
     let rows = parse_failure_memory(missing_section).unwrap();
     let err = check_failure_rows(&root, &rows, &sources).unwrap_err();
     assert!(err.contains("No Such Section"), "{err}");
+
+    let helper = "\
+| 2026-01-01 | crate/sigil/src/lib.rs | one pattern. | strip_ticks | #1 |
+";
+    let rows = parse_failure_memory(helper).unwrap();
+    let err = check_failure_rows(&root, &rows, &sources).unwrap_err();
+    assert!(err.contains("strip_ticks"), "{err}");
+
+    let helper = "\
+| 2026-01-01 | crate/sigil/src/lib.rs | one pattern. | wait_exit | #1 |
+";
+    let rows = parse_failure_memory(helper).unwrap();
+    let err = check_failure_rows(&root, &rows, &sources).unwrap_err();
+    assert!(err.contains("wait_exit"), "{err}");
+
+    let blank_pattern = "\
+| 2026-01-01 | crate/sigil/src/lib.rs |  | word_edges | #1 |
+";
+    let rows = parse_failure_memory(blank_pattern).unwrap();
+    let err = check_failure_rows(&root, &rows, &sources).unwrap_err();
+    assert!(err.contains("Failure pattern"), "{err}");
+
+    let dup = "\
+| 2026-01-01 | crate/sigil/src/lib.rs | one pattern. | word_edges | #1 |
+| 2026-01-01 | crate/sigil/src/lib.rs | one pattern. | word_edges | #1 |
+";
+    let rows = parse_failure_memory(dup).unwrap();
+    let err = check_failure_rows(&root, &rows, &sources).unwrap_err();
+    assert!(err.contains("duplicate"), "{err}");
 }

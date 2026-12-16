@@ -12,6 +12,8 @@ failure density.
 
 Do not delete a row. Mark it superseded and point at the row that replaces it.
 
+The row count is an aim, not a cap.
+
 A row's guarding test must fail if any part of its pattern comes back, and when a pattern spans commands, use one row per test.
 
 `failure_memory_rows_match_the_tree` reads this table and fails when a row is
@@ -38,6 +40,8 @@ the wrong shape, names a missing file or a missing test, or the table is empty.
 | 2026-12-03 | `crate/sigil/src/folder.rs`, `crate/sigil/src/main.rs`, `crate/sigil/src/tome_guard.rs` | A Warded or encrypt-to Tome with a lost or shifted folder header did not get the lost-head restore that mend already had. | `warded_tome_with_head_dropped_or_embedded_restores_the_folder` | #75 e318a7a |
 | 2026-12-03 | `crate/sigil/src/header.rs`, `crate/sigil/src/work.rs` | Scry treated a seal with bytes inserted in the middle as a second archive, while unseal and mend can restore that same seal. | `mid_file_junk_is_unsealed_and_mended` | #73 |
 | 2026-11-27 | `crate/sigil/src/constellation.rs`, `crate/sigil/src/folder.rs`, `crate/sigil/src/mount.rs`, `crate/sigil/src/tome_guard.rs` | A file name containing ".." was handled differently by different commands, so a stored name could not be restored on every path out. | `dotdot_inside_names_round_trips_every_layout_and_way_out` | #27 |
+| 2026-11-27 | `crate/sigil/src/constellation.rs` | constellation add stored a name containing ".." and mount --export-dir did not restore that name. | `dotdot_inside_names_in_a_constellation` | #27 |
 | 2026-11-26 | `crate/sigil/tests/cli_private_label.rs` | A leak check treated a 4-byte value found in one output as proof, so a chance match made the test fail now and then. | `checker_ignores_a_chance_match_in_one_output` | #20 |
-| 2026-11-26 | `crate/sigil/src/rng.rs` | A failed read from the operating system random source still produced a seal or a key. | `failing_source_refuses_file_seals_and_writes_nothing` | #22 |
+| 2026-11-26 | `crate/sigil/src/rng.rs` | A failed read from the operating system random source still produced a file seal. | `failing_source_refuses_file_seals_and_writes_nothing` | #22 |
+| 2026-11-26 | `crate/sigil/src/rng.rs` | A failed read from the operating system random source still produced a key or a folder Tome. | `failing_source_refuses_keygen_and_tomes_and_writes_nothing` | #22 |
 | 2026-11-25 | `crate/sigil/src/packhead.rs` | A large-file pack with its length prefixes wiped was not rebuilt from its part list, so the pack could not be repaired. | `new_pack_with_wiped_length_prefix_mends_and_prints_framing_rebuilt` | #10 |
