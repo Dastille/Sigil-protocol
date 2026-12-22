@@ -584,3 +584,185 @@ fn role_as_named_group() {
     );
     assert!(!d.join("e.sgk").exists());
 }
+
+fn no_part_files(root: &Path) {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        if !d.exists() {
+            continue;
+        }
+        for e in fs::read_dir(&d).expect("read_dir") {
+            let p = e.expect("entry").path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let name = p.file_name().unwrap().to_string_lossy();
+                assert!(
+                    !name.contains("sigil-part"),
+                    "leftover part file {}",
+                    p.display()
+                );
+            }
+        }
+    }
+}
+
+/// Reverse every shard body of the classic seal that starts at `sg`.
+fn reverse_shard_bodies(sg: &mut [u8]) {
+    let (h, prefix, _) = sigil::locate_header(sg).expect("header");
+    let lead = if h.ember() { sigil::HEADER_SIZE } else { 0 } + if h.vow() { 128 } else { 0 };
+    let sl = h.shard_len as usize;
+    let stride = lead + sl + 4;
+    let n = h.n as usize;
+    assert!(n >= 2, "need at least two shards");
+    let mut bodies: Vec<Vec<u8>> = (0..n)
+        .map(|i| {
+            let start = prefix + i * stride + lead;
+            sg[start..start + sl + 4].to_vec()
+        })
+        .collect();
+    bodies.reverse();
+    for (i, body) in bodies.iter().enumerate() {
+        let start = prefix + i * stride + lead;
+        sg[start..start + sl + 4].copy_from_slice(body);
+    }
+}
+
+/// v1 Tome members: `(name, star_start, star_end)`.
+fn v1_members(raw: &[u8]) -> Vec<(Vec<u8>, usize, usize)> {
+    assert_eq!(&raw[..5], b"SGDR\x01", "plain v1 Tome");
+    let count = u32::from_le_bytes(raw[5..9].try_into().expect("count"));
+    let mut at = 9usize;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let nlen = u16::from_le_bytes(raw[at..at + 2].try_into().expect("nlen")) as usize;
+        at += 2;
+        let name = raw[at..at + nlen].to_vec();
+        at += nlen;
+        let slen = u64::from_le_bytes(raw[at..at + 8].try_into().expect("slen")) as usize;
+        at += 8;
+        out.push((name, at, at + slen));
+        at += slen;
+    }
+    out
+}
+
+fn tome_fails_closed(d: &Path, args: &[&str], out: &str) {
+    let o = run(d, args);
+    assert!(
+        !o.status.success(),
+        "{args:?} must fail closed: {}",
+        text(&o)
+    );
+    assert!(!d.join(out).exists(), "{out} must not be written");
+    no_part_files(d);
+}
+
+/// Folder Tome sealed `--to` recipient A fails closed with recipient B's key.
+#[test]
+fn tome_wrong_recipient_fails_closed() {
+    let d = common::scratch("for-tome-wrong-recip");
+    ok(&d, &["keygen", "-o", "a.sgk"]);
+    ok(&d, &["keygen", "-o", "b.sgk"]);
+    fs::create_dir_all(d.join("album")).expect("mkdir");
+    fs::write(d.join("album/one.txt"), b"one\n").expect("w");
+    fs::write(d.join("album/two.txt"), b"two\n").expect("w");
+    ok(
+        &d,
+        &["seal", "album", "-o", "album.sg1", "--to", "a.sgk.pub"],
+    );
+    ok(
+        &d,
+        &["unseal", "album.sg1", "-o", "ok", "--identity", "a.sgk"],
+    );
+    assert_eq!(snap(&d.join("ok")), snap(&d.join("album")));
+    tome_fails_closed(
+        &d,
+        &["unseal", "album.sg1", "-o", "wrong", "--identity", "b.sgk"],
+        "wrong",
+    );
+}
+
+/// Multi-file Tome: swap two equal-length member stars, keep the names. Unseal
+/// must not write one member's bytes under the other member's name.
+#[test]
+fn swapped_tome_members_fail_closed() {
+    let d = common::scratch("for-tome-swap");
+    fs::create_dir_all(d.join("pair")).expect("mkdir");
+    fs::write(d.join("pair/a.bin"), vec![0xA1; 800]).expect("w");
+    fs::write(d.join("pair/b.bin"), vec![0xB2; 800]).expect("w");
+    ok(&d, &["seal", "--old-tome-layout", "pair", "-o", "pair.sg1"]);
+    let mut raw = fs::read(d.join("pair.sg1")).expect("r");
+    let members = v1_members(&raw);
+    assert_eq!(members.len(), 2);
+    let (_, a0, a1) = members[0];
+    let (_, b0, b1) = members[1];
+    assert_eq!(a1 - a0, b1 - b0, "equal-length member stars");
+    let first = raw[a0..a1].to_vec();
+    let second = raw[b0..b1].to_vec();
+    raw[a0..a1].copy_from_slice(&second);
+    raw[b0..b1].copy_from_slice(&first);
+    fs::write(d.join("swapped.sg1"), &raw).expect("w");
+    tome_fails_closed(&d, &["unseal", "swapped.sg1", "-o", "out"], "out");
+    let v = run(&d, &["verify", "swapped.sg1"]);
+    assert!(!v.status.success(), "verify swapped members: {}", text(&v));
+    // Intact Tome still restores both members under their own names.
+    ok(&d, &["unseal", "pair.sg1", "-o", "good"]);
+    assert_eq!(fs::read(d.join("good/a.bin")).expect("a"), vec![0xA1; 800]);
+    assert_eq!(fs::read(d.join("good/b.bin")).expect("b"), vec![0xB2; 800]);
+}
+
+/// Default (protected) Tome: reverse the body seal's shards. Unseal and verify
+/// fail closed; no member is written.
+#[test]
+fn reversed_default_tome_body_shards_fail_closed() {
+    let d = common::scratch("for-tome-body-rev");
+    fs::create_dir_all(d.join("pair")).expect("mkdir");
+    fs::write(d.join("pair/a.bin"), vec![0x11; 400]).expect("w");
+    fs::write(d.join("pair/b.bin"), vec![0x22; 400]).expect("w");
+    ok(&d, &["seal", "--mode", "glyph", "pair", "-o", "pair.sg1"]);
+    let mut raw = fs::read(d.join("pair.sg1")).expect("r");
+    assert_eq!(&raw[..5], b"SGDR\x04", "default protected Tome");
+    reverse_shard_bodies(&mut raw[17..]);
+    fs::write(d.join("rev.sg1"), &raw).expect("w");
+    tome_fails_closed(&d, &["unseal", "rev.sg1", "-o", "out"], "out");
+    let v = run(&d, &["verify", "rev.sg1"]);
+    assert!(
+        !v.status.success(),
+        "verify reversed Tome body: {}",
+        text(&v)
+    );
+}
+
+/// Encrypted Tome body: reverse shards after sealing `--to`. Wrong order fails
+/// closed even with the right recipient key.
+#[test]
+fn reversed_encrypted_tome_body_shards_fail_closed() {
+    let d = common::scratch("for-tome-enc-rev");
+    ok(&d, &["keygen", "-o", "a.sgk"]);
+    fs::create_dir_all(d.join("pair")).expect("mkdir");
+    fs::write(d.join("pair/a.bin"), vec![0x33; 400]).expect("w");
+    fs::write(d.join("pair/b.bin"), vec![0x44; 400]).expect("w");
+    ok(
+        &d,
+        &[
+            "seal",
+            "--mode",
+            "glyph",
+            "pair",
+            "-o",
+            "pair.sg1",
+            "--to",
+            "a.sgk.pub",
+        ],
+    );
+    let mut raw = fs::read(d.join("pair.sg1")).expect("r");
+    assert_eq!(&raw[..5], b"SGDR\x05", "warded Tome");
+    reverse_shard_bodies(&mut raw[17..]);
+    fs::write(d.join("rev.sg1"), &raw).expect("w");
+    tome_fails_closed(
+        &d,
+        &["unseal", "rev.sg1", "-o", "out", "--identity", "a.sgk"],
+        "out",
+    );
+}
