@@ -8273,7 +8273,7 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             pass_file,
         } => {
             let identities = load_identities(&identity)?;
-            sigil::vault_check_limits(
+            sigil::vault_check_limits_readonly(
                 &path,
                 sigil::VaultLimitScope::Upto(None),
                 pass_file.as_deref(),
@@ -8485,7 +8485,7 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
             identity,
             pass_file,
         } => {
-            sigil::vault_check_limits(
+            sigil::vault_check_limits_readonly(
                 &path,
                 sigil::VaultLimitScope::All,
                 pass_file.as_deref(),

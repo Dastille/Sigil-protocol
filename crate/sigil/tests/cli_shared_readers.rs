@@ -1138,3 +1138,240 @@ fn sealed_item_over_in_memory_max_streams() {
         );
     }
 }
+
+fn access_bytes(codex: &Path) -> Vec<u8> {
+    fs::read(codex.join("ACCESS")).expect("ACCESS")
+}
+
+/// `--rotate-key` is refused on a default-layout vault and on container 2. ACCESS is
+/// unchanged, and the message names the sealed shared-file vault.
+#[test]
+fn rotate_key_refused_unless_sealed_shared_file_vault() {
+    let d = common::scratch("rotate-refuse");
+    ok(&d, &["keygen", "-o", "a.sgk"]);
+
+    fs::create_dir_all(d.join("notes")).unwrap();
+    fs::write(d.join("notes/a.txt"), b"hi").unwrap();
+    ok(&d, &["vault", "track", "notes"]);
+    ok(
+        &d,
+        &["vault", "access", "notes", "--start", "--identity", "a.sgk"],
+    );
+    let notes_acc = access_bytes(&d.join("notes.sigil"));
+    let t = fails(
+        &d,
+        &[
+            "vault",
+            "access",
+            "notes",
+            "--rotate-key",
+            "--identity",
+            "a.sgk",
+        ],
+    );
+    assert!(
+        t.contains("sealed shared-file vault") && t.contains("nothing was changed"),
+        "{t}"
+    );
+    assert_eq!(access_bytes(&d.join("notes.sigil")), notes_acc);
+
+    fs::create_dir_all(d.join("plain")).unwrap();
+    fs::write(d.join("plain/a.txt"), b"hi").unwrap();
+    ok(&d, &["vault", "track", "--shared", "plain"]);
+    ok(
+        &d,
+        &["vault", "access", "plain", "--start", "--identity", "a.sgk"],
+    );
+    let plain_acc = access_bytes(&d.join("plain.sigil"));
+    let t = fails(
+        &d,
+        &[
+            "vault",
+            "access",
+            "plain",
+            "--rotate-key",
+            "--identity",
+            "a.sgk",
+        ],
+    );
+    assert!(
+        t.contains("sealed shared-file vault") && t.contains("nothing was changed"),
+        "{t}"
+    );
+    assert_eq!(access_bytes(&d.join("plain.sigil")), plain_acc);
+}
+
+/// A sealed vault made with `--identity` whose ACCESS file was deleted is refused by
+/// every command. Codex hashes stay the same.
+#[test]
+fn sealed_vault_missing_access_and_opt_out_is_refused() {
+    let d = common::scratch("missing-access");
+    ok(&d, &["keygen", "-o", "a.sgk"]);
+    fs::create_dir_all(d.join("album")).unwrap();
+    fs::write(d.join("album/a.txt"), b"hi").unwrap();
+    ok(
+        &d,
+        &[
+            "vault",
+            "track",
+            "--shared",
+            "--to",
+            "a.sgk.pub",
+            "--identity",
+            "a.sgk",
+            "album",
+        ],
+    );
+    fs::remove_file(d.join("album.sigil/ACCESS")).unwrap();
+    let hashes = codex_hashes(&d.join("album.sigil"));
+    let live = snap(&d.join("album"));
+    for args in [
+        vec!["vault", "status", "album", "--identity", "a.sgk"],
+        vec!["vault", "versions", "album"],
+        vec!["vault", "access", "album"],
+        vec![
+            "vault",
+            "restore",
+            "album",
+            "--force",
+            "--identity",
+            "a.sgk",
+        ],
+        vec!["vault", "commit", "album", "--force", "--identity", "a.sgk"],
+    ] {
+        let t = fails(&d, &args);
+        assert!(
+            t.contains("no ACCESS list")
+                && t.contains("--no-write-rights")
+                && t.contains("refusing"),
+            "{args:?}: {t}"
+        );
+        assert_eq!(snap(&d.join("album")), live, "{args:?}: {t}");
+        assert_eq!(codex_hashes(&d.join("album.sigil")), hashes, "{args:?}");
+    }
+}
+
+/// ACCESS is authoritative: a leftover `write-rights=off` line does not turn rights off
+/// and is not printed. Write rights stay enforced.
+#[test]
+fn access_wins_over_leftover_write_rights_off() {
+    let d = common::scratch("both-present");
+    ok(&d, &["keygen", "-o", "a.sgk"]);
+    fs::create_dir_all(d.join("album")).unwrap();
+    fs::write(d.join("album/a.txt"), b"hi").unwrap();
+    ok(
+        &d,
+        &[
+            "vault",
+            "track",
+            "--shared",
+            "--to",
+            "a.sgk.pub",
+            "--identity",
+            "a.sgk",
+            "album",
+        ],
+    );
+    let chart = d.join("album.sigil/SHARED");
+    let mut text = fs::read_to_string(&chart).unwrap();
+    if !text.contains("write-rights=off\n") {
+        let at = text.find("to=").expect("to=");
+        let line_end = text[at..].find('\n').unwrap() + at + 1;
+        text.insert_str(line_end, "write-rights=off\n");
+        fs::write(&chart, &text).unwrap();
+    }
+    let status = ok(&d, &["vault", "status", "album", "--identity", "a.sgk"]);
+    assert!(!status.contains("write-rights=off"), "{status}");
+    let versions = ok(&d, &["vault", "versions", "album"]);
+    assert!(!versions.contains("write-rights=off"), "{versions}");
+    let view = ok(&d, &["vault", "access", "album"]);
+    assert!(view.contains("write rights  on"), "{view}");
+    let no_id = fails(&d, &["vault", "commit", "album", "--force"]);
+    assert!(
+        no_id.contains("write rights") || no_id.contains("--identity"),
+        "{no_id}"
+    );
+}
+
+/// Unknown or misspelled `write-rights=` values are refused and nothing is written.
+#[test]
+fn bad_write_rights_values_are_refused() {
+    let d = common::scratch("bad-wr");
+    ok(&d, &["keygen", "-o", "a.sgk"]);
+    fs::create_dir_all(d.join("album")).unwrap();
+    fs::write(d.join("album/a.txt"), b"hi").unwrap();
+    ok(
+        &d,
+        &[
+            "vault",
+            "track",
+            "--shared",
+            "--to",
+            "a.sgk.pub",
+            "--no-write-rights",
+            "album",
+        ],
+    );
+    let chart = d.join("album.sigil/SHARED");
+    let orig = fs::read_to_string(&chart).unwrap();
+    let hashes = codex_hashes(&d.join("album.sigil"));
+    for bad in ["write-rights=on", "write-rights=OFF", "write-rights="] {
+        let edited = orig.replace("write-rights=off", bad);
+        fs::write(&chart, &edited).unwrap();
+        for args in [
+            vec!["vault", "status", "album", "--identity", "a.sgk"],
+            vec!["vault", "versions", "album"],
+            vec!["vault", "commit", "album", "--force", "--identity", "a.sgk"],
+        ] {
+            let t = fails(&d, &args);
+            assert!(t.contains("bad write-rights="), "{bad} {args:?}: {t}");
+        }
+        fs::write(&chart, &orig).unwrap();
+        assert_eq!(codex_hashes(&d.join("album.sigil")), hashes, "{bad}");
+    }
+}
+
+/// Status and versions do not rewrite a repairable list; they say it is repairable.
+#[test]
+fn status_and_versions_do_not_mend_a_signed_list() {
+    let d = common::scratch("status-nomend");
+    ok(&d, &["keygen", "-o", "a.sgk"]);
+    fs::create_dir_all(d.join("album")).unwrap();
+    fs::write(d.join("album/a.txt"), b"hi").unwrap();
+    ok(
+        &d,
+        &[
+            "vault",
+            "track",
+            "--shared",
+            "--to",
+            "a.sgk.pub",
+            "--identity",
+            "a.sgk",
+            "album",
+        ],
+    );
+    let list = d.join("album.sigil/lists/v1.sg1");
+    let orig = fs::read(&list).unwrap();
+    flip_at(&list, orig.len() / 2);
+    let dented = fs::read(&list).unwrap();
+    assert_ne!(dented, orig);
+    let vt = run(&d, &["vault", "versions", "album"]);
+    assert_eq!(fs::read(&list).unwrap(), dented, "versions wrote the list");
+    let st = run(&d, &["vault", "status", "album", "--identity", "a.sgk"]);
+    assert_eq!(fs::read(&list).unwrap(), dented, "status wrote the list");
+    let st_text = text(&st);
+    let vt_text = text(&vt);
+    // Either the dent is repairable (report it, write nothing) or it is past repair
+    // (refuse, write nothing). A success that leaves the dented bytes is also a write-free
+    // read of a list that still hashed? Hash cannot match after a flip, so success
+    // without a rewrite means the check was skipped.
+    if st.status.success() {
+        panic!("status accepted a flipped signed list without mending: {st_text}");
+    }
+    if vt.status.success() {
+        panic!("versions accepted a flipped signed list without mending: {vt_text}");
+    }
+    assert!(st_text.contains("repairable"), "{st_text}");
+    assert!(vt_text.contains("repairable"), "{vt_text}");
+}

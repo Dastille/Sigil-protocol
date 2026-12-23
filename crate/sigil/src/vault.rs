@@ -1270,6 +1270,34 @@ pub fn check_limits(
     if crate::shared::detect(path).is_some() {
         return crate::shared::check_limits(path, scope, then, identities);
     }
+    check_limits_default(path, scope, pass, identities, wards, then)
+}
+
+/// Like [`check_limits`], but a shared-file vault reports a repairable list and writes
+/// nothing. Used by `vault status` and `vault versions`.
+pub fn check_limits_readonly(
+    path: &Path,
+    scope: LimitScope,
+    pass: Option<&str>,
+    identities: &[Identity],
+    wards: &[(String, String)],
+    then: &str,
+) -> Result<()> {
+    crate::shared::reject_unknown(path)?;
+    if crate::shared::detect(path).is_some() {
+        return crate::shared::check_limits_readonly(path, scope, then, identities);
+    }
+    check_limits_default(path, scope, pass, identities, wards, then)
+}
+
+fn check_limits_default(
+    path: &Path,
+    scope: LimitScope,
+    pass: Option<&str>,
+    identities: &[Identity],
+    wards: &[(String, String)],
+    then: &str,
+) -> Result<()> {
     let (_live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
         return Ok(());
@@ -3334,13 +3362,14 @@ pub fn access_start(path: &Path, id: &Identity) -> Result<AccessReport> {
             adopt.push(signed_version_of(v, crate::sha256_path(&seal)?, to));
         }
     }
-    if crate::shared::is_shared_codex(&chart.vault_dir) {
-        // Drop the opt-out line before ACCESS exists, so a crash cannot leave both.
-        crate::shared::clear_write_rights_off(&chart.vault_dir)?;
-    }
     let (a, r) = crate::access::start(id, adopt)?;
     crate::access::check_chart(&r, &chart_versions(&chart), chart.tip)?;
     crate::access::write(&chart.vault_dir, &a)?;
+    if crate::shared::is_shared_codex(&chart.vault_dir) {
+        // ACCESS is written first. A crash after that write leaves both markers;
+        // load treats ACCESS as authoritative until the line is dropped.
+        crate::shared::clear_write_rights_off(&chart.vault_dir)?;
+    }
     Ok(report_of(
         &chart,
         Some(&r),
@@ -3493,7 +3522,15 @@ pub fn access_change(path: &Path, id: &Identity, changes: &[AccessChange]) -> Re
                 let p = p.trim().trim_start_matches("./").trim_end_matches('/');
                 vec![Op::UnlimitWriter(signing_half(k)?, p.to_string())]
             }
-            AccessChange::RotateKey => vec![Op::RotateKey],
+            AccessChange::RotateKey => {
+                if !sealed {
+                    return Err(crate::Error::Msg(
+                        "--rotate-key is only for a sealed shared-file vault; nothing was changed"
+                            .into(),
+                    ));
+                }
+                vec![Op::RotateKey]
+            }
         };
         for op in ops {
             let (na, nr) = crate::access::append(&a, &r, op, id)

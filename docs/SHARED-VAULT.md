@@ -140,11 +140,22 @@ vault they are the next section.
 `sigil vault track --shared --to OWNER.pub --identity ADMIN.sgk DIR` writes container **3**
 (`sigil-container=3`, `layout=shared`) and turns write rights on in that same step.
 `ADMIN` is the first admin and writer. `ACCESS` is signed before the Codex folder is
-renamed into place, so the result is a vault with a signed v1 or no Codex at all (test
-`track_with_identity_signs_v1_before_the_codex_is_in_place`). `OWNER` opens every file.
+renamed into place, so the result is a vault with a signed v1 or no Codex at all (tests
+`track_with_identity_signs_v1_before_the_codex_is_in_place` and
+`shared::tests::signing_failure_leaves_no_codex_or_stage`). `OWNER` opens every file.
 `--no-write-rights` leaves the unsigned vault this layout used to write, and records
 `write-rights=off` on `SHARED`, which `vault status` and `vault versions` print (test
-`no_write_rights_is_visible_and_container2_is_unchanged`). An admin adds path readers
+`no_write_rights_is_visible_and_container2_is_unchanged`). A finished container-3 Codex
+holds exactly one of those two markers. If both are missing, every command refuses:
+`this sealed vault has no ACCESS list and was not made with --no-write-rights (the list
+was removed, or a change was cut short); refusing` (tests
+`sealed_vault_missing_access_and_opt_out_is_refused` and
+`shared::tests::sealed_neither_marker_is_refused`). If both are present, `ACCESS` is
+authoritative: write rights stay on and `write-rights=off` is not printed (tests
+`access_wins_over_leftover_write_rights_off` and
+`shared::tests::load_treats_access_as_authoritative_when_opt_out_line_remains`).
+`vault access --start` on a shared Codex writes `ACCESS` first and then drops
+`write-rights=off`. An admin adds path readers
 with the same signed command as a folder vault:
 
 ```
@@ -237,6 +248,9 @@ by hand to change a reader is refused on load (`unsigned_scope_edit_is_refused`)
 
 The name key rotates only on the first commit after a signed reader removal, and when an
 admin runs `sigil vault access DIR --rotate-key --identity ADMIN.sgk` and then commits.
+`--rotate-key` is only for a sealed shared-file vault; on the default layout or on
+container 2 it refuses, names that sealed layout, and leaves `ACCESS` unchanged (test
+`rotate_key_refused_unless_sealed_shared_file_vault`).
 An ordinary save does not rotate it and does not store items again (tests
 `shared::tests::plain_commits_keep_the_name_key` and
 `rotate_key_needs_a_signature_and_plain_commits_do_not_rotate`). `--rotate-key` appends
@@ -298,8 +312,14 @@ What this layout does not do:
 * Write rights are on unless the vault was tracked with `--no-write-rights`. With them on,
   a changed `to=` line, a replaced list, an unsigned version and an unsigned scope are
   refused by status, versions, access, restore and commit, and nothing is written
-  (`track_with_identity_signs_v1_before_the_codex_is_in_place`). With
+  (`track_with_identity_signs_v1_before_the_codex_is_in_place`). A signed list file that
+  repair can rebuild to the signed bytes is written back by commit, restore and access.
+  `vault status` and `vault versions` do not write it; they say it is repairable (test
+  `status_and_versions_do_not_mend_a_signed_list`). With
   `--no-write-rights`, whoever can edit the Codex can change `SHARED`.
+  A `write-rights=` line that is not exactly `write-rights=off` is refused (tests
+  `bad_write_rights_values_are_refused` and
+  `shared::tests::write_rights_line_edge_inputs`).
 
 Other limits:
 

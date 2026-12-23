@@ -221,19 +221,41 @@ fn shown(p: &Path) -> String {
 }
 
 /// Drop a `write-rights=off` line so [`crate::vault::access_start`] can turn rights on.
-/// No such line is a no-op. The chart's signed fields are not this line.
+/// No such line is a no-op. Only a whole line equal to `write-rights=off` is removed, so
+/// an unknown `...write-rights=off` key is left intact. The chart's signed fields are not
+/// this line.
 pub(crate) fn clear_write_rights_off(dir: &Path) -> Result<()> {
     let path = dir.join(CHART_FILE);
     let text = fs::read_to_string(&path).map_err(io)?;
-    const LINE: &str = "write-rights=off\n";
-    if !text.contains(LINE) {
+    let mut changed = false;
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let body = line.strip_suffix('\n').unwrap_or(line);
+        let body = body.strip_suffix('\r').unwrap_or(body);
+        if body == "write-rights=off" {
+            changed = true;
+            continue;
+        }
+        out.push_str(line);
+    }
+    if !changed {
         return Ok(());
     }
-    write_atomic(&path, text.replacen(LINE, "", 1).as_bytes())
+    write_atomic(&path, out.as_bytes())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// When set, [`start_rights_here`] fails so a test can check track cleanup.
+    static FAIL_START_RIGHTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Sign v1 (and only v1, at track) in a scratch Codex that has no `ACCESS` yet.
 fn start_rights_here(c: &SharedChart, id: &Identity) -> Result<()> {
+    #[cfg(test)]
+    if FAIL_START_RIGHTS.with(|c| c.get()) {
+        return Err(err("signing failed"));
+    }
     let to = crate::access::recipients_digest(&c.recipients);
     let mut adopt = Vec::with_capacity(c.versions.len());
     for v in &c.versions {
@@ -712,14 +734,39 @@ fn parse_chart(text: &str, live: &Path, dir: &Path) -> Result<SharedChart> {
     })
 }
 
-/// Load the chart of the shared-file vault at `path` (live folder or Codex).
-pub fn load(path: &Path) -> Result<SharedChart> {
-    let (live, dir) =
-        detect(path).ok_or_else(|| err(format!("{} is not a shared-file vault", shown(path))))?;
-    load_at(&live, &dir)
+/// Whether a load may write a mended list back into the Codex.
+#[derive(Clone, Copy)]
+enum ListRepair {
+    /// commit, restore, export, access: write a list that repairs to the signed bytes.
+    Write,
+    /// status and versions: report that the list is repairable and write nothing.
+    Report,
 }
 
-fn load_at(live: &Path, dir: &Path) -> Result<SharedChart> {
+/// Load the chart of the shared-file vault at `path` (live folder or Codex).
+/// A damaged list that repairs to the signed bytes is written back.
+pub fn load(path: &Path) -> Result<SharedChart> {
+    load_with(path, ListRepair::Write)
+}
+
+/// Like [`load`], but a repairable list is reported and not written. Used by `status`
+/// and `versions`.
+fn load_readonly(path: &Path) -> Result<SharedChart> {
+    load_with(path, ListRepair::Report)
+}
+
+fn load_with(path: &Path, repair: ListRepair) -> Result<SharedChart> {
+    let (live, dir) =
+        detect(path).ok_or_else(|| err(format!("{} is not a shared-file vault", shown(path))))?;
+    load_at(&live, &dir, repair, true)
+}
+
+fn load_at(
+    live: &Path,
+    dir: &Path,
+    repair: ListRepair,
+    require_marker: bool,
+) -> Result<SharedChart> {
     let raw = read_capped(&dir.join(CHART_FILE), MAX_CHART_BYTES)?;
     let text = String::from_utf8(raw).map_err(|_| err("SHARED chart is not UTF-8"))?;
     let mut c = parse_chart(&text, live, dir)?;
@@ -736,9 +783,14 @@ fn load_at(live: &Path, dir: &Path) -> Result<SharedChart> {
         c.write_rights_off = false;
     }
     c.access = signed_rights(&c).map_err(|e| err(format!("{}: {e}", shown(dir))))?;
-    if c.sealed && c.write_rights_off && c.access.is_some() {
+    if c.sealed && c.access.is_some() {
+        // ACCESS is authoritative. A leftover `write-rights=off` (crash between writing
+        // ACCESS and dropping the line) does not turn rights off and is not printed.
+        c.write_rights_off = false;
+    }
+    if require_marker && c.sealed && c.access.is_none() && !c.write_rights_off {
         return Err(err(
-            "SHARED says write-rights=off but this vault has a signed ACCESS list; refusing",
+            "this sealed vault has no ACCESS list and was not made with --no-write-rights (the list was removed, or a change was cut short); refusing",
         ));
     }
     if let Some((_, rights)) = &c.access {
@@ -750,15 +802,16 @@ fn load_at(live: &Path, dir: &Path) -> Result<SharedChart> {
                 ));
             }
         }
-        ensure_signed_list_bytes(&c)?;
+        ensure_signed_list_bytes(&c, repair)?;
     }
     Ok(c)
 }
 
 /// Every signed list file must hash to the signed record, or repair to those exact bytes.
 /// A replaced list (a new seal, a forged epoch) does not repair back, so it is refused
-/// before any command uses the vault. Nothing is decrypted.
-fn ensure_signed_list_bytes(c: &SharedChart) -> Result<()> {
+/// before any command uses the vault. Nothing is decrypted. `repair` decides whether a
+/// successful mend is written back.
+fn ensure_signed_list_bytes(c: &SharedChart, repair: ListRepair) -> Result<()> {
     let Some((_, rights)) = &c.access else {
         return Ok(());
     };
@@ -776,7 +829,15 @@ fn ensure_signed_list_bytes(c: &SharedChart) -> Result<()> {
             continue;
         }
         match crate::pieces::mend_bytes(&raw) {
-            Ok(h) if sha256(&h) == want => write_atomic(&p, &h)?,
+            Ok(h) if sha256(&h) == want => match repair {
+                ListRepair::Write => write_atomic(&p, &h)?,
+                ListRepair::Report => {
+                    return Err(err(format!(
+                        "version list for v{} is repairable to the signed bytes; refusing",
+                        v.n
+                    )));
+                }
+            },
             _ => {
                 return Err(err(format!(
                     "version list for v{} differs from the signed record (changed after signing, or damaged past repair); refusing",
@@ -969,7 +1030,27 @@ pub fn check_limits(
     then: &str,
     identities: &[Identity],
 ) -> Result<()> {
-    let c = load(path)?;
+    check_limits_with(path, scope, then, identities, ListRepair::Write)
+}
+
+/// Like [`check_limits`], but a repairable list is reported and not written.
+pub fn check_limits_readonly(
+    path: &Path,
+    scope: crate::vault::LimitScope,
+    then: &str,
+    identities: &[Identity],
+) -> Result<()> {
+    check_limits_with(path, scope, then, identities, ListRepair::Report)
+}
+
+fn check_limits_with(
+    path: &Path,
+    scope: crate::vault::LimitScope,
+    then: &str,
+    identities: &[Identity],
+    repair: ListRepair,
+) -> Result<()> {
+    let c = load_with(path, repair)?;
     let Some((_, rights)) = &c.access else {
         return Ok(());
     };
@@ -1800,7 +1881,9 @@ fn track_in(
         };
         let r = commit_into(&live, &stage, empty, true, signer)?;
         if let Some(id) = signer {
-            let c = load_at(&live, &stage)?;
+            // The scratch Codex has neither ACCESS nor write-rights=off until signing
+            // finishes. The finished folder always has exactly one of the two.
+            let c = load_at(&live, &stage, ListRepair::Write, false)?;
             start_rights_here(&c, id)?;
         }
         fs::rename(&stage, &dir).map_err(io)?;
@@ -2285,7 +2368,7 @@ pub fn status(path: &Path) -> Result<StatusReport> {
 /// check compares `HMAC(K_tree, live tree)` with the chart. The report carries those
 /// keyed digests only. Container 2 ignores `identities` and reports the plain tree.
 pub fn status_keys(path: &Path, identities: &[Identity]) -> Result<StatusReport> {
-    let c = load(path)?;
+    let c = load_readonly(path)?;
     let tip = version(&c, None)?;
     let report = |drift: Drift, live_digest: Option<[u8; 32]>| StatusReport {
         live: c.live.clone(),
@@ -2340,7 +2423,7 @@ pub fn status_keys(path: &Path, identities: &[Identity]) -> Result<StatusReport>
 
 /// The version stack, in the shape `vault versions` prints.
 pub fn versions(path: &Path) -> Result<Chart> {
-    Ok(to_chart(&load(path)?))
+    Ok(to_chart(&load_readonly(path)?))
 }
 
 fn to_chart(c: &SharedChart) -> Chart {
@@ -2871,6 +2954,132 @@ mod tests {
         let before = fs::read(live.join("f.bin")).unwrap();
         assert!(restore(&live, None, true).is_err());
         assert_eq!(fs::read(live.join("f.bin")).unwrap(), before);
+    }
+
+    fn leftover_track_stage(parent: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for e in fs::read_dir(parent).unwrap() {
+            let p = e.unwrap().path();
+            let name = p.file_name().unwrap().to_string_lossy();
+            if name.starts_with(".box.sigil.") {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// Drop only a whole `write-rights=off` line. A longer unknown key that ends with
+    /// those bytes must stay intact.
+    #[test]
+    fn clear_write_rights_off_drops_only_the_whole_line() {
+        let d = crate::test_tmp::scratch("clear-wr");
+        let dir = d.join("box.sigil");
+        fs::create_dir_all(&dir).unwrap();
+        let digest = "00".repeat(32);
+        // The unknown line sits immediately before a kept line, then the real opt-out.
+        // A substring replace of `write-rights=off\n` would eat the tail of the unknown
+        // line and splice `keep-me=1` onto `x-`.
+        let text = format!(
+            "{CHART_MAGIC}\ntip=1\nx-write-rights=off\nkeep-me=1\nwrite-rights=off\nv 1 5 {digest} {digest} 1 1 {digest}\n"
+        );
+        fs::write(dir.join(CHART_FILE), &text).unwrap();
+        clear_write_rights_off(&dir).unwrap();
+        let got = fs::read_to_string(dir.join(CHART_FILE)).unwrap();
+        assert!(
+            got.lines().any(|l| l == "x-write-rights=off"),
+            "unknown line was spliced: {got:?}"
+        );
+        assert!(
+            got.lines().any(|l| l == "keep-me=1"),
+            "next line was spliced: {got:?}"
+        );
+        assert!(
+            !got.lines().any(|l| l == "write-rights=off"),
+            "opt-out line remained: {got:?}"
+        );
+        parse_chart(&got, Path::new("/x"), &dir).unwrap();
+    }
+
+    /// Chart `write-rights=` edge values: empty chart, one byte, empty value, wrong case.
+    #[test]
+    fn write_rights_line_edge_inputs() {
+        let p = Path::new("/x");
+        assert!(parse_chart("", p, p).is_err());
+        assert!(parse_chart("x", p, p).is_err());
+        let digest = "11".repeat(32);
+        let base = format!("{CHART_MAGIC}\ntip=1\nv 1 5 {digest} {digest} 1 1 {digest}\n");
+        assert!(parse_chart(&base, p, p).is_ok());
+        for bad in [
+            "write-rights=",
+            "write-rights=OFF",
+            "write-rights=on",
+            "write-rights=off ",
+            "write-rights=Off",
+        ] {
+            let t = format!("{CHART_MAGIC}\ntip=1\n{bad}\nv 1 5 {digest} {digest} 1 1 {digest}\n");
+            let e = parse_chart(&t, p, p).unwrap_err().to_string();
+            assert!(e.contains("bad write-rights="), "{bad:?}: {e}");
+        }
+        let off = format!(
+            "{CHART_MAGIC}\ntip=1\nwrite-rights=off\nv 1 5 {digest} {digest} 1 1 {digest}\n"
+        );
+        assert!(parse_chart(&off, p, p).unwrap().write_rights_off);
+        // A 1-byte body is not a chart. All-zero and tiny inputs fail closed.
+        assert!(parse_chart("\0", p, p).is_err());
+        assert!(parse_chart(&"0".repeat(16), p, p).is_err());
+    }
+
+    /// Signing failure after the scratch Codex exists leaves no `box.sigil` and no stage.
+    #[test]
+    fn signing_failure_leaves_no_codex_or_stage() {
+        let (_d, live) = put_file("sign-fail", "f.bin", b"x");
+        let id = Identity::generate().unwrap();
+        FAIL_START_RIGHTS.with(|c| c.set(true));
+        let e = track_with_rights(&live, &[id.public()], &id)
+            .unwrap_err()
+            .to_string();
+        FAIL_START_RIGHTS.with(|c| c.set(false));
+        assert!(e.contains("signing failed"), "{e}");
+        let parent = live.parent().unwrap();
+        assert!(!parent.join("box.sigil").exists(), "{e}");
+        assert!(
+            leftover_track_stage(parent).is_empty(),
+            "stage left: {:?}",
+            leftover_track_stage(parent)
+        );
+        assert_eq!(fs::read(live.join("f.bin")).unwrap(), b"x");
+    }
+
+    /// ACCESS plus a leftover opt-out line: ACCESS is enforced and the off flag is clear.
+    #[test]
+    fn load_treats_access_as_authoritative_when_opt_out_line_remains() {
+        let (d, live) = put_file("both-present-unit", "f.bin", b"x");
+        let id = Identity::generate().unwrap();
+        track_with_rights(&live, &[id.public()], &id).unwrap();
+        let chart = d.join("box.sigil/SHARED");
+        let mut text = fs::read_to_string(&chart).unwrap();
+        let at = text.find("to=").expect("to=");
+        let line_end = text[at..].find('\n').unwrap() + at + 1;
+        text.insert_str(line_end, "write-rights=off\n");
+        fs::write(&chart, text).unwrap();
+        let c = load(&live).unwrap();
+        assert!(c.access.is_some());
+        assert!(!c.write_rights_off);
+        status_keys(&live, std::slice::from_ref(&id)).unwrap();
+    }
+
+    /// A sealed vault with neither ACCESS nor `write-rights=off` is refused.
+    #[test]
+    fn sealed_neither_marker_is_refused() {
+        let (d, live) = put_file("neither-marker", "f.bin", b"x");
+        let id = Identity::generate().unwrap();
+        track_with_rights(&live, &[id.public()], &id).unwrap();
+        fs::remove_file(d.join("box.sigil/ACCESS")).unwrap();
+        let e = load(&live).unwrap_err().to_string();
+        assert!(
+            e.contains("no ACCESS list") && e.contains("--no-write-rights"),
+            "{e}"
+        );
     }
 
     fn item_files_under(codex: &Path) -> Vec<PathBuf> {
