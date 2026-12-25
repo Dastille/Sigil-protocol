@@ -217,7 +217,7 @@ pub use open::{run_open, run_open_keys};
 pub use packhead::HeadSource;
 pub use pieces::{
     deluge as deluge_pieces, deluge_force as deluge_pieces_force, gather as gather_pieces,
-    gather_dirs as gather_piece_dirs, mend_bytes, mend_bytes_ex, mend_copies,
+    gather_dirs as gather_piece_dirs, mend_bytes, mend_bytes_ex, mend_copies, piece_pool_outcomes,
     scatter as scatter_pieces, scatter_force as scatter_pieces_force, tally as tally_pieces,
     vessel_present, write_vessel, CopiesMend, VESSEL,
 };

@@ -78,10 +78,14 @@ ESIs 0..K-1 of a block are its source symbols, K and up are repair symbols (sect
   inside each packet is what makes a forgery fail, and it also reveals the channelled file's
   SHA-256 to anyone holding a packet (the file is a `.sg1`; seal it encrypted if that matters).
 - **Multiple untrusted sources.** `sigil gather` can pool Channel packets from several folders
-  or files (`INPUT [EXTRA…]`, `--sources FILE`). Every source is untrusted. Pooling cannot
-  trick gather into accepting forged bytes: each packet still has to pass its own checks, and
-  the rebuilt `.sg1` still has to match the object SHA-256. An attacker who controls one source
-  can only withhold packets or send junk; failover skips that source and rebuilds from the rest.
+  or files (`INPUT [EXTRA…]`, `--sources FILE`). Every source is untrusted. Each packet still
+  has to pass its own checks, and the rebuilt `.sg1` still has to match the object SHA-256, so
+  pooling cannot make gather write bytes that fail that check. An attacker who controls one
+  source can withhold packets, send junk, or send forged packets. Failover can skip a bad
+  source, and when two packets claim the same symbol gather can retry the other copy. When
+  the intended pool is still short, a complete valid Channel set for a different object can
+  be written, the same as a single-folder gather. Two complete different objects are refused.
+  An honest complete pool is kept when a foreign source is also present.
 
 ## Not claimed here
 

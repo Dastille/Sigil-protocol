@@ -238,9 +238,13 @@ so heavy scattered bit rot is reported "NOT recoverable" even when the deeper re
 succeeds (`mend --scan` reports the deeper path).
 
 **Multiple untrusted Channel sources.** `sigil gather` may pool mana packets from several
-folders or files. Pooling untrusted sources cannot trick gather into accepting forged bytes:
-per-packet checks plus the full object SHA-256 decide validity. An attacker who controls one
-source can only withhold packets or send junk, which failover routes around.
+folders or files. Per-packet checks plus the full object SHA-256 decide validity, so pooling
+cannot make gather write bytes that fail that check. An attacker who controls one source can
+withhold packets, send junk, or send forged packets. Failover can skip a bad source, and when
+two packets claim the same symbol gather can retry the other copy. When the intended pool is
+still short, a complete valid Channel set for a different object can be written, the same as
+a single-folder gather. Two complete different objects are refused. An honest complete pool
+is kept when a foreign source is also present.
 
 ## 5. Evaluation
 

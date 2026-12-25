@@ -441,3 +441,516 @@ fn piece_folders_pool_across_sources() {
         fs::read(d.join("f.sg1")).expect("r")
     );
 }
+
+/// Rewrite one packet's symbol and recompute its (unkeyed) checksum.
+fn forge(p: &Path) {
+    let b = fs::read(p).expect("r");
+    let end = b.len() - 32;
+    let mut body = b[..end].to_vec();
+    body[60] ^= 0xFF;
+    body.extend_from_slice(&sigil::sha256(&body));
+    fs::write(p, body).expect("w");
+}
+
+fn fixture_sha() -> [u8; 32] {
+    sigil::sha256(&fs::read(mark()).expect("r"))
+}
+
+fn rebuilt_matches(d: &Path, name: &str) {
+    let got = fs::read(d.join(name)).expect("rebuilt");
+    assert_eq!(sigil::sha256(&got), fixture_sha());
+    assert_eq!(got, fs::read(mark()).expect("r"));
+}
+
+fn have_of_needed(s: &str) -> Option<(u32, u32)> {
+    let rest = s.split("have ").nth(1)?;
+    let (have, rest) = rest.split_once(" of ")?;
+    let needed = rest.split_whitespace().next()?;
+    Some((have.parse().ok()?, needed.parse().ok()?))
+}
+
+fn report_have_needed(line: &str) -> Option<(u32, u32)> {
+    let part = line.split_whitespace().nth(3)?;
+    let (h, n) = part.split_once('/')?;
+    Some((h.parse().ok()?, n.parse().ok()?))
+}
+
+fn json_usize(j: &str, key: &str) -> usize {
+    let pat = format!("\"{key}\":");
+    let rest = j.split(&pat).nth(1).unwrap_or("");
+    rest.chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .unwrap_or(usize::MAX)
+}
+
+/// mixedpoison holds honest partial `a` plus forged copies of those packets named
+/// `000-*` so they sort first. Pooling with honest `b` must still rebuild.
+#[test]
+fn forged_duplicates_named_first_do_not_hide_honest_packets() {
+    let d = scratch("mixedpoison");
+    let (a, b, _c) = three_partials(&d);
+    let mixed = d.join("mixedpoison");
+    fs::create_dir_all(&mixed).expect("mkdir");
+    for p in rq(&a) {
+        fs::copy(&p, mixed.join(p.file_name().unwrap())).expect("cp");
+    }
+    for (i, p) in rq(&a).iter().enumerate() {
+        let forged = mixed.join(format!("000-{i}.mana"));
+        fs::copy(p, &forged).expect("cp");
+        forge(&forged);
+    }
+
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            mixed.to_str().unwrap(),
+            b.to_str().unwrap(),
+            "-o",
+            "mixed.sg1",
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    rebuilt_matches(&d, "mixed.sg1");
+
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            "--report",
+            mixed.to_str().unwrap(),
+            b.to_str().unwrap(),
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let line = String::from_utf8_lossy(&o.stdout);
+    assert!(line.starts_with("SGNAK1 "), "{line}");
+    // After a verified rebuild the report may say 6/6; it must not claim that
+    // while the counted symbols are unverified.
+    if let Some((have, needed)) = report_have_needed(line.trim()) {
+        if have == needed {
+            rebuilt_matches(&d, "mixed.sg1");
+        }
+    }
+}
+
+/// Two folders of forged copies plus honest `a` and `b` must rebuild.
+#[test]
+fn two_forged_folders_plus_honest_partials_rebuild() {
+    let d = scratch("twoforge");
+    let (a, b, _c) = three_partials(&d);
+    let fa = d.join("forge-a");
+    let fb = d.join("forge-b");
+    fs::create_dir_all(&fa).expect("mkdir");
+    fs::create_dir_all(&fb).expect("mkdir");
+    for (i, p) in rq(&a).iter().enumerate() {
+        let dst = fa.join(format!("000-{i}.mana"));
+        fs::copy(p, &dst).expect("cp");
+        forge(&dst);
+    }
+    for (i, p) in rq(&b).iter().enumerate() {
+        let dst = fb.join(format!("000-{i}.mana"));
+        fs::copy(p, &dst).expect("cp");
+        forge(&dst);
+    }
+
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            fa.to_str().unwrap(),
+            fb.to_str().unwrap(),
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+            "-o",
+            "twoforge.sg1",
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    rebuilt_matches(&d, "twoforge.sg1");
+}
+
+/// A complete set of forged packets must not make --report / --partial claim 6/6
+/// or 0 more needed.
+#[test]
+fn report_and_partial_do_not_claim_complete_when_object_check_fails() {
+    let d = scratch("forged-complete");
+    rain(&d, "2");
+    let forged = d.join("forged");
+    fs::create_dir_all(&forged).expect("mkdir");
+    for (i, p) in rq(&d.join("rain")).iter().take(6).enumerate() {
+        let dst = forged.join(format!("p-{i}.mana"));
+        fs::copy(p, &dst).expect("cp");
+        forge(&dst);
+    }
+    let empty = d.join("empty-b");
+    fs::create_dir_all(&empty).expect("mkdir");
+
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            forged.to_str().unwrap(),
+            empty.to_str().unwrap(),
+            "-o",
+            "bad.sg1",
+        ],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!d.join("bad.sg1").exists());
+
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            "--report",
+            forged.to_str().unwrap(),
+            empty.to_str().unwrap(),
+        ],
+    );
+    let line = String::from_utf8_lossy(&o.stdout);
+    if o.status.success() {
+        let (have, needed) = report_have_needed(line.trim()).expect(&line);
+        assert!(
+            have < needed,
+            "unverified forged symbols must not report {have}/{needed}: {line}"
+        );
+    }
+
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            forged.to_str().unwrap(),
+            empty.to_str().unwrap(),
+            "-o",
+            "badp.sg1",
+            "--partial",
+        ],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    let receipt = fs::read_to_string(d.join("badp.sg1.partial.json")).expect("receipt");
+    assert!(
+        !receipt.contains("\"packets_more\":0")
+            || receipt.contains("\"packets_verified\":false")
+            || receipt.contains("unverified")
+            || receipt.contains("failed"),
+        "partial must not claim 0 more needed for unverified symbols: {receipt}"
+    );
+}
+
+/// Short-pool stderr, --report and --partial must name the same full-pool count.
+#[test]
+fn short_pool_stderr_report_and_partial_agree_on_counts() {
+    let d = scratch("short-agree");
+    let (a, _b, c) = three_partials(&d);
+
+    let o = sigil(
+        &d,
+        &["gather", a.to_str().unwrap(), "gone-b", "-o", "short.sg1"],
+    );
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    let err = text(&o);
+    let (have, needed) = have_of_needed(&err).expect(&err);
+    assert_eq!((have, needed), (3, 6), "{err}");
+
+    let o = sigil(&d, &["gather", "--report", a.to_str().unwrap(), "gone-b"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let line = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(report_have_needed(line.trim()), Some((3, 6)), "{line}");
+
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            a.to_str().unwrap(),
+            "gone-b",
+            "-o",
+            "p.sg1",
+            "--partial",
+        ],
+    );
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    let receipt = fs::read_to_string(d.join("p.sg1.partial.json")).expect("receipt");
+    assert!(receipt.contains("\"packets_accepted\":3"), "{receipt}");
+    assert!(receipt.contains("\"packets_needed\":6"), "{receipt}");
+
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            a.to_str().unwrap(),
+            c.to_str().unwrap(),
+            "-o",
+            "ac.sg1",
+        ],
+    );
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    let err = text(&o);
+    let (have, needed) = have_of_needed(&err).expect(&err);
+    assert_eq!((have, needed), (5, 6), "{err}");
+
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            "--report",
+            a.to_str().unwrap(),
+            c.to_str().unwrap(),
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let line = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(report_have_needed(line.trim()), Some((5, 6)), "{line}");
+
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            a.to_str().unwrap(),
+            c.to_str().unwrap(),
+            "-o",
+            "acp.sg1",
+            "--partial",
+        ],
+    );
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    let receipt = fs::read_to_string(d.join("acp.sg1.partial.json")).expect("receipt");
+    assert!(receipt.contains("\"packets_accepted\":5"), "{receipt}");
+}
+
+fn poison_folder(d: &Path) -> PathBuf {
+    let poison = d.join("poison");
+    fs::create_dir_all(&poison).expect("mkdir");
+    fs::write(poison.join("junk.mana"), b"not a packet").expect("w");
+    fs::write(d.join("other.bin"), vec![9u8; 4000]).expect("w");
+    assert!(sigil(d, &["seal", "other.bin", "-o", "other.sg1"])
+        .status
+        .success());
+    assert!(sigil(d, &["deluge", "other.sg1", "--channel", "-o", "of"])
+        .status
+        .success());
+    for (i, p) in rq(&d.join("of")).iter().enumerate() {
+        fs::copy(p, poison.join(format!("zz-foreign-{i}.mana"))).expect("cp");
+    }
+    poison
+}
+
+fn forgeonly_folder(d: &Path, a: &Path) -> PathBuf {
+    let forgeonly = d.join("forgeonly");
+    fs::create_dir_all(&forgeonly).expect("mkdir");
+    for (i, p) in rq(a).iter().enumerate() {
+        let dst = forgeonly.join(format!("000-{i}.mana"));
+        fs::copy(p, &dst).expect("cp");
+        forge(&dst);
+    }
+    forgeonly
+}
+
+fn assert_json_matches_human(d: &Path, sources: &[&str], out: &str) {
+    let mut human_args = vec!["gather"];
+    human_args.extend_from_slice(sources);
+    human_args.extend_from_slice(&["-o", out]);
+    let human = sigil(d, &human_args);
+    assert!(human.status.success(), "{}", text(&human));
+    let summary = text(&human);
+    let used_h = summary
+        .split(" used, ")
+        .next()
+        .and_then(|s| s.rsplit(' ').next())
+        .and_then(|s| s.parse::<usize>().ok());
+    let skipped_h = summary
+        .split(" used, ")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse::<usize>().ok());
+
+    let json_out = format!("{out}.json.sg1");
+    let mut json_args = vec!["gather"];
+    json_args.extend_from_slice(sources);
+    json_args.extend_from_slice(&["-o", &json_out, "--json"]);
+    let o = sigil(d, &json_args);
+    assert!(o.status.success(), "{}", text(&o));
+    let j = json_line(&o);
+    let used = json_usize(&j, "sources_used");
+    let skipped = json_usize(&j, "sources_skipped");
+    if let (Some(uh), Some(sh)) = (used_h, skipped_h) {
+        assert_eq!(used, uh, "json {j} vs human {summary}");
+        assert_eq!(skipped, sh, "json {j} vs human {summary}");
+    }
+    assert_eq!(used + skipped, sources.len(), "{j}");
+    assert!(
+        used < sources.len(),
+        "poisoned source must not count as used: {j}"
+    );
+}
+
+#[test]
+fn json_sources_used_matches_human_summary_on_poisoned_source() {
+    let d = scratch("json-used");
+    let (a, b, _c) = three_partials(&d);
+    let poison = poison_folder(&d);
+    assert_json_matches_human(
+        &d,
+        &[
+            poison.to_str().unwrap(),
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+        ],
+        "poison-ab.sg1",
+    );
+
+    let forgeonly = forgeonly_folder(&d, &a);
+    assert_json_matches_human(
+        &d,
+        &[
+            forgeonly.to_str().unwrap(),
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+        ],
+        "forge-ab.sg1",
+    );
+}
+
+#[test]
+fn unreadable_piece_folder_is_skipped_not_used() {
+    let d = scratch("punread");
+    fs::write(d.join("f.bin"), vec![3u8; 8000]).expect("w");
+    assert!(sigil(&d, &["seal", "f.bin", "-o", "f.sg1"])
+        .status
+        .success());
+    assert!(sigil(&d, &["scatter", "f.sg1", "-o", "pcs"])
+        .status
+        .success());
+    let pcs: Vec<_> = fs::read_dir(d.join("pcs"))
+        .expect("ls")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("sgp"))
+        .collect();
+    fs::create_dir_all(d.join("p1")).expect("mkdir");
+    fs::create_dir_all(d.join("p2")).expect("mkdir");
+    let mid = pcs.len() / 2;
+    for p in pcs.iter().take(mid) {
+        fs::copy(p, d.join("p1").join(p.file_name().unwrap())).expect("cp");
+    }
+    for p in pcs.iter().skip(mid) {
+        fs::copy(p, d.join("p2").join(p.file_name().unwrap())).expect("cp");
+    }
+    let unread = d.join("punread");
+    fs::create_dir_all(&unread).expect("mkdir");
+    for p in pcs.iter().take(2) {
+        fs::copy(p, unread.join(p.file_name().unwrap())).expect("cp");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&unread, fs::Permissions::from_mode(0o000)).expect("chmod");
+        let o = sigil(
+            &d,
+            &[
+                "gather",
+                unread.to_str().unwrap(),
+                "p1",
+                "p2",
+                "-o",
+                "punread.sg1",
+            ],
+        );
+        let human = text(&o);
+        let json = sigil(
+            &d,
+            &[
+                "gather",
+                unread.to_str().unwrap(),
+                "p1",
+                "p2",
+                "-o",
+                "punread-j.sg1",
+                "--json",
+            ],
+        );
+        let _ = fs::set_permissions(&unread, fs::Permissions::from_mode(0o700));
+        assert!(o.status.success(), "{human}");
+        assert!(
+            !human.contains("used ")
+                || !human
+                    .lines()
+                    .any(|l| l.contains("used") && l.contains("punread")),
+            "unreadable folder must not be labeled used: {human}"
+        );
+        assert!(
+            human.contains("skipped") && human.contains("punread"),
+            "unreadable folder must be reported skipped: {human}"
+        );
+        assert!(json.status.success(), "{}", text(&json));
+        let j = json_line(&json);
+        assert!(
+            json_usize(&j, "sources_skipped") >= 1,
+            "json must count the unreadable folder as skipped: {j}"
+        );
+        assert_eq!(
+            json_usize(&j, "sources_used") + json_usize(&j, "sources_skipped"),
+            3,
+            "{j}"
+        );
+    }
+}
+
+#[test]
+fn sources_file_strips_doubled_utf8_bom() {
+    let d = scratch("bom2");
+    let (a, b, _c) = three_partials(&d);
+    let mut list = Vec::from(&b"\xef\xbb\xbf\xef\xbb\xbf"[..]);
+    list.extend_from_slice(a.to_str().unwrap().as_bytes());
+    list.extend_from_slice(b"\n");
+    list.extend_from_slice(b.to_str().unwrap().as_bytes());
+    list.extend_from_slice(b"\n");
+    fs::write(d.join("sources.txt"), list).expect("w");
+    // INPUT is a missing path so a rebuild depends on both listed folders.
+    // A leftover BOM on the first listed path would skip `a` and leave the pool short.
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            "missing-input",
+            "--sources",
+            "sources.txt",
+            "-o",
+            "bom2.sg1",
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    rebuilt_matches(&d, "bom2.sg1");
+}
+
+#[test]
+fn missing_sources_file_names_the_path() {
+    let d = scratch("nosrc");
+    let (a, _b, _c) = three_partials(&d);
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            a.to_str().unwrap(),
+            "--sources",
+            "no-such-sources.txt",
+            "-o",
+            "nosrc.sg1",
+        ],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    let err = text(&o);
+    assert!(
+        err.contains("no-such-sources.txt"),
+        "missing --sources file must name the path: {err}"
+    );
+    assert!(
+        err.to_lowercase().contains("sources")
+            || err.to_lowercase().contains("cannot read")
+            || err.to_lowercase().contains("not found"),
+        "plain-language error expected: {err}"
+    );
+}

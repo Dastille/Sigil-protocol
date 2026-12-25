@@ -3366,7 +3366,7 @@ fn gather_partial_pool(
             sigil::fountain_progress(input)
         };
         format!(
-            ",\"partial\":true,\"kind\":\"fountain\",\"packets_accepted\":{},\"packets_usable\":{},\"packets_needed\":{},\"packets_more\":{},\"blocks\":{},\"damaged_files\":{},\"stray_files\":{},\"duplicates\":{},\"report\":{},\"artifact\":null",
+            ",\"partial\":true,\"kind\":\"fountain\",\"packets_accepted\":{},\"packets_usable\":{},\"packets_needed\":{},\"packets_more\":{},\"blocks\":{},\"damaged_files\":{},\"stray_files\":{},\"duplicates\":{},\"packets_verified\":{},\"report\":{},\"artifact\":null",
             p.packets_accepted,
             p.usable,
             p.needed,
@@ -3375,6 +3375,7 @@ fn gather_partial_pool(
             p.damaged,
             p.stray,
             p.duplicates,
+            p.verified,
             p.report.as_deref().map(jq).unwrap_or_else(|| "null".into()),
         )
     } else {
@@ -4761,16 +4762,16 @@ fn gather_fountain_noted(
     Ok((data, rep))
 }
 
-/// Read `--sources FILE`: UTF-8, optional BOM, `#` comments and blank lines ignored.
+/// Read `--sources FILE`: UTF-8, leading BOMs, `#` comments and blank lines ignored.
 fn read_sources_file(path: &Path) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
-    let mut bytes = fs::read(path)?;
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        bytes.drain(..3);
-    }
-    let text = String::from_utf8(bytes).map_err(|_| "sources file is not UTF-8")?;
+    let bytes = fs::read(path)
+        .map_err(|e| format!("cannot read --sources file {}: {e}", path.display()))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| format!("sources file {} is not UTF-8", path.display()))?;
+    let text = text.trim_start_matches('\u{feff}');
     let mut out = Vec::new();
     for line in text.lines() {
-        let t = line.trim();
+        let t = line.trim().trim_start_matches('\u{feff}');
         if t.is_empty() || t.starts_with('#') {
             continue;
         }
@@ -4868,12 +4869,22 @@ fn say_pool_summary(sources: &[&Path], fountain: bool) {
             return;
         }
     }
-    say!("sources: {} tried", sources.len());
-    for p in sources {
-        if p.exists() {
-            say!("  used {}", p.display());
+    let outcomes = sigil::piece_pool_outcomes(sources);
+    let used = outcomes.iter().filter(|s| s.used).count();
+    let skipped = outcomes.len().saturating_sub(used);
+    say!(
+        "sources: {} tried, {used} used, {skipped} skipped",
+        outcomes.len()
+    );
+    for s in &outcomes {
+        if s.used {
+            say!("  used {}", s.path.display());
         } else {
-            say!("  skipped {}: not found", p.display());
+            let why = s
+                .error_if_skipped
+                .as_deref()
+                .unwrap_or("no accepted pieces");
+            say!("  skipped {}: {why}", s.path.display());
         }
     }
 }
@@ -4882,20 +4893,21 @@ fn note_pool_json(sources: &[&Path], fountain: bool) {
     if !json_on() {
         return;
     }
-    if fountain {
-        let (_, outcomes) = sigil::fountain_progress_pool(sources);
-        let used = outcomes
-            .iter()
-            .filter(|s| s.error_if_skipped.is_none())
-            .count();
-        json_extra(&format!(
-            ",\"sources_tried\":{},\"sources_used\":{used},\"sources_skipped\":{}",
-            outcomes.len(),
-            outcomes.len().saturating_sub(used)
-        ));
-        return;
-    }
-    json_extra(&format!(",\"sources_tried\":{}", sources.len()));
+    let outcomes = if fountain {
+        if let Ok((_, pool)) = sigil::gather_fountain_pool(sources) {
+            pool.sources
+        } else {
+            sigil::fountain_progress_pool(sources).1
+        }
+    } else {
+        sigil::piece_pool_outcomes(sources)
+    };
+    let used = outcomes.iter().filter(|s| s.used).count();
+    json_extra(&format!(
+        ",\"sources_tried\":{},\"sources_used\":{used},\"sources_skipped\":{}",
+        outcomes.len(),
+        outcomes.len().saturating_sub(used)
+    ));
 }
 
 /// An error that carries its own exit code and "What you can try" lines (printed after
