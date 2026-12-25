@@ -348,6 +348,13 @@ fn read_candidate(path: &Path, file: String) -> Result<Option<Candidate>> {
 fn scan_dirs(dirs: &[&Path]) -> Result<ScanResult> {
     let mut cands: Vec<Candidate> = Vec::new();
     for dir in dirs {
+        crate::repair_ctl::check()?;
+        if dir.is_file() {
+            if let Some(c) = read_candidate(dir, dir.display().to_string())? {
+                cands.push(c);
+            }
+            continue;
+        }
         let rd = match fs::read_dir(dir) {
             Ok(rd) => rd,
             Err(_) => continue,
@@ -1028,7 +1035,8 @@ pub fn gather(dir: &Path) -> Result<Vec<u8>> {
     gather_dirs(&[dir])
 }
 
-/// Rebuild a healthy .sg1 from pieces spread across several folders.
+/// Rebuild a healthy .sg1 from pieces spread across several folders or piece files.
+/// A missing or unreadable folder is skipped; pieces from the rest are pooled.
 pub fn gather_dirs(dirs: &[&Path]) -> Result<Vec<u8>> {
     let (shards, k, n, map, _parts) = scan_dirs(dirs)?;
     let (h, _, _) = locate_header(&map)?;

@@ -919,6 +919,599 @@ pub fn is_fountain_dir(dir: &Path) -> bool {
         .any(|e| crate::fountain::is_packet_file(&e.path()))
 }
 
+/// True when `path` is a Channel folder or a single `.mana` packet file.
+pub fn is_fountain_path(path: &Path) -> bool {
+    is_packet_file(path) || is_fountain_dir(path)
+}
+
+/// What one source contributed to a Channel pool.
+#[derive(Debug, Clone)]
+pub struct SourceOutcome {
+    /// Path as given.
+    pub path: PathBuf,
+    /// True when this source supplied at least one accepted packet of the rebuilt object.
+    pub used: bool,
+    /// Distinct packets of the chosen object taken from this source.
+    pub packets_accepted: usize,
+    /// Packet files from this source that were damaged, stray, unreadable, or duplicate.
+    pub packets_rejected: usize,
+    /// Why the whole source was skipped, if it was unreachable, empty, or unreadable.
+    pub error_if_skipped: Option<String>,
+}
+
+/// Gather result plus per-source outcomes for a Channel pool.
+#[derive(Debug, Clone)]
+pub struct FountainPool {
+    /// Combined packet report (same fields as a single-folder gather).
+    pub report: FountainReport,
+    /// One entry per source, in the order given.
+    pub sources: Vec<SourceOutcome>,
+}
+
+/// One parsed packet tagged with the source it came from.
+struct PoolPacket {
+    path: PathBuf,
+    parsed: Parsed,
+    source: usize,
+}
+
+fn skip_outcome(path: &Path, why: String) -> SourceOutcome {
+    SourceOutcome {
+        path: path.to_path_buf(),
+        used: false,
+        packets_accepted: 0,
+        packets_rejected: 0,
+        error_if_skipped: Some(why),
+    }
+}
+
+/// Packet files held by one source: every `.mana` in a folder, or the file itself.
+fn packet_files_of(path: &Path) -> std::result::Result<Vec<PathBuf>, String> {
+    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        let mut files: Vec<PathBuf> = fs::read_dir(path)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| is_packet_file(p))
+            .collect();
+        files.sort();
+        Ok(files)
+    } else if meta.is_file() {
+        Ok(vec![path.to_path_buf()])
+    } else {
+        Err("not a file or folder".into())
+    }
+}
+
+fn read_pool_sources(
+    sources: &[&Path],
+) -> Result<(Vec<PoolPacket>, Vec<SourceOutcome>, FountainReport)> {
+    let mut parsed = Vec::new();
+    let mut outcomes = Vec::with_capacity(sources.len());
+    let mut rep = FountainReport::default();
+    for (si, src) in sources.iter().enumerate() {
+        crate::repair_ctl::check()?;
+        let files = match packet_files_of(src) {
+            Ok(f) => f,
+            Err(why) => {
+                outcomes.push(skip_outcome(src, why));
+                continue;
+            }
+        };
+        if files.is_empty() {
+            outcomes.push(skip_outcome(
+                src,
+                "no Channel mana (.mana files) here".into(),
+            ));
+            continue;
+        }
+        let mut outcome = SourceOutcome {
+            path: (*src).to_path_buf(),
+            used: false,
+            packets_accepted: 0,
+            packets_rejected: 0,
+            error_if_skipped: None,
+        };
+        let mut any_parsed = false;
+        for p in files {
+            crate::repair_ctl::check()?;
+            match fs::read(&p) {
+                Ok(b) => match parse_packet(&b) {
+                    Ok(x) => {
+                        any_parsed = true;
+                        parsed.push(PoolPacket {
+                            path: p,
+                            parsed: x,
+                            source: si,
+                        });
+                    }
+                    Err(why) => {
+                        outcome.packets_rejected += 1;
+                        rep.bad.push((p, why));
+                    }
+                },
+                Err(e) => {
+                    outcome.packets_rejected += 1;
+                    rep.bad.push((p, e.to_string()));
+                }
+            }
+        }
+        if !any_parsed {
+            outcome.error_if_skipped = Some("no usable Channel mana here".into());
+        }
+        outcomes.push(outcome);
+    }
+    Ok((parsed, outcomes, rep))
+}
+
+fn object_keys(parsed: &[PoolPacket]) -> Vec<([u8; 12], Option<[u8; 32]>)> {
+    let mut v2: BTreeMap<([u8; 12], [u8; 32]), usize> = BTreeMap::new();
+    let mut v1: BTreeMap<[u8; 12], usize> = BTreeMap::new();
+    for x in parsed {
+        match x.parsed.object {
+            Some(o) => *v2.entry((x.parsed.cfg, o)).or_default() += 1,
+            None => *v1.entry(x.parsed.cfg).or_default() += 1,
+        }
+    }
+    let mut keys: Vec<([u8; 12], Option<[u8; 32]>)> =
+        v2.keys().map(|(c, o)| (*c, Some(*o))).collect();
+    for cfg in v1.keys() {
+        if !v2.keys().any(|(c, _)| c == cfg) {
+            keys.push((*cfg, None));
+        }
+    }
+    keys
+}
+
+fn packets_for_object(
+    parsed: &[PoolPacket],
+    chosen: ([u8; 12], Option<[u8; 32]>),
+    skip_source: Option<usize>,
+) -> Vec<&PoolPacket> {
+    let mut ordered = Vec::new();
+    let mut v1_tail = Vec::new();
+    for x in parsed {
+        if skip_source == Some(x.source) {
+            continue;
+        }
+        if x.parsed.cfg != chosen.0 {
+            continue;
+        }
+        match (x.parsed.object, chosen.1) {
+            (Some(o), Some(c)) if o == c => ordered.push(x),
+            (Some(_), _) => {}
+            (None, _) => v1_tail.push(x),
+        }
+    }
+    ordered.extend(v1_tail);
+    ordered
+}
+
+/// Successful decode of one object from a packet list.
+struct DecodedObject {
+    data: Vec<u8>,
+    needed: u32,
+    packets: usize,
+    duplicates: usize,
+}
+
+fn decode_chosen(
+    chosen: ([u8; 12], Option<[u8; 32]>),
+    ordered: &[&PoolPacket],
+) -> Result<DecodedObject> {
+    let oti = ObjectTransmissionInformation::deserialize(&chosen.0);
+    let sizes = block_sizes(&oti).ok_or_else(|| err("unusable transmission parameters"))?;
+    let needed: u32 = sizes.iter().sum();
+    let mut seen: HashSet<(u8, u32)> = HashSet::new();
+    let mut have = vec![0u32; sizes.len()];
+    let mut uniq: Vec<&PoolPacket> = Vec::with_capacity(ordered.len());
+    let mut duplicates = 0usize;
+    for pkt in ordered {
+        crate::repair_ctl::check()?;
+        let id = pkt.parsed.pkt.payload_id();
+        if seen.insert((id.source_block_number(), id.encoding_symbol_id())) {
+            have[usize::from(id.source_block_number())] += 1;
+            uniq.push(*pkt);
+        } else {
+            duplicates += 1;
+        }
+    }
+    let mut dec = Decoder::new(oti);
+    let mut out = None;
+    for pkt in &uniq {
+        crate::repair_ctl::check()?;
+        if let Some(data) = dec.decode(pkt.parsed.pkt.clone()) {
+            out = Some(data);
+            break;
+        }
+    }
+    let Some(data) = out else {
+        let usable: u32 = have.iter().zip(&sizes).map(|(h, k)| (*h).min(*k)).sum();
+        let more: u32 = have
+            .iter()
+            .zip(&sizes)
+            .map(|(h, k)| k.saturating_sub(*h))
+            .sum();
+        return Err(err(if more > 0 {
+            format!(
+                "{MANA_SHORT}: have {usable} of {needed} needed, need {more} more (keep raining)"
+            )
+        } else {
+            format!(
+                "{MANA_SHORT}: have {} for {needed} needed; RaptorQ sometimes needs 1-2 extra, keep raining",
+                uniq.len()
+            )
+        }));
+    };
+    if let Some(want) = chosen.1 {
+        let got: [u8; 32] = Sha256::digest(&data).into();
+        if got != want {
+            return Err(err(
+                "rebuilt bytes do not match the packets' object SHA-256 (forged or mixed packets); nothing written",
+            ));
+        }
+    }
+    Ok(DecodedObject {
+        data,
+        needed,
+        packets: uniq.len(),
+        duplicates,
+    })
+}
+
+fn sources_holding(parsed: &[PoolPacket], chosen: ([u8; 12], Option<[u8; 32]>)) -> usize {
+    let mut seen = HashSet::new();
+    for x in parsed {
+        if x.parsed.cfg != chosen.0 {
+            continue;
+        }
+        let matches = match (x.parsed.object, chosen.1) {
+            (Some(o), Some(c)) => o == c,
+            (None, _) => true,
+            (Some(_), None) => false,
+        };
+        if matches {
+            seen.insert(x.source);
+        }
+    }
+    seen.len()
+}
+
+fn fill_outcomes(
+    parsed: &[PoolPacket],
+    chosen: ([u8; 12], Option<[u8; 32]>),
+    skip_source: Option<usize>,
+    keep_only: Option<usize>,
+    outcomes: &mut [SourceOutcome],
+    stray_rep: &mut FountainReport,
+) {
+    let mut seen: HashSet<(u8, u32)> = HashSet::new();
+    for x in parsed {
+        if skip_source == Some(x.source) || keep_only.is_some_and(|k| k != x.source) {
+            if let Some(o) = outcomes.get_mut(x.source) {
+                o.packets_rejected += 1;
+            }
+            continue;
+        }
+        let of_object = x.parsed.cfg == chosen.0
+            && match (x.parsed.object, chosen.1) {
+                (Some(obj), Some(c)) => obj == c,
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+        if !of_object {
+            if let Some(o) = outcomes.get_mut(x.source) {
+                o.packets_rejected += 1;
+            }
+            stray_rep.stray.push(x.path.clone());
+            continue;
+        }
+        let id = x.parsed.pkt.payload_id();
+        if seen.insert((id.source_block_number(), id.encoding_symbol_id())) {
+            if let Some(o) = outcomes.get_mut(x.source) {
+                o.packets_accepted += 1;
+                o.used = true;
+            }
+        } else if let Some(o) = outcomes.get_mut(x.source) {
+            o.packets_rejected += 1;
+        }
+    }
+    for o in outcomes.iter_mut() {
+        if !o.used
+            && o.error_if_skipped.is_none()
+            && o.packets_accepted == 0
+            && o.packets_rejected > 0
+        {
+            o.error_if_skipped = Some("no accepted packets of the rebuilt file".into());
+        }
+    }
+}
+
+/// Pool Channel packets from several folders or files and rebuild the `.sg1`.
+///
+/// A missing, empty, unreadable, or junk-only source is skipped; valid packets from
+/// the rest are pooled. Forged packets that fail the object SHA-256 are routed
+/// around by retrying without each source in turn. Nothing is returned unless the
+/// rebuilt bytes match the object SHA-256.
+pub fn gather_fountain_pool(sources: &[&Path]) -> Result<(Vec<u8>, FountainPool)> {
+    if sources.is_empty() {
+        return Err(err("no Channel sources given"));
+    }
+    if sources.len() == 1 && sources[0].is_dir() {
+        let (data, report) = gather_fountain_report(sources[0])?;
+        let used = report.packets > 0;
+        return Ok((
+            data,
+            FountainPool {
+                sources: vec![SourceOutcome {
+                    path: sources[0].to_path_buf(),
+                    used,
+                    packets_accepted: report.packets,
+                    packets_rejected: report.bad.len() + report.stray.len() + report.duplicates,
+                    error_if_skipped: None,
+                }],
+                report,
+            },
+        ));
+    }
+    let (parsed, mut outcomes, mut rep) = read_pool_sources(sources)?;
+    if parsed.is_empty() {
+        let skipped: Vec<String> = outcomes
+            .iter()
+            .filter_map(|o| {
+                o.error_if_skipped
+                    .as_ref()
+                    .map(|e| format!("{}: {e}", o.path.display()))
+            })
+            .collect();
+        return Err(err(if skipped.is_empty() {
+            format!("{MANA_SHORT}: no usable Channel mana in any source")
+        } else {
+            format!(
+                "{MANA_SHORT}: no usable Channel mana in any source ({})",
+                skipped.join("; ")
+            )
+        }));
+    }
+    let keys = object_keys(&parsed);
+    let mut wins: Vec<PoolWin> = Vec::new();
+    let mut last_short: Option<crate::Error> = None;
+    for chosen in &keys {
+        crate::repair_ctl::check()?;
+        let mut attempts: Vec<(Option<usize>, Option<usize>)> = vec![(None, None)];
+        for si in 0..sources.len() {
+            attempts.push((Some(si), None));
+        }
+        for keep in 0..sources.len() {
+            attempts.push((None, Some(keep)));
+        }
+        for (skip, keep) in attempts {
+            let ordered: Vec<&PoolPacket> = packets_for_object(&parsed, *chosen, skip)
+                .into_iter()
+                .filter(|p| keep.is_none_or(|k| p.source == k))
+                .collect();
+            match decode_chosen(*chosen, &ordered) {
+                Ok(decoded) => {
+                    let held = if keep.is_some() {
+                        1
+                    } else {
+                        sources_holding(&parsed, *chosen)
+                            .saturating_sub(usize::from(skip.is_some()))
+                    };
+                    wins.push(PoolWin {
+                        data: decoded.data,
+                        chosen: *chosen,
+                        skip,
+                        keep,
+                        held: held.max(1),
+                        packets: decoded.packets,
+                        needed: decoded.needed,
+                        duplicates: decoded.duplicates,
+                    });
+                    break;
+                }
+                Err(e) => last_short = Some(e),
+            }
+        }
+    }
+    if wins.is_empty() {
+        return Err(last_short.unwrap_or_else(|| {
+            err(format!(
+                "{MANA_SHORT}: pooled sources do not hold enough valid packets"
+            ))
+        }));
+    }
+    wins.sort_by(|a, b| b.held.cmp(&a.held).then(b.packets.cmp(&a.packets)));
+    if wins.len() >= 2 && wins[0].held == wins[1].held && wins[0].chosen != wins[1].chosen {
+        return Err(mixed_complete_err(wins.len()));
+    }
+    let win = wins.remove(0);
+    fill_outcomes(
+        &parsed,
+        win.chosen,
+        win.skip,
+        win.keep,
+        &mut outcomes,
+        &mut rep,
+    );
+    rep.packets = win.packets;
+    rep.needed = win.needed;
+    rep.duplicates = win.duplicates;
+    Ok((
+        win.data,
+        FountainPool {
+            report: rep,
+            sources: outcomes,
+        },
+    ))
+}
+
+struct PoolWin {
+    data: Vec<u8>,
+    chosen: ([u8; 12], Option<[u8; 32]>),
+    skip: Option<usize>,
+    keep: Option<usize>,
+    held: usize,
+    packets: usize,
+    needed: u32,
+    duplicates: usize,
+}
+
+fn pool_collected(sources: &[&Path]) -> Result<(Collected, Vec<SourceOutcome>)> {
+    let (parsed, outcomes, mut rep) = read_pool_sources(sources)?;
+    if parsed.is_empty() {
+        return Err(err(format!(
+            "{MANA_SHORT}: no usable Channel mana in any source"
+        )));
+    }
+    let keys = object_keys(&parsed);
+    let chosen = keys
+        .iter()
+        .copied()
+        .max_by_key(|k| {
+            (
+                sources_holding(&parsed, *k),
+                packets_for_object(&parsed, *k, None).len(),
+            )
+        })
+        .ok_or_else(|| err("no Channel mana (.mana files) here"))?;
+    let ordered_pkts = packets_for_object(&parsed, chosen, None);
+    let oti = ObjectTransmissionInformation::deserialize(&chosen.0);
+    let sizes = block_sizes(&oti).ok_or_else(|| err("unusable transmission parameters"))?;
+    rep.needed = sizes.iter().sum();
+    let mut seen: HashSet<(u8, u32)> = HashSet::new();
+    let mut have = vec![0u32; sizes.len()];
+    let mut uniq = Vec::new();
+    for pkt in &ordered_pkts {
+        let id = pkt.parsed.pkt.payload_id();
+        if seen.insert((id.source_block_number(), id.encoding_symbol_id())) {
+            have[usize::from(id.source_block_number())] += 1;
+            uniq.push(pkt.parsed.pkt.clone());
+        } else {
+            rep.duplicates += 1;
+        }
+    }
+    for x in &parsed {
+        let of_object = x.parsed.cfg == chosen.0
+            && match (x.parsed.object, chosen.1) {
+                (Some(obj), Some(c)) => obj == c,
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+        if !of_object {
+            rep.stray.push(x.path.clone());
+        }
+    }
+    let dummy: Vec<(PathBuf, Parsed)> = parsed
+        .iter()
+        .map(|x| {
+            (
+                x.path.clone(),
+                Parsed {
+                    cfg: x.parsed.cfg,
+                    object: x.parsed.object,
+                    pkt: x.parsed.pkt.clone(),
+                },
+            )
+        })
+        .collect();
+    Ok((
+        Collected {
+            complete: complete_file_count(&dummy),
+            rep,
+            chosen,
+            sizes,
+            have,
+            uniq,
+        },
+        outcomes,
+    ))
+}
+
+/// Combined `gather --partial` progress across a Channel pool. Unreachable sources
+/// count as skipped, not as progress.
+pub fn fountain_progress_pool(sources: &[&Path]) -> (FountainProgress, Vec<SourceOutcome>) {
+    if sources.len() == 1 {
+        return (
+            fountain_progress(sources[0]),
+            vec![SourceOutcome {
+                path: sources[0].to_path_buf(),
+                used: false,
+                packets_accepted: 0,
+                packets_rejected: 0,
+                error_if_skipped: None,
+            }],
+        );
+    }
+    match pool_collected(sources) {
+        Ok((c, outcomes)) => {
+            let usable: u32 = c.have.iter().zip(&c.sizes).map(|(h, k)| (*h).min(*k)).sum();
+            let more: u32 = c
+                .have
+                .iter()
+                .zip(&c.sizes)
+                .map(|(h, k)| k.saturating_sub(*h))
+                .sum();
+            let report = c.chosen.1.map(|obj| {
+                let need: Vec<u32> = c
+                    .have
+                    .iter()
+                    .zip(&c.sizes)
+                    .map(|(h, k)| k.saturating_sub(*h))
+                    .collect();
+                format_report(&obj, &need, usable, c.rep.needed)
+            });
+            (
+                FountainProgress {
+                    packets_accepted: c.uniq.len(),
+                    usable,
+                    needed: c.rep.needed,
+                    more,
+                    blocks: c.sizes.len(),
+                    damaged: c.rep.bad.len(),
+                    stray: c.rep.stray.len(),
+                    duplicates: c.rep.duplicates,
+                    report,
+                },
+                outcomes,
+            )
+        }
+        Err(_) => (
+            FountainProgress::default(),
+            sources
+                .iter()
+                .map(|p| skip_outcome(p, "unreachable or empty".into()))
+                .collect(),
+        ),
+    }
+}
+
+/// `gather --report` across a Channel pool: one SGNAK1 line for the pooled packets.
+pub fn receiver_report_pool(sources: &[&Path]) -> Result<String> {
+    if sources.len() == 1 {
+        return receiver_report(sources[0]);
+    }
+    let (c, _) = pool_collected(sources)?;
+    if c.complete >= 2 {
+        // Prefer reporting the object held by the most sources (already chosen).
+    }
+    let Some(obj) = c.chosen.1 else {
+        return Err(err(
+            "these are old v1 packets (no object id); --report needs mana from a current `deluge --channel`",
+        ));
+    };
+    let need: Vec<u32> = c
+        .have
+        .iter()
+        .zip(&c.sizes)
+        .map(|(h, k)| k.saturating_sub(*h))
+        .collect();
+    let usable: u32 = c.have.iter().zip(&c.sizes).map(|(h, k)| (*h).min(*k)).sum();
+    let needed: u32 = c.sizes.iter().sum();
+    Ok(format_report(&obj, &need, usable, needed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1375,6 +1968,47 @@ mod tests {
         assert_eq!(rep.stray.len(), 1);
 
         for d in [da, db, mix, mix2] {
+            let _ = fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn pool_partial_sources_and_route_around_a_forged_source() {
+        let m = mark(180_000);
+        let full = scratch("pool-full");
+        deluge_fountain(&m, &full, 2).unwrap();
+        let files = rq_files(&full);
+        let k = files.len() - 2;
+        assert!(k >= 4, "k={k}");
+        let take = k / 2;
+        let a = scratch("pool-a");
+        let b = scratch("pool-b");
+        let poison = scratch("pool-poison");
+        for p in files.iter().take(take) {
+            fs::copy(p, a.join(p.file_name().unwrap())).unwrap();
+        }
+        for p in files.iter().skip(take).take(take) {
+            fs::copy(p, b.join(p.file_name().unwrap())).unwrap();
+        }
+        assert!(gather_fountain(&a).is_err());
+        assert!(gather_fountain(&b).is_err());
+        // Forged packet with a recomputed checksum, plus junk.
+        let victim = files[0].clone();
+        let forged = poison.join("forged.mana");
+        fs::copy(&victim, &forged).unwrap();
+        forge(&forged);
+        fs::write(poison.join("junk.mana"), b"nope").unwrap();
+        let (back, pool) = gather_fountain_pool(&[poison.path(), a.path(), b.path()]).unwrap();
+        assert_eq!(back, m);
+        assert!(pool.sources.iter().any(|s| s.used));
+        assert!(
+            pool.sources
+                .iter()
+                .any(|s| s.path == poison.path() && (s.packets_rejected > 0 || !s.used)),
+            "{:?}",
+            pool.sources
+        );
+        for d in [full, a, b, poison] {
             let _ = fs::remove_dir_all(&d);
         }
     }

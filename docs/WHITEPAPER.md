@@ -237,6 +237,11 @@ Additionally, `scry` and `verify` do not predict repairability: they count good 
 so heavy scattered bit rot is reported "NOT recoverable" even when the deeper repair
 succeeds (`mend --scan` reports the deeper path).
 
+**Multiple untrusted Channel sources.** `sigil gather` may pool mana packets from several
+folders or files. Pooling untrusted sources cannot trick gather into accepting forged bytes:
+per-packet checks plus the full object SHA-256 decide validity. An attacker who controls one
+source can only withhold packets or send junk, which failover routes around.
+
 ## 5. Evaluation
 
 Every number below is measured. The source column names the receipt or test; receipts named

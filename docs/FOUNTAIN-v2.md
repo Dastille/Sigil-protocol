@@ -77,6 +77,11 @@ ESIs 0..K-1 of a block are its source symbols, K and up are repair symbols (sect
 - The per-packet SHA-256 is not keyed: it catches damage, not an attacker. The object SHA-256
   inside each packet is what makes a forgery fail, and it also reveals the channelled file's
   SHA-256 to anyone holding a packet (the file is a `.sg1`; seal it encrypted if that matters).
+- **Multiple untrusted sources.** `sigil gather` can pool Channel packets from several folders
+  or files (`INPUT [EXTRA…]`, `--sources FILE`). Every source is untrusted. Pooling cannot
+  trick gather into accepting forged bytes: each packet still has to pass its own checks, and
+  the rebuilt `.sg1` still has to match the object SHA-256. An attacker who controls one source
+  can only withhold packets or send junk; failover skips that source and rebuilds from the rest.
 
 ## Not claimed here
 

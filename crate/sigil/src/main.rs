@@ -887,8 +887,16 @@ enum Cmd {
     },
     /// Rebuild a .sg1 from a folder of pieces (scatter / deluge / channel); any k of n will do.
     /// A Channel folder with complete mana for more than one file is refused (put each file's packets in its own folder).
+    /// Extra INPUT paths and `--sources` pool packets from several folders or files; a missing
+    /// or junk source is skipped and the rest are tried.
     Gather {
         input: PathBuf,
+        /// More folders or files of pieces or Channel mana, pooled with INPUT
+        #[arg(value_name = "EXTRA_INPUTS")]
+        extra: Vec<PathBuf>,
+        /// Newline-separated list of more source paths (`#` comments and blank lines ignored)
+        #[arg(long, value_name = "FILE")]
+        sources: Option<PathBuf>,
         /// Where to write the rebuilt .sg1 (or, with --open, the original). Needed unless --report
         #[arg(short, long, required_unless_present = "report")]
         output: Option<PathBuf>,
@@ -3343,15 +3351,20 @@ fn dispatch(
 /// `gather --partial` after a failed rebuild: collect progress, write the receipt (file,
 /// or JSON fields on the stdout result line with `--json`), and return the exit-2 error.
 /// Writes no Sigil: nothing that looks complete is left behind.
-fn gather_partial(
-    input: &Path,
+fn gather_partial_pool(
+    inputs: &[&Path],
     output: &Path,
     fountain: bool,
     json: bool,
     why: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
+    let input = inputs.first().copied().unwrap_or(Path::new("."));
     let fields = if fountain {
-        let p = sigil::fountain_progress(input);
+        let p = if inputs.len() > 1 {
+            sigil::fountain_progress_pool(inputs).0
+        } else {
+            sigil::fountain_progress(input)
+        };
         format!(
             ",\"partial\":true,\"kind\":\"fountain\",\"packets_accepted\":{},\"packets_usable\":{},\"packets_needed\":{},\"packets_more\":{},\"blocks\":{},\"damaged_files\":{},\"stray_files\":{},\"duplicates\":{},\"report\":{},\"artifact\":null",
             p.packets_accepted,
@@ -4746,6 +4759,143 @@ fn gather_fountain_noted(
         eprintln!("skipped {}: belongs to another file", p.display());
     }
     Ok((data, rep))
+}
+
+/// Read `--sources FILE`: UTF-8, optional BOM, `#` comments and blank lines ignored.
+fn read_sources_file(path: &Path) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    let mut bytes = fs::read(path)?;
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        bytes.drain(..3);
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "sources file is not UTF-8")?;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        out.push(PathBuf::from(t));
+    }
+    Ok(out)
+}
+
+fn dedup_sources(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for p in paths {
+        let key = fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if seen.insert(key) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn gather_source_list(
+    input: &Path,
+    extra: Vec<PathBuf>,
+    sources: Option<&Path>,
+) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
+    let mut paths = vec![input.to_path_buf()];
+    paths.extend(extra);
+    if let Some(file) = sources {
+        paths.extend(read_sources_file(file)?);
+    }
+    Ok(dedup_sources(paths))
+}
+
+fn pool_is_pieces(paths: &[&Path]) -> bool {
+    paths.iter().any(|p| {
+        p.extension().and_then(|x| x.to_str()) == Some("sgp")
+            || fs::read_dir(p)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("sgp"))
+    })
+}
+
+fn gather_pool_noted(
+    sources: &[&Path],
+) -> Result<(Vec<u8>, usize, usize), Box<dyn std::error::Error>> {
+    let fountain = sources.iter().any(|p| sigil::is_fountain_path(p))
+        || (!pool_is_pieces(sources) && sources.iter().any(|p| !p.exists() || p.is_dir()));
+    if fountain && !pool_is_pieces(sources) {
+        let (data, pool) = sigil::gather_fountain_pool(sources)?;
+        for (p, why) in &pool.report.bad {
+            eprintln!("skipped {}: {why}", p.display());
+        }
+        for p in &pool.report.stray {
+            eprintln!("skipped {}: belongs to another file", p.display());
+        }
+        for s in &pool.sources {
+            if let Some(why) = &s.error_if_skipped {
+                eprintln!("skipped source {}: {why}", s.path.display());
+            }
+        }
+        Ok((data, pool.report.packets, pool.report.needed as usize))
+    } else {
+        let data = sigil::gather_piece_dirs(sources)?;
+        Ok((data, 0, 0))
+    }
+}
+
+fn say_pool_summary(sources: &[&Path], fountain: bool) {
+    if fountain {
+        if let Ok((_, pool)) = sigil::gather_fountain_pool(sources) {
+            let used = pool.sources.iter().filter(|s| s.used).count();
+            let skipped = pool.sources.len().saturating_sub(used);
+            say!(
+                "sources: {} tried, {used} used, {skipped} skipped",
+                pool.sources.len()
+            );
+            for s in &pool.sources {
+                if s.used {
+                    say!(
+                        "  used {} ({} packets)",
+                        s.path.display(),
+                        s.packets_accepted
+                    );
+                } else {
+                    let why = s
+                        .error_if_skipped
+                        .as_deref()
+                        .unwrap_or("no accepted packets");
+                    say!("  skipped {}: {why}", s.path.display());
+                }
+            }
+            return;
+        }
+    }
+    say!("sources: {} tried", sources.len());
+    for p in sources {
+        if p.exists() {
+            say!("  used {}", p.display());
+        } else {
+            say!("  skipped {}: not found", p.display());
+        }
+    }
+}
+
+fn note_pool_json(sources: &[&Path], fountain: bool) {
+    if !json_on() {
+        return;
+    }
+    if fountain {
+        let (_, outcomes) = sigil::fountain_progress_pool(sources);
+        let used = outcomes
+            .iter()
+            .filter(|s| s.error_if_skipped.is_none())
+            .count();
+        json_extra(&format!(
+            ",\"sources_tried\":{},\"sources_used\":{used},\"sources_skipped\":{}",
+            outcomes.len(),
+            outcomes.len().saturating_sub(used)
+        ));
+        return;
+    }
+    json_extra(&format!(",\"sources_tried\":{}", sources.len()));
 }
 
 /// An error that carries its own exit code and "What you can try" lines (printed after
@@ -6546,6 +6696,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Cmd::Gather {
             input,
+            extra,
+            sources,
             output,
             force,
             open,
@@ -6557,14 +6709,21 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             json,
         } => {
             let pass = pass.or(pass_file);
+            let pool = gather_source_list(&input, extra, sources.as_deref())?;
+            let pool_refs: Vec<&Path> = pool.iter().map(|p| p.as_path()).collect();
+            let multi = pool.len() > 1;
             if report {
-                say!("{}", sigil::receiver_report(&input)?);
+                if multi {
+                    say!("{}", sigil::receiver_report_pool(&pool_refs)?);
+                } else {
+                    say!("{}", sigil::receiver_report(&input)?);
+                }
                 return Ok(());
             }
             let output = output.ok_or("gather needs -o")?;
-            sigil::out_guard::check(&output, &[&input], force)?;
+            sigil::out_guard::check(&output, &pool_refs, force)?;
             if watch {
-                if is_fountain_dir(&input) {
+                if !multi && is_fountain_dir(&input) {
                     if let Some(e) = mixed_complete_mana_error(&input) {
                         return Err(hinted_err(e.to_string(), mana_mixed_hints(), 2));
                     }
@@ -6574,9 +6733,18 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     input.display()
                 );
                 loop {
-                    let fountain = is_fountain_dir(&input);
+                    let fountain = if multi {
+                        pool_refs.iter().any(|p| sigil::is_fountain_path(p))
+                    } else {
+                        is_fountain_dir(&input)
+                    };
                     let mut ft_count = None;
-                    let gathered = if fountain {
+                    let gathered = if multi {
+                        gather_pool_noted(&pool_refs).map(|(d, n, k)| {
+                            ft_count = Some((n, k));
+                            d
+                        })
+                    } else if fountain {
                         gather_fountain_noted(&input).map(|(d, r)| {
                             ft_count = Some((r.packets, r.needed as usize));
                             d
@@ -6593,10 +6761,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             };
                             if open {
                                 let plain = unseal_ex(&sg1, pass.as_deref(), &[])?;
-                                write_guarded(&output, &plain, &[&input], force)?;
+                                write_guarded(&output, &plain, &pool_refs, force)?;
                                 say!("enough ({have} ≥ {k}). De-scribed → {}", output.display());
                             } else {
-                                write_guarded(&output, &sg1, &[&input], force)?;
+                                write_guarded(&output, &sg1, &pool_refs, force)?;
                                 say!("enough ({have} ≥ {k}). Gathered → {}", output.display());
                             }
                             write_vessel(&input, have, k)?;
@@ -6622,8 +6790,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             } else {
-                let fountain = is_fountain_dir(&input);
-                let got: Result<Vec<u8>, Box<dyn std::error::Error>> = if fountain {
+                let fountain = if multi {
+                    pool_refs.iter().any(|p| sigil::is_fountain_path(p))
+                        || pool_refs.iter().all(|p| !p.exists())
+                } else {
+                    is_fountain_dir(&input)
+                };
+                let got: Result<Vec<u8>, Box<dyn std::error::Error>> = if multi {
+                    gather_pool_noted(&pool_refs).map(|(d, _, _)| d)
+                } else if fountain {
                     gather_fountain_noted(&input).map(|r| r.0)
                 } else {
                     gather_pieces(&input).map_err(|e| e.into())
@@ -6639,8 +6814,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         let refused = why.contains("refusing to write a result")
                             || why.contains("vow copies disagree")
                             || why.contains("vow record is damaged");
+                        if multi {
+                            note_pool_json(&pool_refs, fountain);
+                        }
                         let msg = if partial {
-                            gather_partial(&input, &output, fountain, json, &why)?
+                            gather_partial_pool(&pool_refs, &output, fountain, json, &why)?
                         } else if short || refused {
                             why
                         } else {
@@ -6665,6 +6843,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         return Err(hinted_err(msg, hints, 2));
                     }
                 };
+                if multi {
+                    note_pool_json(&pool_refs, fountain);
+                    say_pool_summary(&pool_refs, fountain);
+                }
                 if open {
                     let plain = unseal_ex(&sg1, pass.as_deref(), &[]).map_err(|e| {
                         let msg = e.to_string();
@@ -6682,10 +6864,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                             None => e.into(),
                         }
                     })?;
-                    write_guarded(&output, &plain, &[&input], force)?;
+                    write_guarded(&output, &plain, &pool_refs, force)?;
                     say!("gathered and de-scribed → {}", output.display());
                 } else {
-                    write_guarded(&output, &sg1, &[&input], force)?;
+                    write_guarded(&output, &sg1, &pool_refs, force)?;
                     say!("gathered Sigil → {}", output.display());
                 }
             }
