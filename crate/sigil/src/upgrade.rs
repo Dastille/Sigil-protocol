@@ -1,12 +1,20 @@
 //! Class (i) key-free upgrade: wrap an existing `SGWK` work pack in combined
 //! repair (`SGDRWRAP`) without a key or passphrase.
 //!
-//! The input file is never edited. A healthy pack is wrapped as stored; a
-//! repairable damaged pack is mended into a staged temp first. The combined
-//! file is written beside the output, checked (structure and inner payload
-//! SHA-256), synced and renamed into place. Any failure leaves the input
-//! byte-identical and removes every temp. Classic single `SGIL` seals are
-//! refused: wrapping them needs a reader change (Gap 2).
+//! The input file is never edited unless [`UpgradeOpts::in_place`] is set. A
+//! healthy pack is wrapped as stored; a repairable damaged pack is mended into
+//! a staged temp first. The combined file is written beside the output, checked
+//! (structure and inner payload SHA-256), synced, then placed. A new output
+//! (`-o` or the default `INPUT.upgraded.sg1`) is placed by hard link, which
+//! fails if the name is already taken, so a file that appears during the wrap
+//! is never overwritten. `--in-place` with keep-old (the default) moves `INPUT`
+//! to `INPUT.prev-<short-id>` and then places the new file at `INPUT`; a crash
+//! between those two steps leaves the previous copy at the backup path.
+//! `--in-place --no-keep-old` replaces `INPUT` with one rename. After placement
+//! the parent directory is synced. `--in-place` on a symbolic link replaces the
+//! link itself and leaves the target untouched. Any failure before placement
+//! leaves the input byte-identical and removes every temp. Classic single
+//! `SGIL` seals are refused: wrapping them needs a reader change (Gap 2).
 
 use crate::combined::{self, CombinedView};
 use crate::packhead::{FileSrc, HeadSource};
@@ -37,12 +45,16 @@ pub struct UpgradeOpts {
     /// Where to write the upgraded file. `None` means [`default_output`] of the
     /// input, unless [`Self::in_place`] is set.
     pub output: Option<PathBuf>,
-    /// Replace the input by atomic rename. The input is never rewritten in place.
+    /// Replace the input. With [`Self::keep_old`], `INPUT` is moved to
+    /// `INPUT.prev-<short-id>` and the new file is then placed at `INPUT`.
+    /// With keep-old off, `INPUT` is replaced by one rename. A symbolic-link
+    /// input is replaced itself; the target is left untouched.
     pub in_place: bool,
     /// Repair layout to add. `None` is a no-op: nothing is written.
     pub repair: Option<Repair>,
     /// With [`Self::in_place`], keep the previous file as `INPUT.prev-<short-id>`.
-    /// Default `true`. Ignored when not in place.
+    /// Default `true`. Ignored when not in place. A crash after the backup move
+    /// and before the new file is placed leaves the previous copy at that path.
     pub keep_old: bool,
     /// Verify and report; write nothing.
     pub dry_run: bool,
@@ -136,10 +148,7 @@ pub fn upgrade_path(input: &Path, opts: &UpgradeOpts) -> Result<UpgradeReport> {
             )));
         }
         Layout::Other(kind) => {
-            return Err(msg(format!(
-                "{} is {kind}, not a large-file SGWK work pack; nothing was written",
-                shown(input)
-            )));
+            return Err(msg(other_layout_message(input, kind)));
         }
         Layout::WorkPack => {}
     }
@@ -160,7 +169,7 @@ pub fn upgrade_path(input: &Path, opts: &UpgradeOpts) -> Result<UpgradeReport> {
 
     let dest = output_path(input, opts)?;
     if !opts.in_place {
-        crate::out_guard::check(&dest, &[input], false)?;
+        refuse_new_output(&dest, input)?;
     }
 
     let verified = verify_pack(input)?;
@@ -372,6 +381,97 @@ fn looks_like_classic(path: &Path) -> bool {
     crate::locate_header(&bytes).is_ok()
 }
 
+fn other_layout_message(input: &Path, kind: &str) -> String {
+    if kind == "not a Sigil work pack" {
+        format!(
+            "{} is not a Sigil work pack; nothing was written",
+            shown(input)
+        )
+    } else {
+        format!(
+            "{} is {kind}, not a large-file SGWK work pack; nothing was written",
+            shown(input)
+        )
+    }
+}
+
+/// Refuse a new output path that is already taken. `upgrade` has no `--force`.
+fn refuse_new_output(dest: &Path, input: &Path) -> Result<()> {
+    if crate::out_guard::same_file(dest, input) {
+        return Err(msg(format!(
+            "{} is the same file as the input {}; writing there would destroy it, so nothing was written. Pick another name with -o, or use --in-place to replace the input",
+            shown(dest),
+            shown(input)
+        )));
+    }
+    match fs::symlink_metadata(dest) {
+        Ok(m) if m.is_dir() => Err(msg(format!(
+            "{} is a folder, so nothing was written. Pick a file name with -o",
+            shown(dest)
+        ))),
+        Ok(_) => Err(taken_output(dest)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(msg(format!("cannot write {}: {e}", shown(dest)))),
+    }
+}
+
+fn taken_output(dest: &Path) -> Error {
+    msg(format!(
+        "{} already exists, so nothing was written. Pick another name with -o, or use --in-place to replace the input",
+        shown(dest)
+    ))
+}
+
+fn taken_backup(backup: &Path) -> Error {
+    msg(format!(
+        "{} already exists, so nothing was written",
+        shown(backup)
+    ))
+}
+
+/// Place `tmp` at `dest` without replacing a name that is already there: hard
+/// link, then unlink the temp. Fails closed if `dest` exists, including a
+/// dangling symlink. Disks without hard links fall back to a check, then rename.
+fn place_noreplace(tmp: &Path, dest: &Path) -> Result<()> {
+    let taken = || taken_output(dest);
+    match fs::hard_link(tmp, dest) {
+        Ok(()) => {
+            let _ = fs::remove_file(tmp);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(taken()),
+        Err(_) if fs::symlink_metadata(dest).is_ok() => Err(taken()),
+        Err(_) => {
+            if fs::symlink_metadata(dest).is_ok() {
+                return Err(taken());
+            }
+            fs::rename(tmp, dest).map_err(io)
+        }
+    }
+}
+
+/// Move `from` to `to` without replacing a name that is already there.
+fn move_noreplace(from: &Path, to: &Path) -> Result<()> {
+    let taken = || taken_backup(to);
+    match fs::hard_link(from, to) {
+        Ok(()) => {
+            if let Err(e) = fs::remove_file(from) {
+                let _ = fs::remove_file(to);
+                return Err(io(e));
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(taken()),
+        Err(_) if fs::symlink_metadata(to).is_ok() => Err(taken()),
+        Err(_) => {
+            if fs::symlink_metadata(to).is_ok() {
+                return Err(taken());
+            }
+            fs::rename(from, to).map_err(io)
+        }
+    }
+}
+
 fn output_path(input: &Path, opts: &UpgradeOpts) -> Result<PathBuf> {
     if opts.in_place {
         return Ok(input.to_path_buf());
@@ -508,32 +608,35 @@ fn place(
     payload_sha: [u8; 32],
 ) -> Result<Option<PathBuf>> {
     if !opts.in_place {
-        if dest.exists() {
-            return Err(msg(format!(
-                "{} already exists, so nothing was written",
-                shown(dest)
-            )));
-        }
-        fs::rename(tmp, dest).map_err(io)?;
+        place_noreplace(tmp, dest)?;
         return Ok(None);
     }
     if opts.keep_old {
         let backup = backup_path(input, payload_sha);
-        if backup.exists() {
-            return Err(msg(format!(
-                "{} already exists, so nothing was written",
-                shown(&backup)
-            )));
+        if fs::symlink_metadata(&backup).is_ok() {
+            return Err(taken_backup(&backup));
         }
-        fs::rename(input, &backup).map_err(io)?;
-        if let Err(e) = fs::rename(tmp, dest) {
-            let _ = fs::rename(&backup, input);
-            return Err(io(e));
+        move_noreplace(input, &backup)?;
+        if let Err(e) = place_noreplace(tmp, dest) {
+            return Err(rollback_keep_old(&backup, input, e));
         }
         Ok(Some(backup))
     } else {
         fs::rename(tmp, dest).map_err(io)?;
         Ok(None)
+    }
+}
+
+/// After `INPUT` was moved to `backup`, putting the new file in place failed.
+/// Try to move the backup back; if that fails, name the backup path in the error.
+fn rollback_keep_old(backup: &Path, input: &Path, place_err: Error) -> Error {
+    match move_noreplace(backup, input) {
+        Ok(()) => place_err,
+        Err(rb) => msg(format!(
+            "{place_err}; the previous copy is at {} and could not be moved back to {}: {rb}",
+            shown(backup),
+            shown(input)
+        )),
     }
 }
 
@@ -593,6 +696,43 @@ mod tests {
         let t = e.to_string();
         assert!(t.contains("too short") || t.contains("empty"), "{t}");
         assert!(!crate::work::is_work_pack(&p));
+    }
+
+    #[test]
+    fn place_noreplace_refuses_existing_target_without_overwrite() {
+        let dir = crate::test_tmp::scratch("upg-noreplace");
+        let tmp = dir.path().join("tmp-out");
+        let dest = dir.path().join("dest.sg1");
+        fs::write(&tmp, b"new-bytes").unwrap();
+        fs::write(&dest, b"keep-me").unwrap();
+        let err = place_noreplace(&tmp, &dest).unwrap_err();
+        let t = err.to_string();
+        assert!(
+            t.contains("already exists") || t.contains("nothing was written"),
+            "{t}"
+        );
+        assert!(!t.contains("--force"), "{t}");
+        assert_eq!(fs::read(&dest).unwrap(), b"keep-me");
+        assert_eq!(fs::read(&tmp).unwrap(), b"new-bytes");
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.sg1");
+            std::os::unix::fs::symlink("no-such-place-target", &link).unwrap();
+            let err = place_noreplace(&tmp, &link).unwrap_err();
+            let t = err.to_string();
+            assert!(!t.contains("--force"), "{t}");
+            let meta = fs::symlink_metadata(&link).unwrap();
+            assert!(
+                meta.file_type().is_symlink(),
+                "dangling dest symlink was replaced"
+            );
+            assert_eq!(
+                fs::read_link(&link).unwrap(),
+                PathBuf::from("no-such-place-target")
+            );
+            assert_eq!(fs::read(&tmp).unwrap(), b"new-bytes");
+        }
     }
 
     #[test]

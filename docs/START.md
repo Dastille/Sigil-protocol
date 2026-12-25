@@ -72,7 +72,10 @@ sigil upgrade pack.sg1 --repair combined --dry-run
 ```
 
 This is only for a large-file `SGWK` pack. A classic single-file `SGIL` seal is refused.
-The original pack is never edited (`cli_upgrade::plain_sgwk_upgrades_to_combined_with_matching_payload`).
+The original pack is never edited unless `--in-place` is set
+(`cli_upgrade::plain_sgwk_upgrades_to_combined_with_matching_payload`). `--in-place` with
+keep-old moves the input to `INPUT.prev-<short-id>` and then places the new file;
+`--in-place --no-keep-old` replaces the input with one rename.
 
 ### Repair a damaged file
 

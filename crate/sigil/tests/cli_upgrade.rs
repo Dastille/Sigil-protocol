@@ -278,6 +278,132 @@ fn in_place_keeps_or_drops_the_previous_copy() {
     assert!(leftover_prev.is_empty(), "{leftover_prev:?}");
 }
 
+/// `--in-place` on a symbolic link replaces the link itself and leaves the target.
+#[cfg(unix)]
+#[test]
+fn in_place_replaces_symlink_and_leaves_target() {
+    let s = common::scratch("upg-symlink");
+    let d = s.path();
+    copy_fixture(d, &fixture_plain(), "target.sg1");
+    let target_before = fs::read(d.join("target.sg1")).unwrap();
+    std::os::unix::fs::symlink("target.sg1", d.join("link.sg1")).unwrap();
+    let o = sigil(
+        d,
+        &["upgrade", "link.sg1", "--repair", "combined", "--in-place"],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(fs::read(d.join("target.sg1")).unwrap(), target_before);
+    let link_meta = fs::symlink_metadata(d.join("link.sg1")).unwrap();
+    assert!(
+        !link_meta.file_type().is_symlink(),
+        "in-place should replace the symlink itself"
+    );
+    assert_eq!(&fs::read(d.join("link.sg1")).unwrap()[..8], b"SGDRWRAP");
+    let prev: Vec<_> = fs::read_dir(d)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("link.sg1.prev-"))
+        .collect();
+    assert_eq!(prev.len(), 1, "{prev:?}");
+    let prev_meta = fs::symlink_metadata(d.join(&prev[0])).unwrap();
+    assert!(
+        prev_meta.file_type().is_symlink(),
+        "keep-old should keep the previous symlink"
+    );
+}
+
+/// `--in-place` backup placement refuses a name that is already taken, including a
+/// dangling symlink, and leaves the input byte-identical.
+#[test]
+fn in_place_backup_refuses_existing_name_without_overwrite() {
+    let s = common::scratch("upg-backup-taken");
+    let d = s.path();
+    copy_fixture(d, &fixture_plain(), "pack.sg1");
+    let before = fs::read(d.join("pack.sg1")).unwrap();
+    let sha = sha256_file(&d.join("pack.sg1"));
+    let short = &hex32(sha)[..8];
+    let backup = format!("pack.sg1.prev-{short}");
+
+    fs::write(d.join(&backup), b"keep-backup").unwrap();
+    let o = sigil(
+        d,
+        &["upgrade", "pack.sg1", "--repair", "combined", "--in-place"],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert_eq!(fs::read(d.join("pack.sg1")).unwrap(), before);
+    assert_eq!(fs::read(d.join(&backup)).unwrap(), b"keep-backup");
+    assert!(!d.join("pack.sg1.upgraded.sg1").exists());
+
+    fs::remove_file(d.join(&backup)).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("no-such-backup-target", d.join(&backup)).unwrap();
+        let o = sigil(
+            d,
+            &["upgrade", "pack.sg1", "--repair", "combined", "--in-place"],
+        );
+        assert!(!o.status.success(), "{}", text(&o));
+        assert_eq!(fs::read(d.join("pack.sg1")).unwrap(), before);
+        let meta = fs::symlink_metadata(d.join(&backup)).unwrap();
+        assert!(
+            meta.file_type().is_symlink(),
+            "dangling backup symlink was replaced"
+        );
+        assert_eq!(
+            fs::read_link(d.join(&backup)).unwrap(),
+            PathBuf::from("no-such-backup-target")
+        );
+    }
+}
+
+/// New-output placement refuses a destination that is already there, including a
+/// dangling symlink, without overwriting it.
+#[test]
+fn new_output_placement_refuses_existing_target_without_overwrite() {
+    let s = common::scratch("upg-place-noreplace");
+    let d = s.path();
+    copy_fixture(d, &fixture_plain(), "pack.sg1");
+    let before = fs::read(d.join("pack.sg1")).unwrap();
+    fs::write(d.join("out.sg1"), b"keep-out").unwrap();
+    let o = sigil(
+        d,
+        &[
+            "upgrade", "pack.sg1", "--repair", "combined", "-o", "out.sg1",
+        ],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert_eq!(fs::read(d.join("out.sg1")).unwrap(), b"keep-out");
+    assert_eq!(fs::read(d.join("pack.sg1")).unwrap(), before);
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("no-such-out-target", d.join("link-out.sg1")).unwrap();
+        let o = sigil(
+            d,
+            &[
+                "upgrade",
+                "pack.sg1",
+                "--repair",
+                "combined",
+                "-o",
+                "link-out.sg1",
+            ],
+        );
+        assert!(!o.status.success(), "{}", text(&o));
+        let meta = fs::symlink_metadata(d.join("link-out.sg1")).unwrap();
+        assert!(
+            meta.file_type().is_symlink(),
+            "dangling output symlink was replaced"
+        );
+        assert_eq!(
+            fs::read_link(d.join("link-out.sg1")).unwrap(),
+            PathBuf::from("no-such-out-target")
+        );
+        assert_eq!(fs::read(d.join("pack.sg1")).unwrap(), before);
+    }
+}
+
 /// An existing default or `-o` output is refused; the input stays byte-identical.
 #[test]
 fn existing_output_is_refused() {
@@ -288,6 +414,14 @@ fn existing_output_is_refused() {
     fs::write(d.join("pack.sg1.upgraded.sg1"), b"taken").unwrap();
     let o = sigil(d, &["upgrade", "pack.sg1", "--repair", "combined"]);
     assert!(!o.status.success(), "{}", text(&o));
+    let t = text(&o);
+    assert!(t.contains("already exists"), "{t}");
+    assert!(t.to_lowercase().contains("nothing was written"), "{t}");
+    assert!(
+        t.contains("-o") || t.contains("--in-place"),
+        "refusal should say how to proceed: {t}"
+    );
+    assert!(!t.contains("--force"), "upgrade has no --force flag: {t}");
     assert_eq!(fs::read(d.join("pack.sg1")).unwrap(), before);
     assert_eq!(fs::read(d.join("pack.sg1.upgraded.sg1")).unwrap(), b"taken");
 
@@ -304,6 +438,10 @@ fn existing_output_is_refused() {
         ],
     );
     assert!(!o.status.success(), "{}", text(&o));
+    let t = text(&o);
+    assert!(t.contains("already exists"), "{t}");
+    assert!(t.to_lowercase().contains("nothing was written"), "{t}");
+    assert!(!t.contains("--force"), "upgrade has no --force flag: {t}");
     assert_eq!(fs::read(d.join("other.sg1")).unwrap(), b"taken2");
     assert_eq!(fs::read(d.join("pack.sg1")).unwrap(), before);
 }
@@ -382,6 +520,56 @@ fn already_combined_is_a_noop() {
     assert!(!d.join("c.sg1.upgraded.sg1").exists());
 }
 
+/// Already-combined `--json` is a no-op and does not claim an unwritten output path.
+#[test]
+fn already_combined_json_does_not_claim_unwritten_output() {
+    let s = common::scratch("upg-already-json");
+    let d = s.path();
+    fs::write(d.join("f.bin"), rand_bytes(70_000, 3)).unwrap();
+    let o = sigil(
+        d,
+        &[
+            "seal",
+            "--combined-repair",
+            "--chunk",
+            "65536",
+            "-o",
+            "c.sg1",
+            "f.bin",
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let before = fs::read(d.join("c.sg1")).unwrap();
+    let u = sigil(d, &["upgrade", "c.sg1", "--repair", "combined", "--json"]);
+    assert!(u.status.success(), "{}", text(&u));
+    let line = String::from_utf8_lossy(&u.stdout);
+    assert_eq!(line.lines().count(), 1, "{line}");
+    assert!(
+        line.starts_with('{') && line.trim_end().ends_with('}'),
+        "{line}"
+    );
+    assert!(
+        line.contains("\"noop\":true") || line.contains("\"noop\": true"),
+        "{line}"
+    );
+    assert!(
+        line.contains("\"wrote\":false") || line.contains("\"wrote\": false"),
+        "{line}"
+    );
+    assert!(
+        !line.contains("c.sg1.upgraded.sg1"),
+        "noop json must not name an unwritten default output: {line}"
+    );
+    if line.contains("\"output\":") {
+        assert!(
+            line.contains("\"output\":null") || line.contains("\"output\": null"),
+            "noop json output must be null when present: {line}"
+        );
+    }
+    assert_eq!(fs::read(d.join("c.sg1")).unwrap(), before);
+    assert!(!d.join("c.sg1.upgraded.sg1").exists());
+}
+
 /// Missing, folder, empty, 1-byte, random, truncated and unrepairable inputs
 /// fail closed with nothing written.
 #[test]
@@ -410,6 +598,15 @@ fn hostile_and_broken_inputs_fail_closed() {
     let before = fs::read(d.join("rand.sg1")).unwrap();
     let rand = sigil(d, &["upgrade", "rand.sg1", "--repair", "combined"]);
     assert!(!rand.status.success(), "{}", text(&rand));
+    let rand_text = text(&rand);
+    assert!(
+        !rand_text.contains("not a Sigil work pack, not a large-file"),
+        "random-input error must not repeat itself: {rand_text}"
+    );
+    assert!(
+        rand_text.matches("not a Sigil work pack").count() <= 1,
+        "random-input error must not repeat \"not a Sigil work pack\": {rand_text}"
+    );
     assert_nothing_written(d, "rand.sg1", &before);
 
     copy_fixture(d, &fixture_plain(), "cut.sg1");

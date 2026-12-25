@@ -405,22 +405,7 @@ fn json_ctx(cmd: &Cmd) -> Option<(&'static str, Option<PathBuf>)> {
         Cmd::Mend {
             json: true, output, ..
         } => Some(("mend", output.clone())),
-        Cmd::Upgrade {
-            json: true,
-            output,
-            in_place,
-            input,
-            ..
-        } => Some((
-            "upgrade",
-            if *in_place {
-                Some(input.clone())
-            } else {
-                output
-                    .clone()
-                    .or_else(|| Some(sigil::upgrade::default_output(input)))
-            },
-        )),
+        Cmd::Upgrade { json: true, .. } => Some(("upgrade", None)),
         Cmd::Scatter {
             json: true, output, ..
         } => Some(("scatter", Some(output.clone()))),
@@ -1001,9 +986,10 @@ enum Cmd {
         bad_map: Option<PathBuf>,
     },
     /// Wrap an existing large-file work pack (`SGWK`) in combined repair (`SGDRWRAP`)
-    /// without a key or passphrase. The input is never edited. Default output:
-    /// `INPUT.upgraded.sg1`. Without `--repair`, prints a no-op and writes nothing.
-    /// Classic single `SGIL` seals are refused (they need a reader change first).
+    /// without a key or passphrase. Default output: `INPUT.upgraded.sg1`, placed
+    /// without replacing a file that is already there. Without `--repair`, prints a
+    /// no-op and writes nothing. Classic single `SGIL` seals are refused (they need
+    /// a reader change first).
     Upgrade {
         /// The existing `.sg1` work pack (plain or encrypted)
         input: PathBuf,
@@ -1011,8 +997,11 @@ enum Cmd {
         /// replaces an existing file. Conflicts with `--in-place`
         #[arg(short, long, conflicts_with = "in_place")]
         output: Option<PathBuf>,
-        /// Replace INPUT by atomic rename. Keeps `INPUT.prev-<short-id>` unless
-        /// `--no-keep-old`. The input is never rewritten in place
+        /// Replace INPUT. With keep-old (the default), INPUT is moved to
+        /// `INPUT.prev-<short-id>` and the new file is then placed at INPUT; a
+        /// crash between those steps leaves the previous copy at the backup path.
+        /// `--no-keep-old` replaces INPUT with one rename. A symbolic-link INPUT
+        /// is replaced itself; the target is left untouched
         #[arg(long, conflicts_with = "output")]
         in_place: bool,
         /// Repair layout to add. `combined` wraps the pack in `SGDRWRAP`. Without
@@ -7462,10 +7451,18 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 rep.detached_sig
             ));
             if let Some(out) = &rep.output {
+                json_extra(&format!(",\"output\":{}", jq(&out.to_string_lossy())));
+                if let Ok(m) = fs::metadata(out) {
+                    if m.is_file() {
+                        json_extra(&format!(",\"output_bytes\":{}", m.len()));
+                    }
+                }
                 json_extra(&format!(
                     ",\"planned_output\":{}",
                     jq(&out.to_string_lossy())
                 ));
+            } else {
+                json_extra(",\"output\":null");
             }
             if let Some(sha) = rep.payload_sha256 {
                 json_extra(&format!(",\"payload_sha256\":{}", jq(&hex32(&sha))));

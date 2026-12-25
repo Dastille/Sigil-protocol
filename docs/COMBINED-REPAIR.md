@@ -192,7 +192,21 @@ single-pass repair and is not meant for normal use.
   (`cli_upgrade::plain_sgwk_upgrades_to_combined_with_matching_payload`,
   `cli_upgrade::encrypted_sgwk_upgrades_without_a_key`). The inner payload is the verified
   pack bytes (SHA-256 matches). A classic single `SGIL` seal is refused: wrapping it would
-  need a reader change (`cli_upgrade::classic_single_sgil_seals_are_refused`).
+  need a reader change (`cli_upgrade::classic_single_sgil_seals_are_refused`). Default
+  output is `INPUT.upgraded.sg1`. The combined file is written beside the output, checked,
+  synced, and placed by hard link, which fails if that name is already taken, so an
+  existing output is never overwritten (`cli_upgrade::existing_output_is_refused`,
+  `cli_upgrade::new_output_placement_refuses_existing_target_without_overwrite`). The
+  parent directory is synced after placement. `--in-place` with keep-old (the default)
+  moves `INPUT` to `INPUT.prev-<short-id>` and then places the new file at `INPUT`; a
+  crash between those two steps leaves the previous copy at the backup path
+  (`cli_upgrade::in_place_keeps_or_drops_the_previous_copy`,
+  `cli_upgrade::in_place_backup_refuses_existing_name_without_overwrite`).
+  `--in-place --no-keep-old` replaces `INPUT` with one rename. `--in-place` on a symbolic
+  link replaces the link itself and leaves the target untouched. An already-combined file
+  is a no-op; `--json` then reports `"output":null` and does not name an unwritten default
+  path (`cli_upgrade::already_combined_is_a_noop`,
+  `cli_upgrade::already_combined_json_does_not_claim_unwritten_output`).
 
 ## Threat model
 
