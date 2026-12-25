@@ -81,10 +81,82 @@ fn leftover_scratch(tmp: &Path) -> Vec<String> {
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with("sigil-drill-") || n.starts_with(".sigil-out-"))
+        .filter(|n| {
+            n.starts_with("sigil-drill-")
+                || n.starts_with(".sigil-drill-")
+                || n.starts_with(".sigil-out-")
+        })
         .collect();
     v.sort();
     v
+}
+
+fn seal_plain(dir: &Path, payload: &[u8]) {
+    fs::write(dir.join("a.bin"), payload).unwrap();
+    let o = sigil(dir, &["seal", "--standard-repair", "-o", "a.sg1", "a.bin"]);
+    assert!(o.status.success(), "{}", text(&o));
+}
+
+fn wait_for_scratch(tmp: &Path) -> PathBuf {
+    for _ in 0..200 {
+        let left = leftover_scratch(tmp);
+        if let Some(name) = left.first() {
+            return tmp.join(name);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("drill scratch folder did not appear in {}", tmp.display());
+}
+
+fn wait_exit(child: &mut std::process::Child, sig: &str) {
+    let pid = child.id();
+    let _ = Command::new("kill").args([sig, &pid.to_string()]).status();
+    for _ in 0..80 {
+        if child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    panic!("drill did not exit after {sig}");
+}
+
+fn pid_alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+fn unused_pid() -> u32 {
+    for pid in (900_000..999_999).rev() {
+        if !pid_alive(pid) {
+            return pid;
+        }
+    }
+    panic!("no unused pid found");
+}
+
+/// Damage a seal so it still opens, but `scry` reports that it needs repair.
+fn torn_but_openable(dir: &Path) {
+    let raw = fs::read(dir.join("a.sg1")).unwrap();
+    let original = fs::read(dir.join("a.bin")).unwrap();
+    for i in (raw.len() / 5..raw.len()).step_by(17) {
+        let mut damaged = raw.clone();
+        damaged[i] ^= 0xff;
+        fs::write(dir.join("torn.sg1"), &damaged).unwrap();
+        let scry = sigil(dir, &["scry", "torn.sg1"]);
+        let report = text(&scry);
+        if !report.to_lowercase().contains("needs repair") {
+            continue;
+        }
+        let opened = sigil(dir, &["unseal", "-o", "opened.bin", "torn.sg1"]);
+        if opened.status.success()
+            && fs::read(dir.join("opened.bin")).ok().as_deref() == Some(&original)
+        {
+            let _ = fs::remove_file(dir.join("opened.bin"));
+            return;
+        }
+        let _ = fs::remove_file(dir.join("opened.bin"));
+    }
+    panic!("could not make a damaged-but-openable archive");
 }
 
 fn assert_untouched(path: &Path, before: &str) {
@@ -212,6 +284,10 @@ fn keyed_wrong_pass_fails_closed() {
     assert!(
         out.contains("FAIL") || out.to_lowercase().contains("fail"),
         "{out}"
+    );
+    assert!(
+        !out.contains("--identity"),
+        "wrong-key error must not mention --identity: {out}"
     );
     assert_untouched(&d.join("a.sg1"), &before);
     assert!(leftover_scratch(tmp.path()).is_empty());
@@ -479,4 +555,273 @@ fn help_lists_drill() {
     assert!(out.contains("--receipt"), "{out}");
     assert!(out.contains("--json"), "{out}");
     assert!(!out.contains("--force"), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn sigterm_mid_drill_removes_scratch() {
+    let d = common::scratch("drill-term");
+    let tmp = common::scratch("drill-term-tmp");
+    // Large enough that the scratch folder is visible before the drill finishes.
+    seal_plain(&d, &noise(6 * 1024 * 1024, 21));
+    let before = sha256_file(&d.join("a.sg1"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .current_dir(&*d)
+        .env("TMPDIR", tmp.path())
+        .env_remove("SIGIL_SOFT_AUTHENTICATOR")
+        .args(["drill", "a.sg1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn drill");
+    let _scratch = wait_for_scratch(tmp.path());
+    wait_exit(&mut child, "-TERM");
+    assert!(
+        leftover_scratch(tmp.path()).is_empty(),
+        "SIGTERM must remove drill scratch: {:?}",
+        leftover_scratch(tmp.path())
+    );
+    assert_untouched(&d.join("a.sg1"), &before);
+}
+
+#[cfg(unix)]
+#[test]
+fn sigint_mid_drill_removes_scratch() {
+    let d = common::scratch("drill-int");
+    let tmp = common::scratch("drill-int-tmp");
+    seal_plain(&d, &noise(6 * 1024 * 1024, 22));
+    let before = sha256_file(&d.join("a.sg1"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .current_dir(&*d)
+        .env("TMPDIR", tmp.path())
+        .env_remove("SIGIL_SOFT_AUTHENTICATOR")
+        .args(["drill", "a.sg1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn drill");
+    let _scratch = wait_for_scratch(tmp.path());
+    wait_exit(&mut child, "-INT");
+    assert!(
+        leftover_scratch(tmp.path()).is_empty(),
+        "SIGINT must remove drill scratch: {:?}",
+        leftover_scratch(tmp.path())
+    );
+    assert_untouched(&d.join("a.sg1"), &before);
+}
+
+#[cfg(unix)]
+#[test]
+fn next_drill_sweeps_dead_pid_scratch_and_leaves_live_pid() {
+    let d = common::scratch("drill-sweep");
+    let tmp = common::scratch("drill-sweep-tmp");
+    seal_plain(&d, &noise(1200, 23));
+    let dead = unused_pid();
+    let mut live = Command::new("sleep").arg("60").spawn().expect("sleep");
+    let live_pid = live.id();
+    let stale = tmp.join(format!("sigil-drill-{dead}-0-deadbeefdeadbeef"));
+    let held = tmp.join(format!("sigil-drill-{live_pid}-0-cafebabecafebabe"));
+    fs::create_dir(&stale).unwrap();
+    fs::write(stale.join("plain"), b"leftover-from-dead-drill").unwrap();
+    fs::create_dir(&held).unwrap();
+    fs::write(held.join("plain"), b"live-drill-must-stay").unwrap();
+    let o = sigil_tmp(&d, tmp.path(), &["drill", "a.sg1"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(
+        !stale.exists(),
+        "stale scratch from a dead pid must be swept"
+    );
+    assert!(
+        held.exists() && held.join("plain").exists(),
+        "scratch from a live pid must stay"
+    );
+    let _ = live.kill();
+    let _ = live.wait();
+    let _ = fs::remove_dir_all(&held);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_to_regular_archive_drills_and_leaves_both_untouched() {
+    let d = common::scratch("drill-link");
+    let tmp = common::scratch("drill-link-tmp");
+    seal_plain(&d, &noise(1600, 24));
+    std::os::unix::fs::symlink("a.sg1", d.join("link.sg1")).unwrap();
+    let before_target = sha256_file(&d.join("a.sg1"));
+    let before_link = fs::read_link(d.join("link.sg1")).unwrap();
+    let o = sigil_tmp(&d, tmp.path(), &["drill", "link.sg1"]);
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert_pass_summary(&out);
+    assert_untouched(&d.join("a.sg1"), &before_target);
+    assert_eq!(fs::read_link(d.join("link.sg1")).unwrap(), before_link);
+    assert!(leftover_scratch(tmp.path()).is_empty());
+
+    std::os::unix::fs::symlink("missing.sg1", d.join("broken.sg1")).unwrap();
+    let o = sigil_tmp(&d, tmp.path(), &["drill", "broken.sg1"]);
+    assert!(!o.status.success(), "{}", text(&o));
+}
+
+#[cfg(unix)]
+#[test]
+fn fifo_input_is_refused_immediately() {
+    let d = common::scratch("drill-fifo");
+    let tmp = common::scratch("drill-fifo-tmp");
+    let fifo = d.join("pipe.sg1");
+    let st = Command::new("mkfifo").arg(&fifo).status().expect("mkfifo");
+    assert!(st.success());
+    let start = std::time::Instant::now();
+    let o = Command::new("timeout")
+        .args(["5", env!("CARGO_BIN_EXE_sigil"), "drill", "pipe.sg1"])
+        .current_dir(&*d)
+        .env("TMPDIR", tmp.path())
+        .env_remove("SIGIL_SOFT_AUTHENTICATOR")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run drill on fifo");
+    let elapsed = start.elapsed();
+    let out = text(&o);
+    assert!(
+        elapsed < std::time::Duration::from_secs(4),
+        "FIFO drill hung: {elapsed:?} {out}"
+    );
+    assert_ne!(
+        o.status.code(),
+        Some(124),
+        "timeout killed a hung drill: {out}"
+    );
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        out.to_lowercase().contains("regular")
+            || out.to_lowercase().contains("not a")
+            || out.contains("FAIL"),
+        "{out}"
+    );
+}
+
+#[test]
+fn damaged_but_openable_archive_flags_repair_instead_of_plain_pass() {
+    let d = common::scratch("drill-torn");
+    let tmp = common::scratch("drill-torn-tmp");
+    seal_plain(&d, &noise(2400, 25));
+    torn_but_openable(&d);
+    let before = sha256_file(&d.join("torn.sg1"));
+    let o = sigil_tmp(&d, tmp.path(), &["drill", "torn.sg1"]);
+    let out = text(&o);
+    assert!(
+        !out.contains("Status:     PASS\n") && !out.lines().any(|l| l.trim() == "Status:     PASS"),
+        "plain PASS must not hide damage: {out}"
+    );
+    assert!(
+        out.to_lowercase().contains("needs repair")
+            || out.to_lowercase().contains("needs_repair")
+            || out.contains("FAIL"),
+        "{out}"
+    );
+    let j = sigil_tmp(&d, tmp.path(), &["drill", "--json", "torn.sg1"]);
+    let line = String::from_utf8_lossy(&j.stdout);
+    assert!(
+        line.contains("\"needs_repair\":true") || line.contains("\"ok\":false"),
+        "{line}"
+    );
+    assert_untouched(&d.join("torn.sg1"), &before);
+    assert!(leftover_scratch(tmp.path()).is_empty());
+}
+
+#[test]
+fn missing_receipt_parent_dir_is_a_clear_error() {
+    let d = common::scratch("drill-receipt-parent");
+    seal_plain(&d, &noise(800, 26));
+    let o = sigil(
+        &d,
+        &["drill", "a.sg1", "--receipt", "no-such-folder/drill.txt"],
+    );
+    let out = text(&o);
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        !out.contains("os error 2"),
+        "bare os error 2 is not a clear message: {out}"
+    );
+    assert!(
+        out.to_lowercase().contains("folder")
+            || out.to_lowercase().contains("directory")
+            || out.to_lowercase().contains("does not exist")
+            || out.to_lowercase().contains("no such"),
+        "{out}"
+    );
+    assert!(!d.join("no-such-folder/drill.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn extracted_scratch_files_are_owner_only_while_drill_runs() {
+    let d = common::scratch("drill-mode");
+    let tmp = common::scratch("drill-mode-tmp");
+    fs::write(d.join("a.bin"), noise(1800, 27)).unwrap();
+    write_pass(&d, "pw", "drill-pass");
+    let o = sigil(
+        &d,
+        &[
+            "seal",
+            "--standard-repair",
+            "--pass-file",
+            "pw",
+            "-o",
+            "a.sg1",
+            "a.bin",
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .current_dir(&*d)
+        .env("TMPDIR", tmp.path())
+        .env_remove("SIGIL_SOFT_AUTHENTICATOR")
+        .args(common::pass_via_file([
+            "drill",
+            "a.sg1",
+            "--pass-file",
+            "pw",
+        ]))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn keyed drill");
+    let scratch = wait_for_scratch(tmp.path());
+    use std::os::unix::fs::PermissionsExt;
+    let dir_mode = fs::symlink_metadata(&scratch).unwrap().permissions().mode() & 0o777;
+    assert_eq!(dir_mode, 0o700, "scratch dir must be 0700");
+    // Give unseal a moment to write plaintext, then inspect whatever is there.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    if scratch.exists() {
+        for ent in walk_files(&scratch) {
+            let mode = fs::symlink_metadata(&ent).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{} must be 0600, got {mode:o}", ent.display());
+        }
+    }
+    let _ = child.wait();
+    assert!(leftover_scratch(tmp.path()).is_empty());
+}
+
+#[cfg(unix)]
+fn walk_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(p) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&p) else { continue };
+        for ent in rd.flatten() {
+            let path = ent.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                out.push(path);
+            }
+        }
+    }
+    out
 }

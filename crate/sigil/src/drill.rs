@@ -2,8 +2,11 @@
 //!
 //! A drill proves that an existing Sigil archive can be verified, and with a key
 //! opened, into a private scratch folder. The archive itself is never written.
-//! The scratch folder is mode 0700 on Unix and is removed when the drill ends,
-//! including on error, so decrypted plaintext does not stay on disk.
+//! The scratch folder is mode 0700 on Unix, extracted files are mode 0600, and
+//! the folder is removed when the drill ends, including on error, Ctrl-C,
+//! SIGTERM and SIGHUP, so decrypted plaintext does not stay on disk. SIGKILL
+//! cannot be caught; the next drill sweeps leftover `sigil-drill-<pid>-*`
+//! folders whose pid is gone, and leaves a live pid's folder alone.
 //!
 //! Verification, unsealing, recoverability assessment, private scratch folders
 //! and no-replace receipt placement all reuse the existing crate helpers.
@@ -72,6 +75,8 @@ pub struct DrillReport {
     pub utc: String,
     /// True when the private scratch folder is gone.
     pub scratch_cleaned: bool,
+    /// True when the archive opens as-is but `scry` reports that it needs repair.
+    pub needs_repair: bool,
     /// Why the drill failed, when it did.
     pub error: Option<String>,
 }
@@ -79,7 +84,13 @@ pub struct DrillReport {
 impl DrillReport {
     /// One-screen plain-language summary.
     pub fn to_text(&self) -> String {
-        let status = if self.ok { "PASS" } else { "FAIL" };
+        let status = if !self.ok {
+            "FAIL"
+        } else if self.needs_repair {
+            "NEEDS REPAIR"
+        } else {
+            "PASS"
+        };
         let mut s = format!(
             "SIGIL · Recovery drill\n\
              Status:     {status}\n\
@@ -108,6 +119,9 @@ impl DrillReport {
                 "NOT cleaned up"
             },
         );
+        if self.needs_repair {
+            s.push_str("Repair:     opens as it is, but needs repair (run `sigil mend`)\n");
+        }
         if let Some(e) = &self.error {
             s.push_str(&format!("Error:      {e}\n"));
         }
@@ -121,7 +135,7 @@ impl DrillReport {
             None => String::new(),
         };
         format!(
-            "{{\"ok\":{},\"kind\":{},\"mode\":{},\"sha256\":{},\"files\":{},\"bytes\":{},\"duration_ms\":{},\"utc\":{},\"scratch_cleaned\":{}{err}}}",
+            "{{\"ok\":{},\"kind\":{},\"mode\":{},\"sha256\":{},\"files\":{},\"bytes\":{},\"duration_ms\":{},\"utc\":{},\"scratch_cleaned\":{},\"needs_repair\":{}{err}}}",
             self.ok,
             json_str(&self.kind),
             json_str(self.mode.as_str()),
@@ -131,6 +145,7 @@ impl DrillReport {
             self.duration_ms,
             json_str(&self.utc),
             self.scratch_cleaned,
+            self.needs_repair,
         )
     }
 }
@@ -153,6 +168,7 @@ fn fail_report(
     sha256: String,
     kind: String,
     why: String,
+    scratch_cleaned: bool,
 ) -> DrillReport {
     DrillReport {
         ok: false,
@@ -163,9 +179,24 @@ fn fail_report(
         bytes: 0,
         duration_ms: started.elapsed().as_millis() as u64,
         utc: now_utc(),
-        scratch_cleaned: true,
-        error: Some(why),
+        scratch_cleaned,
+        needs_repair: false,
+        error: Some(plain_error(&why)),
     }
+}
+
+/// Drill accepts `--pass-file` and `--key`, never `--identity`. Rewrite messages
+/// that name that flag so a wrong key does not point at a missing option.
+fn plain_error(msg: &str) -> String {
+    msg.replace(
+        "the passphrase or --identity given did not unlock it",
+        "the passphrase or key given did not unlock it",
+    )
+    .replace(
+        "passphrase or --identity required",
+        "passphrase or --pass-file / --key required",
+    )
+    .replace("--identity", "--key")
 }
 
 /// Copy `src` to `dst` a window at a time. `dst` is created privately (0600).
@@ -221,15 +252,20 @@ fn locked_without_open(path: &Path, pass: Option<&str>) -> bool {
         .is_some_and(|l| l.lock != Lock::None || l.encrypted)
 }
 
-fn assess_opens(path: &Path) -> Result<()> {
+fn assess_condition(path: &Path) -> Result<recovery::Condition> {
     let mut budget = ProbeBudget::from_env()?;
-    let condition = if crate::is_dir_pack(path) {
-        recovery::assess_tome(path, &mut budget)?.0
+    if crate::is_dir_pack(path) {
+        Ok(recovery::assess_tome(path, &mut budget)?.0)
     } else {
-        recovery::assess_path(path, &mut budget)?
-    };
+        recovery::assess_path(path, &mut budget)
+    }
+}
+
+/// `Ok(true)` when the archive opens as-is but still needs repair.
+fn assess_opens(path: &Path) -> Result<bool> {
+    let condition = assess_condition(path)?;
     if condition.opens_as_is() {
-        Ok(())
+        Ok(matches!(condition, recovery::Condition::Torn(_)))
     } else if let Some(why) = condition.unrecoverable_reason() {
         Err(Error::Msg(format!("archive did not verify: {why}")))
     } else {
@@ -237,6 +273,79 @@ fn assess_opens(path: &Path) -> Result<()> {
             "archive did not verify: it will not open as-is".into(),
         ))
     }
+}
+
+/// Confirm `input` is a regular archive file, following a symlink to one.
+/// Refuses folders, FIFOs, sockets and device nodes before any open or read.
+fn require_regular_archive(input: &Path) -> Result<fs::Metadata> {
+    let link_meta = fs::symlink_metadata(input).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            Error::Msg(format!("Can't find {}. Check the name", input.display()))
+        } else {
+            io(e)
+        }
+    })?;
+    let meta = if link_meta.file_type().is_symlink() {
+        fs::metadata(input).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Error::Msg(format!(
+                    "{} is a broken symbolic link; the archive it points to is missing",
+                    input.display()
+                ))
+            } else {
+                io(e)
+            }
+        })?
+    } else {
+        link_meta
+    };
+    if meta.is_dir() {
+        return Err(Error::Msg(format!(
+            "{} is a folder, not a Sigil archive file",
+            input.display()
+        )));
+    }
+    if !meta.is_file() {
+        return Err(Error::Msg(format!(
+            "{} is not a regular file",
+            input.display()
+        )));
+    }
+    Ok(meta)
+}
+
+fn is_regular_archive(input: &Path) -> bool {
+    require_regular_archive(input).is_ok()
+}
+
+/// Owner-only modes on extracted scratch files (0600) and folders (0700).
+fn tighten_scratch_modes(root: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(p) = stack.pop() {
+            crate::repair_ctl::check()?;
+            let meta = fs::symlink_metadata(&p).map_err(io)?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).map_err(io)?;
+                let rd = fs::read_dir(&p).map_err(io)?;
+                for ent in rd {
+                    stack.push(ent.map_err(io)?.path());
+                }
+            } else if meta.is_file() {
+                fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).map_err(io)?;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+    }
+    Ok(())
 }
 
 /// Walk extracted files, hashing each one. Does not follow symbolic links.
@@ -325,10 +434,12 @@ fn recover_into(archive: &Path, dest_dir: &Path, pass: Option<&str>) -> Result<(
                 }
             }
         }
+        tighten_scratch_modes(dest_dir)?;
         return Ok((files, bytes));
     }
     let out = dest_dir.join("payload");
     let n = crate::unseal_path(archive, &out, pass, &[])?;
+    tighten_scratch_modes(dest_dir)?;
     let meta = fs::metadata(&out).map_err(io)?;
     if meta.len() != n {
         return Err(Error::Msg(format!(
@@ -361,6 +472,12 @@ pub fn write_receipt(dest: &Path, body: &str) -> Result<()> {
     };
     if dest.file_name().is_none() {
         return Err(Error::Msg("receipt path is not a file name".into()));
+    }
+    if !parent.is_dir() {
+        return Err(Error::Msg(format!(
+            "receipt folder {} does not exist",
+            parent.display()
+        )));
     }
     let mut rnd = [0u8; 8];
     getrandom::getrandom(&mut rnd).map_err(|e| Error::Msg(format!("temp name: {e}")))?;
@@ -413,84 +530,117 @@ fn resolve_pass(opts: &DrillOpts) -> Result<Option<String>> {
     Ok(opts.pass.clone())
 }
 
-fn run_drill(
-    input: &Path,
-    pass: Option<&str>,
-    mode: DrillMode,
-) -> Result<(String, String, u64, u64, bool)> {
-    let meta = fs::symlink_metadata(input).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            Error::Msg(format!("Can't find {}. Check the name", input.display()))
-        } else {
-            io(e)
-        }
-    })?;
-    if meta.is_dir() {
-        return Err(Error::Msg(format!(
-            "{} is a folder, not a Sigil archive file",
-            input.display()
-        )));
-    }
-    if !meta.is_file() {
-        return Err(Error::Msg(format!(
-            "{} is not a regular file",
-            input.display()
-        )));
-    }
+/// Successful drill counts, cleanup flag and whether repair is still needed.
+struct DrillOk {
+    sha256: String,
+    kind: String,
+    files: u64,
+    bytes: u64,
+    cleaned: bool,
+    needs_repair: bool,
+}
+
+fn run_drill(input: &Path, pass: Option<&str>, mode: DrillMode) -> (Result<DrillOk>, bool) {
+    let meta = match require_regular_archive(input) {
+        Ok(m) => m,
+        Err(e) => return (Err(e), true),
+    };
     if meta.len() == 0 {
-        return Err(Error::Msg(format!(
-            "{} is empty, so it is not a Sigil file.",
-            input.display()
-        )));
+        return (
+            Err(Error::Msg(format!(
+                "{} is empty, so it is not a Sigil file.",
+                input.display()
+            ))),
+            true,
+        );
     }
     if meta.len() <= 4 {
-        return Err(Error::Msg(format!(
-            "{} is too short to be a Sigil file.",
-            input.display()
-        )));
+        return (
+            Err(Error::Msg(format!(
+                "{} is too short to be a Sigil file.",
+                input.display()
+            ))),
+            true,
+        );
     }
 
-    let before = hex32(&sha256_path(input)?);
+    let before = match sha256_path(input) {
+        Ok(h) => hex32(&h),
+        Err(e) => return (Err(e), true),
+    };
     let kind = kind_of(input);
 
-    let scratch = TempDir::create("drill")?;
+    let scratch = match TempDir::create("drill") {
+        Ok(s) => s,
+        Err(e) => return (Err(e), true),
+    };
     let scratch_path = scratch.path().to_path_buf();
-    let outcome = (|| -> Result<(u64, u64)> {
+    register_scratch(&scratch_path);
+    let outcome = (|| -> Result<(u64, u64, bool)> {
         crate::repair_ctl::check()?;
         let copy = scratch.path().join("archive.sg1");
         copy_private(input, &copy)?;
+        tighten_scratch_modes(scratch.path())?;
         let copy_hash = hex32(&sha256_path(&copy)?);
         if copy_hash != before {
             return Err(Error::Msg(
                 "scratch copy does not match the archive SHA-256".into(),
             ));
         }
-        assess_opens(&copy)?;
+        let mut needs_repair = assess_opens(&copy)?;
         let locked = locked_without_open(&copy, pass);
-        if mode == DrillMode::Keyed || !locked {
-            recover_into(&copy, &scratch.path().join("out"), pass)
+        let counts = if mode == DrillMode::Keyed || !locked {
+            recover_into(&copy, &scratch.path().join("out"), pass)?
         } else {
-            assess_opens(&copy)?;
-            Ok(keyless_counts(&copy))
-        }
+            needs_repair = assess_opens(&copy)? || needs_repair;
+            keyless_counts(&copy)
+        };
+        crate::repair_ctl::check()?;
+        Ok((counts.0, counts.1, needs_repair))
     })();
 
     drop(scratch);
+    clear_scratch();
     let cleaned = !scratch_path.exists();
     let after = sha256_path(input)
         .ok()
         .map(|h| hex32(&h))
         .unwrap_or_default();
     if after != before {
-        return Err(Error::Msg("archive bytes changed during the drill".into()));
+        return (
+            Err(Error::Msg("archive bytes changed during the drill".into())),
+            cleaned,
+        );
     }
     if !cleaned {
-        return Err(Error::Msg(
-            "scratch folder was not removed after the drill".into(),
-        ));
+        return (
+            Err(Error::Msg(
+                "scratch folder was not removed after the drill".into(),
+            )),
+            false,
+        );
     }
-    let (files, bytes) = outcome?;
-    Ok((before, kind, files, bytes, cleaned))
+    match outcome {
+        Ok((files, bytes, needs_repair)) => (
+            Ok(DrillOk {
+                sha256: before,
+                kind,
+                files,
+                bytes,
+                cleaned,
+                needs_repair,
+            }),
+            cleaned,
+        ),
+        Err(e) => (Err(e), cleaned),
+    }
+}
+
+/// Install SIGINT / SIGTERM / SIGHUP so a running drill asks [`crate::repair_ctl`]
+/// to stop; the scratch folder is then removed on the way out. Unix only.
+/// Call once from the CLI, not from tests that share the process.
+pub fn install_interrupt_handler() {
+    interrupt::install();
 }
 
 /// Run a recovery drill on `input`. Always returns a report (pass or fail).
@@ -504,6 +654,8 @@ pub fn drill_path(input: &Path, opts: &DrillOpts) -> DrillReport {
         DrillMode::Keyless
     };
 
+    sweep_stale_scratch(&std::env::temp_dir());
+
     let mut report = match resolve_pass(opts) {
         Err(e) => fail_report(
             mode,
@@ -511,31 +663,37 @@ pub fn drill_path(input: &Path, opts: &DrillOpts) -> DrillReport {
             String::new(),
             "unknown".into(),
             e.to_string(),
+            true,
         ),
         Ok(pass) => match run_drill(input, pass.as_deref(), mode) {
-            Ok((sha256, kind, files, bytes, cleaned)) => DrillReport {
-                ok: true,
-                kind,
+            (Ok(ok), _) => DrillReport {
+                ok: ok.cleaned,
+                kind: ok.kind,
                 mode,
-                sha256,
-                files,
-                bytes,
+                sha256: ok.sha256,
+                files: ok.files,
+                bytes: ok.bytes,
                 duration_ms: started.elapsed().as_millis() as u64,
                 utc: utc.clone(),
-                scratch_cleaned: cleaned,
+                scratch_cleaned: ok.cleaned,
+                needs_repair: ok.needs_repair,
                 error: None,
             },
-            Err(e) => {
-                let sha = sha256_path(input)
-                    .ok()
-                    .map(|h| hex32(&h))
-                    .unwrap_or_default();
-                let kind = if input.is_file() {
+            (Err(e), cleaned) => {
+                let sha = if is_regular_archive(input) {
+                    sha256_path(input)
+                        .ok()
+                        .map(|h| hex32(&h))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let kind = if is_regular_archive(input) {
                     kind_of(input)
                 } else {
                     "unknown".into()
                 };
-                let mut r = fail_report(mode, started, sha, kind, e.to_string());
+                let mut r = fail_report(mode, started, sha, kind, e.to_string(), cleaned);
                 r.utc = utc.clone();
                 r
             }
@@ -552,10 +710,179 @@ pub fn drill_path(input: &Path, opts: &DrillOpts) -> DrillReport {
         };
         if let Err(e) = write_receipt(path, &body) {
             report.ok = false;
-            report.error = Some(e.to_string());
+            report.error = Some(plain_error(&e.to_string()));
         }
     }
     report
+}
+
+const SCRATCH_PREFIX: &str = "sigil-drill-";
+const DOT_SCRATCH_PREFIX: &str = ".sigil-drill-";
+const SWEEP_CAP: usize = 64;
+
+fn parse_scratch_pid(name: &str) -> Option<u32> {
+    let rest = name
+        .strip_prefix(SCRATCH_PREFIX)
+        .or_else(|| name.strip_prefix(DOT_SCRATCH_PREFIX))?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let after = &rest[digits.len()..];
+    if !after.is_empty() && !after.starts_with('-') {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+fn pid_is_live(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: `kill` with signal 0 only checks whether `pid` exists; it
+        // does not deliver a signal and takes no pointers.
+        let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        if r == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+fn remove_tree_nofollow(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    if meta.is_dir() {
+        let _ = fs::remove_dir_all(path);
+    }
+}
+
+/// Best-effort sweep of leftover drill scratch folders whose pid is gone.
+/// Never follows a symbolic link at the leftover name. Leaves a live pid alone.
+fn sweep_stale_scratch(dir: &Path) {
+    let rd = match fs::read_dir(dir) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    #[cfg(unix)]
+    let uid = {
+        // SAFETY: `geteuid` is always safe to call.
+        unsafe { libc::geteuid() }
+    };
+    let mut removed = 0usize;
+    for ent in rd {
+        if removed >= SWEEP_CAP {
+            break;
+        }
+        let Ok(ent) = ent else { continue };
+        let name = ent.file_name();
+        let Some(s) = name.to_str() else { continue };
+        let Some(pid) = parse_scratch_pid(s) else {
+            continue;
+        };
+        if pid_is_live(pid) {
+            continue;
+        }
+        let path = ent.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.uid() != uid {
+                continue;
+            }
+        }
+        remove_tree_nofollow(&path);
+        if !path.exists() {
+            removed = removed.saturating_add(1);
+        }
+    }
+}
+
+fn register_scratch(path: &Path) {
+    interrupt::register(path);
+}
+
+fn clear_scratch() {
+    interrupt::clear();
+}
+
+/// Interrupt handling for a running drill. The handler only sets the stop flag
+/// (async-signal-safe). The drill loop then returns and the scratch RAII guard
+/// removes the folder. A second signal quits at once.
+mod interrupt {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static ARMED: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn register(path: &Path) {
+        let _ = path;
+        ARMED.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn clear() {
+        ARMED.store(false, Ordering::SeqCst);
+    }
+
+    pub(super) fn install() {
+        #[cfg(unix)]
+        unix::install();
+    }
+
+    #[cfg(unix)]
+    mod unix {
+        use super::ARMED;
+        use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
+        static INSTALLED: AtomicBool = AtomicBool::new(false);
+        static LAST_SIG: AtomicI32 = AtomicI32::new(0);
+
+        pub(super) fn install() {
+            if INSTALLED.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            extern "C" fn on_stop(sig: libc::c_int) {
+                LAST_SIG.store(sig, Ordering::SeqCst);
+                if crate::repair_ctl::request_stop() {
+                    // SAFETY: `_exit` is async-signal-safe and takes no pointers.
+                    unsafe { libc::_exit(exit_code(sig)) };
+                }
+                let _ = ARMED.load(Ordering::SeqCst);
+                let _ = LAST_SIG.load(Ordering::SeqCst);
+            }
+            // SAFETY: the handler only does atomic stores, `request_stop` (an
+            // atomic swap) and optionally `_exit`; `signal` with a valid
+            // `extern "C"` function pointer has no other preconditions.
+            unsafe {
+                libc::signal(libc::SIGINT, on_stop as *const () as libc::sighandler_t);
+                libc::signal(libc::SIGTERM, on_stop as *const () as libc::sighandler_t);
+                libc::signal(libc::SIGHUP, on_stop as *const () as libc::sighandler_t);
+            }
+        }
+
+        fn exit_code(sig: libc::c_int) -> i32 {
+            match sig {
+                libc::SIGINT => 130,
+                libc::SIGTERM => 143,
+                libc::SIGHUP => 129,
+                _ => 1,
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -590,7 +917,9 @@ mod tests {
         assert!(r.scratch_cleaned);
         assert_eq!(fs::read(&archive).unwrap(), before);
         assert!(r.to_text().contains("PASS"));
+        assert!(!r.needs_repair);
         assert!(r.to_json().contains("\"ok\":true"));
+        assert!(r.to_json().contains("\"needs_repair\":false"));
     }
 
     #[test]

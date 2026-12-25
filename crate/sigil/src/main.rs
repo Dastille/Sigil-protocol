@@ -7264,6 +7264,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 HUMAN_TO_STDERR.store(true, std::sync::atomic::Ordering::Relaxed);
                 sigil::set_human_to_stderr(true);
             }
+            sigil::drill::install_interrupt_handler();
             let report = sigil::drill::drill_path(
                 &input,
                 &sigil::drill::DrillOpts {
