@@ -64,6 +64,16 @@ file at the top of the folder (`#` comments, one pattern per line). A leading `.
 pattern is ignored. `--no-ignore-file` skips the ignore file. See the Tomes section of the
 README (`repeatable_exclude_leaves_matching_files_and_folders_out`).
 
+### Wrap an existing work pack in combined repair
+
+```
+sigil upgrade pack.sg1 --repair combined     # writes pack.sg1.upgraded.sg1; no key needed
+sigil upgrade pack.sg1 --repair combined --dry-run
+```
+
+This is only for a large-file `SGWK` pack. A classic single-file `SGIL` seal is refused.
+The original pack is never edited (`cli_upgrade::plain_sgwk_upgrades_to_combined_with_matching_payload`).
+
 ### Repair a damaged file
 
 ```

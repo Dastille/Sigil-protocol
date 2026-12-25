@@ -187,6 +187,12 @@ single-pass repair and is not meant for normal use.
   (`marker_bitflip_truncation_and_wrong_key_fail_closed`).
 * A file sealed by this build without `--standard-repair` needs this build or a later one to
   open. To make a file for an older build, seal it with `--standard-repair`.
+* An existing `SGWK` work pack can be wrapped in this layout afterwards with
+  `sigil upgrade INPUT --repair combined`, with no key or passphrase
+  (`cli_upgrade::plain_sgwk_upgrades_to_combined_with_matching_payload`,
+  `cli_upgrade::encrypted_sgwk_upgrades_without_a_key`). The inner payload is the verified
+  pack bytes (SHA-256 matches). A classic single `SGIL` seal is refused: wrapping it would
+  need a reader change (`cli_upgrade::classic_single_sgil_seals_are_refused`).
 
 ## Threat model
 

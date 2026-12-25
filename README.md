@@ -422,6 +422,13 @@ $ sigil seal -o film.sg1 film.mp4          # 1 MiB or more: combined repair
 $ sigil seal --standard-repair -o film.sg1 film.mp4   # the standard layout instead
 ```
 
+An existing large-file work pack (`SGWK`, from `--standard-repair` of a file larger than
+one part) can be wrapped in combined repair later, without a key or passphrase:
+`sigil upgrade pack.sg1 --repair combined` writes `pack.sg1.upgraded.sg1` and leaves
+`pack.sg1` as it was (`cli_upgrade::plain_sgwk_upgrades_to_combined_with_matching_payload`,
+`cli_upgrade::encrypted_sgwk_upgrades_without_a_key`). A classic single `SGIL` seal is
+refused (`cli_upgrade::classic_single_sgil_seals_are_refused`).
+
 Measured on a 16 MiB random file, 200 seeded trials per damage, against the standard layout
 at the same stored size (failures out of 200): 10% / 15% / 20% of 512-byte sectors lost:
 0 / 0 / 0 against 200 / 200 / 200; bit flips at 1 in 1,000: 0 against 200; a 10% burst: 0
