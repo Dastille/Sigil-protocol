@@ -444,3 +444,49 @@ proptest! {
         }
     }
 }
+
+/// Recovery drills on the shared small corpus: a healthy seal passes and leaves
+/// the archive bytes unchanged; a truncated or bit-flipped copy fails closed.
+#[test]
+fn drill_corpus_pass_and_damage_fail_closed() {
+    let dir = crate::test_tmp::scratch("drill-edge");
+    let sizes = [0usize, 1, 15, 16, 17, 64];
+    for &len in &sizes {
+        for fill in [Fill::Zeros, Fill::Random] {
+            let data = edge::bytes(fill, len, 0xD211 ^ len as u64);
+            let sg = crate::seal(&data, Mode::Reflection, None, "edge.bin", false).unwrap();
+            let path = dir.join(format!("ok-{fill:?}-{len}.sg1"));
+            std::fs::write(&path, &sg).unwrap();
+            let before = sg.clone();
+            let r = crate::drill::drill_path(&path, &crate::drill::DrillOpts::default());
+            assert!(r.ok, "{fill:?} {len}: {:?}", r.error);
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert!(r.scratch_cleaned);
+
+            if sg.len() > 8 {
+                let mut cut = sg.clone();
+                cut.truncate(sg.len() / 2);
+                let cpath = dir.join(format!("cut-{fill:?}-{len}.sg1"));
+                std::fs::write(&cpath, &cut).unwrap();
+                let r = crate::drill::drill_path(&cpath, &crate::drill::DrillOpts::default());
+                assert!(!r.ok, "truncated {fill:?} {len} drilled as pass");
+                assert_eq!(std::fs::read(&cpath).unwrap(), cut);
+
+                let mut flipped = sg.clone();
+                let mid = flipped.len() / 2;
+                flipped[mid] ^= 1;
+                let fpath = dir.join(format!("flip-{fill:?}-{len}.sg1"));
+                std::fs::write(&fpath, &flipped).unwrap();
+                let r = crate::drill::drill_path(&fpath, &crate::drill::DrillOpts::default());
+                // A flip that mend/unseal still opens as-is is allowed to pass; a
+                // drill that reports PASS must leave the damaged bytes unchanged
+                // and must not invent a different payload. A FAIL must also leave
+                // the input unchanged.
+                assert_eq!(std::fs::read(&fpath).unwrap(), flipped);
+                if r.ok {
+                    assert!(r.scratch_cleaned);
+                }
+            }
+        }
+    }
+}

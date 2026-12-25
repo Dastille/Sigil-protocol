@@ -29,6 +29,7 @@ mod constellation;
 pub mod container;
 pub mod details;
 pub mod doctor;
+pub mod drill;
 pub mod exclude;
 mod folder;
 mod fountain;
