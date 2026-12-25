@@ -542,11 +542,13 @@ enum Cmd {
         no_file_details: bool,
         /// Folder only: skip files/folders matching PATTERN (relative to the folder; a
         /// matching folder skips its whole subtree, unread). Repeatable, e.g.
-        /// --exclude target/ --exclude '*.tmp'. Same patterns as `log add --exclude`.
+        /// --exclude target/ --exclude '*.tmp'. A leading ./ is ignored. Same patterns as
+        /// `log add --exclude`.
         #[arg(long = "exclude", value_name = "PATTERN")]
         exclude: Vec<String>,
         /// Folder only: do not read DIR/.sigilignore (only --exclude patterns apply).
-        /// By default a .sigilignore at the top of DIR is read when present.
+        /// By default a .sigilignore at the top of DIR is read when present. A UTF-8 BOM
+        /// at the start of that file is ignored.
         #[arg(long = "no-ignore-file")]
         no_ignore_file: bool,
         /// A purpose label stored in the Sigil. It is a note, never an access control
@@ -1987,10 +1989,11 @@ enum LogCmd {
     /// never deleted from the log. Re-running with no changes writes nothing.
     ///
     /// Skipping: `--exclude PATTERN` (repeatable) and DIR/.sigilignore (one pattern per line,
-    /// `#` comments) leave files and whole folders out. Patterns match the path relative to DIR:
-    /// `*` `?` `[a-z]` stay inside one folder, `**` crosses folders, a name without `/` matches at
-    /// any depth, a `/` anchors at DIR, a trailing `/` means folders only. Excluded paths already
-    /// in the log are kept (never reported missing, never tombstoned).
+    /// `#` comments; a leading UTF-8 BOM is ignored) leave files and whole folders out. Patterns
+    /// match the path relative to DIR: `*` `?` `[a-z]` stay inside one folder, `**` crosses
+    /// folders, a name without `/` matches at any depth, a `/` anchors at DIR, a trailing `/`
+    /// means folders only, a leading `./` is ignored. Excluded paths already in the log are kept
+    /// (never reported missing, never tombstoned).
     Add {
         path: PathBuf,
         /// Folder to back up (its relative paths are what the log remembers)
@@ -2018,7 +2021,8 @@ enum LogCmd {
         #[arg(long = "dry-run")]
         dry_run: bool,
         /// Skip files/folders matching PATTERN (relative to DIR; a matching folder skips its whole
-        /// subtree). Repeatable, e.g. --exclude .tools-venv/ --exclude '*.tmp'
+        /// subtree). Repeatable, e.g. --exclude .tools-venv/ --exclude '*.tmp'. A leading ./ is
+        /// ignored.
         #[arg(long = "exclude", value_name = "PATTERN")]
         exclude: Vec<String>,
         /// Machine-readable report on stdout (`sigil-log-add=1`); notes stay on stderr

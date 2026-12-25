@@ -23,11 +23,12 @@
 //! not re-added"), mirroring `log adopt`.
 //!
 //! **Skipping parts of the folder.** `--exclude PATTERN` (repeatable) and a `.sigilignore` file at
-//! the top of `DIR` (one pattern per line, `#` comments) name files and folders to leave out; a
-//! matching folder is skipped with everything under it, unread (see [`super::Excluder`] for the
-//! pattern language). Excluded paths that are already in the log are **left alone**: they are not
-//! "missing from source", nothing is tombstoned, and they are counted as "excluded, kept". A bad
-//! pattern refuses the run before anything is read or written.
+//! the top of `DIR` (one pattern per line, `#` comments; a leading UTF-8 BOM is ignored) name
+//! files and folders to leave out; a matching folder is skipped with everything under it, unread
+//! (see [`super::Excluder`] for the pattern language). A leading `./` on a pattern is ignored.
+//! Excluded paths that are already in the log are **left alone**: they are not "missing from
+//! source", nothing is tombstoned, and they are counted as "excluded, kept". A bad pattern
+//! refuses the run before anything is read or written.
 //!
 //! Crash safety: segments are written as unindexed files (and keys into the ring for a
 //! `--segment-keys` log), then their INDEX lines are appended in one write (the commit point), then

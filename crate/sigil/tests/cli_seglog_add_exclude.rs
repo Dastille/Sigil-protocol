@@ -268,6 +268,8 @@ fn bad_patterns_refuse_the_run_and_write_nothing() {
     assert!(e.contains("not supported"), "{e}");
     let e = fails(&d, &["log", "add", "ev", "ig", "--exclude", ""]);
     assert!(e.contains("empty pattern"), "{e}");
+    let e = fails(&d, &["log", "add", "ev", "ig", "--exclude", "./"]);
+    assert!(e.contains("empty pattern"), "{e}");
     put(&d, ".sigilignore", "ok\n!posts\n");
     let e = fails(&d, &["log", "add", "ev", "ig", "--dry-run"]);
     assert!(e.contains(".sigilignore line 2"), "{e}");
@@ -310,4 +312,59 @@ fn excluded_symlink_is_excluded_not_special() {
         assert!(out.contains("x link.jpg  excluded"), "{out}");
         assert!(out.contains("skipped-special 0"), "{out}");
     }
+}
+
+#[test]
+fn utf8_bom_in_sigilignore_still_applies_the_first_rule() {
+    let d = tmp("bom");
+    export(&d);
+    let mut body = b"\xEF\xBB\xBF".to_vec();
+    body.extend_from_slice(b".tools-venv/\n*.tmp\n");
+    fs::write(d.join("ig/.sigilignore"), body).unwrap();
+    ok(&d, &["log", "init", "ev"]);
+    let out = ok(&d, &["log", "add", "ev", "ig", "--dry-run"]);
+    assert!(
+        out.contains("x .tools-venv/  excluded by \".tools-venv/\" (.sigilignore line 1)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("x posts/cache.tmp  excluded by \"*.tmp\" (.sigilignore line 2)"),
+        "{out}"
+    );
+    ok(&d, &["log", "add", "ev", "ig"]);
+    assert_eq!(
+        paths(&d),
+        [
+            ".sigilignore",
+            "messages/inbox.json",
+            "posts/1.jpg",
+            "posts/2.jpg"
+        ]
+    );
+}
+
+#[test]
+fn leading_dot_slash_exclude_patterns_match() {
+    let d = tmp("dotslash");
+    export(&d);
+    ok(&d, &["log", "init", "ev"]);
+    let out = ok(
+        &d,
+        &[
+            "log",
+            "add",
+            "ev",
+            "ig",
+            "--exclude",
+            "./.tools-venv/",
+            "--exclude",
+            "./posts/cache.tmp",
+        ],
+    );
+    assert!(out.contains("added 3, changed 0"), "{out}");
+    assert!(out.contains(", excluded 3"), "{out}");
+    assert_eq!(
+        paths(&d),
+        ["messages/inbox.json", "posts/1.jpg", "posts/2.jpg"]
+    );
 }

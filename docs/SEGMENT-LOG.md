@@ -711,9 +711,10 @@ log add photos.sigil from Photos: added 1, changed 1, unchanged 2, missing 1, sk
   and writes nothing, not even the lock.
 * **Skipping files and folders (`--exclude`, `.sigilignore`).** `--exclude PATTERN` (repeatable)
   and a `.sigilignore` file at the top of `DIR` (read automatically when present; one pattern per
-  line, blank lines and `#` comment lines ignored, trailing spaces trimmed; `--no-ignore-file`
-  switches it off) leave paths out. Patterns are matched against the path **relative to `DIR`**,
-  `/`-separated, case-sensitive:
+  line, blank lines and `#` comment lines ignored, trailing spaces trimmed; a leading UTF-8 BOM
+  on the file is ignored; `--no-ignore-file` switches it off) leave paths out. Patterns are
+  matched against the path **relative to `DIR`**, `/`-separated, case-sensitive. A leading
+  `./` on a pattern is ignored (`./notes.tmp` matches like `notes.tmp`):
 
   | Pattern | Skips |
   |---------|-------|

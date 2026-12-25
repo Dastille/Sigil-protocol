@@ -60,9 +60,9 @@ sigil de-scribe -o ./restored tree.sg1
 ```
 
 To leave files out of that Tome, add `--exclude '*.tmp'` (repeatable) or a `.sigilignore`
-file at the top of the folder (`#` comments, one pattern per line). `--no-ignore-file`
-skips the ignore file. See the Tomes section of the README
-(`repeatable_exclude_leaves_matching_files_and_folders_out`).
+file at the top of the folder (`#` comments, one pattern per line). A leading `./` on a
+pattern is ignored. `--no-ignore-file` skips the ignore file. See the Tomes section of the
+README (`repeatable_exclude_leaves_matching_files_and_folders_out`).
 
 ### Repair a damaged file
 
@@ -184,8 +184,9 @@ from the folder is listed as `missing from source (kept)` and is **never** remov
 Symlinks and special files are skipped and listed.
 To leave something out (say a Python `.tools-venv/` folder inside an export), put one pattern per
 line in a `.sigilignore` file at the top of the folder (`#` starts a comment), or pass
-`--exclude '.tools-venv/'` (repeatable). A skipped folder is skipped with everything inside it;
-`--dry-run` lists what would be skipped, and files already in the log are never removed by this.
+`--exclude '.tools-venv/'` (repeatable). A leading `./` on a pattern is ignored. A skipped
+folder is skipped with everything inside it; `--dry-run` lists what would be skipped, and files
+already in the log are never removed by this.
 
 To keep the file names, sizes and fingerprints themselves private (for example a family photo
 backup on a drive someone else could pick up), create the log with a key (`--to` and/or `--pass`);

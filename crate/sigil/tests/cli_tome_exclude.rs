@@ -307,7 +307,7 @@ fn dotfiles_packs_sigilignore_unless_a_pattern_matches_it() {
 fn bad_patterns_and_unreadable_ignore_file_write_nothing() {
     let dir = common::scratch("tome-excl-bad");
     tree(&dir);
-    for pat in ["", "/", "!x", "[abc", "a\\"] {
+    for pat in ["", "/", "./", "!x", "[abc", "a\\"] {
         let (_, err) = fails(&dir, &["inscribe", "src", "-o", "t.sg1", "--exclude", pat]);
         assert!(
             err.contains("bad exclude pattern") || err.contains("exclude"),
@@ -413,8 +413,8 @@ fn leading_dot_slash_and_backslash_in_pattern_stay_inside_the_folder() {
     let src = dir.join("src");
     put(&src, "keep.txt", b"k");
     put(&src, "drop.txt", b"d");
-    // Patterns match the stored relative path (`drop.txt`), not a `./` prefix.
-    // A pattern with `..` is just a name matcher; it cannot walk out of the folder.
+    // A leading `./` on the folder argument is fine. A pattern with `..` is just a
+    // name matcher; it cannot walk out of the folder.
     ok(
         &dir,
         &[
@@ -430,4 +430,52 @@ fn leading_dot_slash_and_backslash_in_pattern_stay_inside_the_folder() {
     );
     let names = listed(&dir, "t.sg1");
     assert_eq!(names, vec!["keep.txt"]);
+}
+
+#[test]
+fn utf8_bom_in_sigilignore_still_applies_the_first_rule() {
+    let dir = common::scratch("tome-excl-bom");
+    tree(&dir);
+    let mut body = b"\xEF\xBB\xBF".to_vec();
+    body.extend_from_slice(b"*.tmp\ntarget/\nnode_modules/\n*.log\n");
+    fs::write(dir.join("src/.sigilignore"), body).unwrap();
+    let (out, err) = ok(&dir, &["inscribe", "src", "-o", "t.sg1"]);
+    assert!(err.contains(".sigilignore"), "{out}\n{err}");
+    let names = listed(&dir, "t.sg1");
+    assert_eq!(
+        names,
+        vec!["café.txt", "keep.txt", "my notes.txt", "sub/b.txt"]
+    );
+}
+
+#[test]
+fn leading_dot_slash_exclude_patterns_match() {
+    let dir = common::scratch("tome-excl-dotslash");
+    tree(&dir);
+    let (out, err) = ok(
+        &dir,
+        &[
+            "inscribe",
+            "src",
+            "-o",
+            "t.sg1",
+            "--exclude",
+            "./notes.tmp",
+            "--exclude",
+            "./target/",
+            "--exclude",
+            "././node_modules/",
+            "--exclude",
+            "./sub/a.log",
+        ],
+    );
+    assert!(
+        err.contains("excluded") && err.contains("notes.tmp") && err.contains("target"),
+        "{out}\n{err}"
+    );
+    let names = listed(&dir, "t.sg1");
+    assert_eq!(
+        names,
+        vec!["café.txt", "keep.txt", "my notes.txt", "sub/b.txt"]
+    );
 }

@@ -18,10 +18,14 @@
 //! A folder that matches is skipped **with everything under it** (it is not even read). In a
 //! `.sigilignore` file there is one pattern per line; blank lines and lines starting with `#` are
 //! ignored and trailing spaces/tabs are trimmed (write `\ ` to keep one). CRLF line endings are
-//! accepted. Only the `.sigilignore` at the top of the source folder is read. A leading `!`
-//! (re-include in `.gitignore`) is **refused** rather than silently read as a literal, as is any
-//! malformed pattern (unclosed `[`, a lone trailing `\`, an empty pattern): the run stops before
-//! reading or writing anything, so a typo can never quietly widen or narrow what is packed.
+//! accepted. A leading UTF-8 BOM on the ignore file is ignored, so a file saved by Windows
+//! Notepad still applies its first rule. One or more leading `./` prefixes on a pattern are
+//! stripped (`./notes.tmp` and `./target/` match like `notes.tmp` and `target/`); `./` alone
+//! is an empty pattern. Only the `.sigilignore` at the top of the source folder is read. A
+//! leading `!` (re-include in `.gitignore`) is **refused** rather than silently read as a
+//! literal, as is any malformed pattern (unclosed `[`, a lone trailing `\`, an empty pattern):
+//! the run stops before reading or writing anything, so a typo can never quietly widen or
+//! narrow what is packed.
 
 use std::path::Path;
 
@@ -65,14 +69,18 @@ impl ExcludePattern {
     /// Compile one pattern (see the module docs). `origin` is only used in messages.
     pub fn parse(pat: &[u8], origin: &str) -> std::result::Result<Self, String> {
         let text = String::from_utf8_lossy(pat).into_owned();
-        if pat.first() == Some(&b'!') {
+        let mut p = pat;
+        // `./notes.tmp` and `././target/` name the same paths as `notes.tmp` and `target/`.
+        while p.starts_with(b"./") {
+            p = &p[2..];
+        }
+        if p.first() == Some(&b'!') {
             return Err(bad(
                 origin,
                 &text,
                 "a leading `!` (re-include) is not supported; write `\\!` for a name starting with `!`",
             ));
         }
-        let mut p = pat;
         let dir_only = p.last() == Some(&b'/') && !ends_escaped(p);
         if dir_only {
             p = &p[..p.len() - 1];
@@ -339,6 +347,8 @@ impl Excluder {
 
 /// Parse the body of a `.sigilignore` file (see the module docs).
 pub fn parse_ignore_file(body: &[u8]) -> std::result::Result<Vec<ExcludePattern>, String> {
+    // UTF-8 BOM at the start of the file (Windows Notepad) must not stick to the first rule.
+    let body = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
     let mut out = Vec::new();
     for (n, raw) in body.split(|&b| b == b'\n').enumerate() {
         let mut line = raw.strip_suffix(b"\r").unwrap_or(raw);
@@ -444,12 +454,60 @@ mod tests {
 
     #[test]
     fn malformed_patterns_are_refused() {
-        for p in ["", "/", "!x", "[abc", "a\\", "[]"] {
+        for p in ["", "/", "./", "././", "!x", "./!x", "[abc", "a\\", "[]"] {
             assert!(
                 ExcludePattern::parse(p.as_bytes(), "t").is_err(),
                 "{p:?} should be refused"
             );
         }
+    }
+
+    #[test]
+    fn leading_dot_slash_prefixes_are_stripped() {
+        let p = pat("./notes.tmp");
+        assert!(p.matches(b"notes.tmp", false));
+        assert!(p.matches(b"sub/notes.tmp", false));
+        assert!(!p.matches(b"notes.tmp.bak", false));
+        let d = pat("./target/");
+        assert!(d.matches(b"target", true));
+        assert!(d.matches(b"sub/target", true));
+        assert!(!d.matches(b"target", false), "trailing / is folders only");
+        let nested = pat("././sub/dir/");
+        assert!(nested.matches(b"sub/dir", true));
+        assert!(!nested.matches(b"other/sub/dir", true), "still anchored");
+        let hidden = pat("./.hidden");
+        assert!(hidden.matches(b".hidden", false));
+        assert!(hidden.matches(b"a/.hidden", false));
+        // A `.` that is not a `./` prefix stays part of the name.
+        let name = pat(".hidden");
+        assert!(name.matches(b".hidden", false));
+        assert!(!name.matches(b"hidden", false));
+    }
+
+    #[test]
+    fn utf8_bom_does_not_break_the_first_ignore_rule() {
+        let mut body = b"\xEF\xBB\xBF".to_vec();
+        body.extend_from_slice(b"*.tmp\r\n# later\r\ntarget/\r\n");
+        let ps = parse_ignore_file(&body).unwrap();
+        let texts: Vec<&str> = ps.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(texts, ["*.tmp", "target/"]);
+        assert_eq!(ps[0].origin, ".sigilignore line 1");
+        assert!(ps[0].matches(b"notes.tmp", false));
+        assert!(ps[1].matches(b"target", true));
+        // BOM then a comment: the comment is still a comment, and the next rule applies.
+        let mut commented = b"\xEF\xBB\xBF".to_vec();
+        commented.extend_from_slice(b"# skip temps\n*.log\n");
+        let cs = parse_ignore_file(&commented).unwrap();
+        assert_eq!(cs.len(), 1);
+        assert_eq!(cs[0].text, "*.log");
+        assert_eq!(cs[0].origin, ".sigilignore line 2");
+        // A BOM-only file has no patterns.
+        assert!(parse_ignore_file(b"\xEF\xBB\xBF").unwrap().is_empty());
+        // `./` on an ignore-file line is the same as the bare pattern.
+        let dotted = parse_ignore_file(b"./notes.tmp\n./sub/dir/\n").unwrap();
+        assert!(dotted[0].matches(b"notes.tmp", false));
+        assert!(dotted[1].matches(b"sub/dir", true));
+        assert!(!dotted[1].matches(b"x/sub/dir", true));
     }
 
     #[test]
