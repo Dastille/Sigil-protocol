@@ -1,5 +1,6 @@
-//! Skip rules for `sigil log add`: `--exclude PATTERN` (repeatable) and a `.sigilignore` file at
-//! the top of the source folder. In-house glob matcher, no dependency.
+//! Skip rules for folder walks: `--exclude PATTERN` (repeatable) and a `.sigilignore` file at
+//! the top of the source folder. Used by `sigil log add` and by Tome folder packing
+//! (`sigil seal DIR`). In-house glob matcher, no dependency.
 //!
 //! **Pattern language** (a small, documented subset of `.gitignore`; matched against the path
 //! relative to the source folder, `/`-separated, byte for byte, case-sensitive):
@@ -16,10 +17,11 @@
 //!
 //! A folder that matches is skipped **with everything under it** (it is not even read). In a
 //! `.sigilignore` file there is one pattern per line; blank lines and lines starting with `#` are
-//! ignored and trailing spaces/tabs are trimmed (write `\ ` to keep one). A leading `!` (re-include
-//! in `.gitignore`) is **refused** rather than silently read as a literal, as is any malformed
-//! pattern (unclosed `[`, a lone trailing `\`, an empty pattern): the run stops before reading or
-//! writing anything, so a typo can never quietly widen or narrow what is backed up.
+//! ignored and trailing spaces/tabs are trimmed (write `\ ` to keep one). CRLF line endings are
+//! accepted. Only the `.sigilignore` at the top of the source folder is read. A leading `!`
+//! (re-include in `.gitignore`) is **refused** rather than silently read as a literal, as is any
+//! malformed pattern (unclosed `[`, a lone trailing `\`, an empty pattern): the run stops before
+//! reading or writing anything, so a typo can never quietly widen or narrow what is packed.
 
 use std::path::Path;
 
@@ -105,17 +107,17 @@ impl ExcludePattern {
                 b'*' => {
                     if p.get(i + 1) == Some(&b'*') {
                         let at_seg_start = i == 0 || p[i - 1] == b'/';
-                        if at_seg_start && p.get(i + 2) == Some(&b'/') {
-                            toks.push(Tok::Dirs);
-                            has_slash = true;
-                            i += 3;
-                        } else {
-                            toks.push(Tok::Any);
-                            i += 2;
-                        }
+                        i += 2;
                         // a third `*` and beyond change nothing
                         while p.get(i) == Some(&b'*') {
                             i += 1;
+                        }
+                        if at_seg_start && p.get(i) == Some(&b'/') {
+                            toks.push(Tok::Dirs);
+                            has_slash = true;
+                            i += 1;
+                        } else {
+                            toks.push(Tok::Any);
                         }
                     } else {
                         toks.push(Tok::Star);
@@ -412,6 +414,16 @@ mod tests {
         assert!(any.matches(b"abcz", false) && any.matches(b"d/abz", false));
         let deep = pat("x/**z");
         assert!(deep.matches(b"x/a/b/z", false), "** elsewhere crosses /");
+        let bak = pat("**/*.bak");
+        assert!(
+            bak.matches(b"notes.bak", false),
+            "**/*.bak matches at the top"
+        );
+        assert!(
+            bak.matches(b"deep/notes.bak", false),
+            "**/*.bak matches in a subfolder"
+        );
+        assert!(!bak.matches(b"notes.bak.txt", false));
     }
 
     #[test]

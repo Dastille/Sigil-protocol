@@ -59,6 +59,11 @@ sigil inscribe -o tree.sg1 ./myfolder
 sigil de-scribe -o ./restored tree.sg1
 ```
 
+To leave files out of that Tome, add `--exclude '*.tmp'` (repeatable) or a `.sigilignore`
+file at the top of the folder (`#` comments, one pattern per line). `--no-ignore-file`
+skips the ignore file. See the Tomes section of the README
+(`repeatable_exclude_leaves_matching_files_and_folders_out`).
+
 ### Repair a damaged file
 
 ```

@@ -720,7 +720,7 @@ log add photos.sigil from Photos: added 1, changed 1, unchanged 2, missing 1, sk
   | `.tools-venv/` | every folder named `.tools-venv`, at any depth, with everything under it (trailing `/` = folders only) |
   | `*.tmp` | every file or folder whose name ends in `.tmp`, at any depth (`*`, `?`, `[a-z]`, `[!a-z]` never cross a `/`) |
   | `raw/*.dng` | `.dng` files directly in `DIR/raw` (a `/` in the pattern anchors it at the top of `DIR`; so does a leading `/`) |
-  | `**/cache/` , `logs/**` , `a/**/b` | `**` crosses folders: any depth / everything inside / zero or more folders between |
+  | `**/cache/` , `logs/**` , `a/**/b` , `**/*.bak` | `**` crosses folders: any depth / everything inside / zero or more folders between / `*.bak` at every depth (`double_star_forms`) |
   | `\*`, `\!x`, `\#x` | a literal `*`, `!x`, `#x` |
 
   A matching **folder is skipped with its whole subtree, unread** (an unreadable excluded folder

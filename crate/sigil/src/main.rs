@@ -463,6 +463,8 @@ fn load_identity(p: &Path) -> sigil::Result<Identity> {
 #[derive(Subcommand)]
 enum Cmd {
     /// Inscribe a file or a folder. Optional Dispatch after pack.
+    /// Folder: `--exclude PATTERN` (repeatable) and DIR/.sigilignore leave matching files
+    /// and whole folders out; `--no-ignore-file` skips the ignore file.
     #[command(visible_alias = "inscribe")]
     Seal {
         /// File or folder to wrap, or `-` to read the data from stdin (a pipe)
@@ -538,6 +540,15 @@ enum Cmd {
         /// file details can read; builds from before that need --old-tome-layout.
         #[arg(long = "no-file-details")]
         no_file_details: bool,
+        /// Folder only: skip files/folders matching PATTERN (relative to the folder; a
+        /// matching folder skips its whole subtree, unread). Repeatable, e.g.
+        /// --exclude target/ --exclude '*.tmp'. Same patterns as `log add --exclude`.
+        #[arg(long = "exclude", value_name = "PATTERN")]
+        exclude: Vec<String>,
+        /// Folder only: do not read DIR/.sigilignore (only --exclude patterns apply).
+        /// By default a .sigilignore at the top of DIR is read when present.
+        #[arg(long = "no-ignore-file")]
+        no_ignore_file: bool,
         /// A purpose label stored in the Sigil. It is a note, never an access control
         #[arg(long)]
         covenant: Option<String>,
@@ -4122,6 +4133,30 @@ fn report_skips(
     }
 }
 
+/// Tell the user, on stderr, every path left out of the Tome by `--exclude` or
+/// `.sigilignore`. Silent when nothing matched. Intentional excludes are not counted
+/// as `--fail-on-skip` skips.
+fn report_excluded(skips: &sigil::SkipReport) {
+    if skips.excluded_total == 0 {
+        return;
+    }
+    eprintln!(
+        "left out {} matching --exclude / .sigilignore:",
+        sigil::pretty::count(skips.excluded_total, "path", "paths")
+    );
+    for s in skips.excluded.iter().take(SKIPS_SHOWN) {
+        let tail = if s.is_dir { "/" } else { "" };
+        eprintln!(
+            "  excluded       {}{tail}  ({} from {})",
+            s.rel, s.pattern, s.origin
+        );
+    }
+    let shown = skips.excluded.len().min(SKIPS_SHOWN) as u64;
+    if skips.excluded_total > shown {
+        eprintln!("  ... and {} more", skips.excluded_total - shown);
+    }
+}
+
 /// `sigil unseal --salvage`: save what passes its own checks from a damaged Tome, print
 /// a bounded summary on stderr (with `json`, also the whole report as one JSON line on
 /// stdout), and exit 0 (all saved under their names), 7 (something written, something
@@ -5396,6 +5431,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             old_tome_layout,
             dotfiles,
             no_file_details,
+            exclude,
+            no_ignore_file,
             covenant,
             bind,
             chunk,
@@ -5461,6 +5498,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if (dotfiles || no_file_details) && !input.is_dir() {
                 return Err(
                     "--dotfiles and --no-file-details apply to a folder Inscribe only".into(),
+                );
+            }
+            if (!exclude.is_empty() || no_ignore_file) && !input.is_dir() {
+                return Err(
+                    "--exclude and --no-ignore-file apply to a folder Inscribe only".into(),
                 );
             }
             if ward_names_visible && (wards.is_empty() || pass.is_some() || !recipients.is_empty())
@@ -5618,13 +5660,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     return Err("folder Inscribe writes one pack. Omit --pieces.".into());
                 }
                 let old_layout = old_tome_layout || sigil::folder_old_layout_requested()?;
-                let tree_opts = sigil::TreeOpts {
-                    dotfiles,
-                    details: !no_file_details,
-                };
+                let tree_opts =
+                    sigil::TreeOpts::for_cli(dotfiles, !no_file_details, exclude, no_ignore_file);
                 let details_written = tree_opts.details && !old_layout;
-                let skips = sigil::tree_skips_opts(&input, tree_opts, details_written)?;
+                let skips = sigil::tree_skips_opts(&input, tree_opts.clone(), details_written)?;
                 report_skips(&input, &skips, fail_on_skip, details_written, dotfiles);
+                report_excluded(&skips);
                 if fail_on_skip && skips.total > 0 {
                     return Err(format!(
                         "--fail-on-skip: {} in {} would be left out of the Tome (listed above). Nothing was written",
@@ -5634,6 +5675,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     .into());
                 }
                 json_extra(&format!(",\"not_packed\":{}", skips.total));
+                if skips.excluded_total > 0 {
+                    json_extra(&format!(",\"excluded\":{}", skips.excluded_total));
+                }
                 if ward_names_visible {
                     eprintln!(
                         "WARNING: --ward-names-visible: every file name and size in {} is readable without a key; only the warded files' contents are locked",

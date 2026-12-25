@@ -4,6 +4,13 @@
 
 ### Commands
 
+- `sigil seal DIR` (and `inscribe`) accepts repeatable `--exclude PATTERN` and reads
+  `DIR/.sigilignore` by default, using the same pattern language as `log add`. A matching
+  folder is skipped unread. `--no-ignore-file` ignores `.sigilignore`. No `.sg1` change.
+  A folder with neither flag nor ignore file packs as before
+  (`no_exclude_and_no_sigilignore_packs_as_before`). `**/*.bak` now matches `*.bak` at
+  every depth (`double_star_forms`).
+
 - Combined repair, the new default for `sigil seal` of a single file of 1 MiB or more: the
   parts carry no repair pieces and the whole pack is wrapped in two Reed–Solomon codes, one
   inside every 512-byte block (fixes scattered bit rot in place) and one long code across the
