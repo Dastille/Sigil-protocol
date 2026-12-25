@@ -1493,9 +1493,6 @@ pub fn receiver_report_pool(sources: &[&Path]) -> Result<String> {
         return receiver_report(sources[0]);
     }
     let (c, _) = pool_collected(sources)?;
-    if c.complete >= 2 {
-        // Prefer reporting the object held by the most sources (already chosen).
-    }
     let Some(obj) = c.chosen.1 else {
         return Err(err(
             "these are old v1 packets (no object id); --report needs mana from a current `deluge --channel`",
