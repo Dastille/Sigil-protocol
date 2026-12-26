@@ -71,11 +71,15 @@ ESIs 0..K-1 of a block are its source symbols, K and up are repair symbols (sect
   still gather, alone or mixed with v2 packets of the same file.
 - **Gather** skips (and names on stderr) packet files that are damaged, cut off, from another file,
   or have impossible headers. When two packets claim the same `(source block, ESI)`, gather keeps
-  up to 16 distinct copies. If the first set fails the object SHA-256 check, gather retries other
-  copies: the same copy index across every duplicated symbol, then mixed copy positions across
-  those symbols. A pool also retries each source's copies. The whole retry uses at most 128 decode
+  up to 16 distinct copies. Copies past the 16th are ignored. If the first set fails the object
+  SHA-256 check, gather retries other copies: the same copy index across every duplicated symbol;
+  then, when the folder holds more symbols than one decode window, copy-0 windows of K+2 symbols;
+  then mixed copy positions, walking low copy indexes first and, at each index, small
+  changed-symbol sets before large ones. A pool also retries each source's copies at each alternate index, and
+  falls back to the pooled copy at that same index. The whole retry uses at most 128 decode
   attempts and checks for stop on every attempt, so a folder with hundreds of forged copies fails
-  closed instead of searching without bound. Single-folder gather uses the same bounded retry.
+  closed instead of searching without bound. The 128-attempt cap means gather does not try every
+  combination inside 16 copies per symbol. Single-folder gather uses the same bounded retry.
   Gather then checks the rebuilt bytes against the object SHA-256 (a forged packet with a
   recomputed checksum fails closed, nothing is written); and when short prints
   `have 4 of 10 needed, need 6 more`. RaptorQ sometimes needs 1-2 symbols beyond K;
@@ -89,7 +93,9 @@ ESIs 0..K-1 of a block are its source symbols, K and up are repair symbols (sect
   pooling cannot make gather write bytes that fail that check. An attacker who controls one
   source can withhold packets, send junk, or send forged packets. Failover can skip a bad
   source, and when two packets claim the same symbol gather can retry other copies, including
-  mixed copy positions, within 16 copies per symbol and 128 decode attempts. When
+  source-priority copies, copy-0 windows, and mixed copy positions, within 16 copies per symbol
+  and 128 decode attempts. That attempt cap is finite, so not every combination inside those 16
+  copies is tried. When
   the intended pool is still short, a complete valid Channel set for a different object can
   be written, the same as a single-folder gather. Two complete different objects are refused.
   An honest complete pool is kept when a foreign source is also present.
