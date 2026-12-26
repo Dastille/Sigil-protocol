@@ -1516,3 +1516,106 @@ fn pool_all_forged_thousands_fails_closed_quickly() {
         "all-forged pool must fail closed quickly, took {elapsed:?}"
     );
 }
+
+/// `p1` holds leading forgeries of symbols 0 and 1 plus honest copies of 2..N-1.
+/// `p2` holds honest copies of 0 and 1 plus 15 trailing `zzz-*` forgeries of 2..N-1.
+fn split_leading_vs_trailing_pool(d: &Path, extra: &str, n: usize) -> (PathBuf, PathBuf) {
+    let pkts = rain_extra(d, extra);
+    assert_eq!(pkts.len(), n, "extra {extra} rain holds {n} packets");
+    let p1 = d.join("lead-p1");
+    let p2 = d.join("lead-p2");
+    fs::create_dir_all(&p1).expect("mkdir");
+    fs::create_dir_all(&p2).expect("mkdir");
+    copy_forge_variant(&pkts[0], &p1.join("000-s0.mana"), 1);
+    copy_forge_variant(&pkts[1], &p1.join("000-s1a.mana"), 2);
+    copy_forge_variant(&pkts[1], &p1.join("000-s1b.mana"), 3);
+    for p in pkts.iter().skip(2) {
+        fs::copy(p, p1.join(p.file_name().unwrap())).expect("cp");
+    }
+    fs::copy(&pkts[0], p2.join(pkts[0].file_name().unwrap())).expect("cp");
+    fs::copy(&pkts[1], p2.join(pkts[1].file_name().unwrap())).expect("cp");
+    for (i, p) in pkts.iter().enumerate().skip(2) {
+        for j in 0..15 {
+            copy_forge_variant(p, &p2.join(format!("zzz-{i}-{j:02}.mana")), j as u8);
+        }
+    }
+    (p1, p2)
+}
+
+fn gather_pool_both_orders(d: &Path, p1: &Path, p2: &Path, tag: &str) {
+    let o = sigil(
+        d,
+        &[
+            "gather",
+            p1.to_str().unwrap(),
+            p2.to_str().unwrap(),
+            "-o",
+            &format!("{tag}12.sg1"),
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    rebuilt_matches(d, &format!("{tag}12.sg1"));
+
+    let o = sigil(
+        d,
+        &[
+            "gather",
+            p2.to_str().unwrap(),
+            p1.to_str().unwrap(),
+            "-o",
+            &format!("{tag}21.sg1"),
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    rebuilt_matches(d, &format!("{tag}21.sg1"));
+}
+
+/// Split pool of leading forgeries versus trailing forgeries rebuilds in either folder order.
+#[test]
+fn split_pool_leading_forgeries_rebuild_in_either_folder_order() {
+    let d = scratch("lead-pool-2");
+    let (p1, p2) = split_leading_vs_trailing_pool(&d, "2", 8);
+    gather_pool_both_orders(&d, &p1, &p2, "lp2");
+
+    let d = scratch("lead-pool-10");
+    let (p1, p2) = split_leading_vs_trailing_pool(&d, "10", 16);
+    gather_pool_both_orders(&d, &p1, &p2, "lp10");
+}
+
+/// Single folder: symbol 0's honest copy sits behind `L` leading forgeries; every
+/// other symbol keeps its honest copy first and adds 15 trailing `zzz-*` copies.
+fn single_leading_honest_behind_trailing_dups(d: &Path, lead: usize) {
+    let pkts = rain_extra(d, "10");
+    assert_eq!(pkts.len(), 16, "extra 10 rain holds 16 packets");
+    let folder = d.join(format!("lead-{lead}"));
+    fs::create_dir_all(&folder).expect("mkdir");
+    for p in &pkts {
+        fs::copy(p, folder.join(p.file_name().unwrap())).expect("cp");
+    }
+    for j in 0..lead {
+        copy_forge_variant(
+            &pkts[0],
+            &folder.join(format!("000-s0-{j:02}.mana")),
+            j as u8,
+        );
+    }
+    for (i, p) in pkts.iter().enumerate().skip(1) {
+        for j in 0..15 {
+            copy_forge_variant(p, &folder.join(format!("zzz-{i}-{j:02}.mana")), j as u8);
+        }
+    }
+    let out = format!("lead-{lead}.sg1");
+    let o = sigil(d, &["gather", folder.to_str().unwrap(), "-o", &out]);
+    assert!(o.status.success(), "L={lead}: {}", text(&o));
+    rebuilt_matches(d, &out);
+}
+
+/// Honest copy of one symbol at index 2, 5, or 15 must still rebuild when the
+/// other symbols carry trailing duplicates.
+#[test]
+fn single_symbol_honest_copy_behind_leading_forgeries_rebuilds() {
+    for lead in [2usize, 5, 15] {
+        let d = scratch(&format!("lead-single-{lead}"));
+        single_leading_honest_behind_trailing_dups(&d, lead);
+    }
+}
