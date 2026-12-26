@@ -651,12 +651,11 @@ pub fn sgto_rewrap(block: &[u8], cek: &[u8; 32], edit: &SgtoEdit<'_>) -> Result<
     if !edit.replace {
         for r in old {
             match r[0] {
-                KIND_X25519 => {
-                    if drop_hints.iter().any(|h| r[1..9] == h[..]) {
-                        removed += 1;
-                        continue;
-                    }
+                KIND_X25519 if drop_hints.iter().any(|h| r[1..9] == h[..]) => {
+                    removed += 1;
+                    continue;
                 }
+                KIND_X25519 => {}
                 _ if edit.drop_pass || edit.new_pass.is_some() => continue,
                 _ => {}
             }
