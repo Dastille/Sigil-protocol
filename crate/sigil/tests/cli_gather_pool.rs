@@ -444,10 +444,18 @@ fn piece_folders_pool_across_sources() {
 
 /// Rewrite one packet's symbol and recompute its (unkeyed) checksum.
 fn forge(p: &Path) {
+    forge_variant(p, 0);
+}
+
+/// Same as [`forge`], but each `salt` yields a distinct forged payload.
+fn forge_variant(p: &Path, salt: u8) {
     let b = fs::read(p).expect("r");
     let end = b.len() - 32;
     let mut body = b[..end].to_vec();
     body[60] ^= 0xFF;
+    if body.len() > 61 {
+        body[61] ^= salt.wrapping_add(1);
+    }
     body.extend_from_slice(&sigil::sha256(&body));
     fs::write(p, body).expect("w");
 }
@@ -953,4 +961,316 @@ fn missing_sources_file_names_the_path() {
             || err.to_lowercase().contains("not found"),
         "plain-language error expected: {err}"
     );
+}
+
+fn copy_forge(from: &Path, to: &Path) {
+    fs::copy(from, to).expect("cp");
+    forge(to);
+}
+
+fn copy_forge_variant(from: &Path, to: &Path, salt: u8) {
+    fs::copy(from, to).expect("cp");
+    forge_variant(to, salt);
+}
+
+/// st1 holds a forged copy of a-symbol 1 (`000-*`) plus honest a-symbols 2 and 3.
+/// st2 holds honest a-symbol 1 plus forged copies of a-symbols 2 and 3 (`zzz-*`).
+/// Honest packets of `a` are split across the two folders, so mixed copy positions
+/// are required. `b` supplies the rest of the needed symbols.
+fn staggered_forged_folders(d: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let (a, b, _c) = three_partials(d);
+    let a_pkts = rq(&a);
+    assert_eq!(a_pkts.len(), 3, "partial a holds three packets");
+    let st1 = d.join("st1");
+    let st2 = d.join("st2");
+    fs::create_dir_all(&st1).expect("mkdir");
+    fs::create_dir_all(&st2).expect("mkdir");
+    copy_forge(&a_pkts[0], &st1.join("000-a1.mana"));
+    fs::copy(&a_pkts[1], st1.join(a_pkts[1].file_name().unwrap())).expect("cp");
+    fs::copy(&a_pkts[2], st1.join(a_pkts[2].file_name().unwrap())).expect("cp");
+    fs::copy(&a_pkts[0], st2.join(a_pkts[0].file_name().unwrap())).expect("cp");
+    copy_forge(&a_pkts[1], &st2.join("zzz-a2.mana"));
+    copy_forge(&a_pkts[2], &st2.join("zzz-a3.mana"));
+    (st1, st2, b)
+}
+
+fn assert_report_partial_agree_success(d: &Path, sources: &[&str], out: &str) {
+    let mut report_args = vec!["gather", "--report"];
+    report_args.extend_from_slice(sources);
+    let o = sigil(d, &report_args);
+    assert!(o.status.success(), "{}", text(&o));
+    let line = String::from_utf8_lossy(&o.stdout);
+    assert!(line.starts_with("SGNAK1 "), "{line}");
+    if let Some((have, needed)) = report_have_needed(line.trim()) {
+        assert_eq!(
+            have, needed,
+            "verified rebuild must let --report count a complete set: {line}"
+        );
+    }
+
+    let partial_out = format!("{out}.partial-check.sg1");
+    let mut partial_args = vec!["gather"];
+    partial_args.extend_from_slice(sources);
+    partial_args.extend_from_slice(&["-o", &partial_out, "--partial"]);
+    let o = sigil(d, &partial_args);
+    assert!(o.status.success(), "{}", text(&o));
+    rebuilt_matches(d, &partial_out);
+    assert!(
+        !d.join(format!("{partial_out}.partial.json")).exists(),
+        "successful --partial must not write a short receipt"
+    );
+}
+
+/// Staggered forged copies across two folders must rebuild in either source order.
+#[test]
+fn staggered_forged_copies_rebuild_in_either_folder_order() {
+    let d = scratch("stagger");
+    let (st1, st2, b) = staggered_forged_folders(&d);
+
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            st1.to_str().unwrap(),
+            st2.to_str().unwrap(),
+            b.to_str().unwrap(),
+            "-o",
+            "st12.sg1",
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    rebuilt_matches(&d, "st12.sg1");
+    assert_report_partial_agree_success(
+        &d,
+        &[
+            st1.to_str().unwrap(),
+            st2.to_str().unwrap(),
+            b.to_str().unwrap(),
+        ],
+        "st12",
+    );
+
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            st2.to_str().unwrap(),
+            st1.to_str().unwrap(),
+            b.to_str().unwrap(),
+            "-o",
+            "st21.sg1",
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    rebuilt_matches(&d, "st21.sg1");
+    assert_report_partial_agree_success(
+        &d,
+        &[
+            st2.to_str().unwrap(),
+            st1.to_str().unwrap(),
+            b.to_str().unwrap(),
+        ],
+        "st21",
+    );
+}
+
+/// Honest copy at the documented copy cap still rebuilds.
+#[test]
+fn retry_at_copy_cap_rebuilds() {
+    let d = scratch("cap-at");
+    rain(&d, "2");
+    let rain_dir = d.join("rain");
+    let pkts = rq(&rain_dir);
+    assert!(pkts.len() >= 6);
+    let folder = d.join("at-cap");
+    fs::create_dir_all(&folder).expect("mkdir");
+    for p in &pkts {
+        fs::copy(p, folder.join(p.file_name().unwrap())).expect("cp");
+    }
+    // 15 distinct forged copies sort first; the honest packet is copy 16 (the cap).
+    for i in 0..15 {
+        copy_forge_variant(&pkts[0], &folder.join(format!("000-{i:02}.mana")), i as u8);
+    }
+    let o = sigil(&d, &["gather", "at-cap", "-o", "at-cap.sg1"]);
+    assert!(o.status.success(), "{}", text(&o));
+    rebuilt_matches(&d, "at-cap.sg1");
+    let human = text(&o);
+    assert!(
+        human.contains("gathered Sigil"),
+        "single-input wording stays: {human}"
+    );
+}
+
+/// Honest copy past the copy cap is ignored; gather fails closed quickly.
+#[test]
+fn retry_past_copy_cap_fails_closed_quickly() {
+    let d = scratch("cap-past");
+    rain(&d, "2");
+    let rain_dir = d.join("rain");
+    let pkts = rq(&rain_dir);
+    assert!(pkts.len() >= 6);
+    let folder = d.join("past-cap");
+    fs::create_dir_all(&folder).expect("mkdir");
+    for p in pkts.iter().skip(1) {
+        fs::copy(p, folder.join(p.file_name().unwrap())).expect("cp");
+    }
+    // 16 distinct forged copies fill the cap; the honest packet sorts last and is past it.
+    for i in 0..16 {
+        copy_forge_variant(&pkts[0], &folder.join(format!("000-{i:02}.mana")), i as u8);
+    }
+    fs::copy(&pkts[0], folder.join("zzz-honest.mana")).expect("cp");
+    // Extra forged copies must not cause unbounded work.
+    for i in 0..40 {
+        copy_forge_variant(
+            &pkts[0],
+            &folder.join(format!("zzz-x-{i:02}.mana")),
+            (i as u8).wrapping_add(16),
+        );
+    }
+
+    let started = std::time::Instant::now();
+    let o = sigil(&d, &["gather", "past-cap", "-o", "past-cap.sg1"]);
+    let elapsed = started.elapsed();
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!d.join("past-cap.sg1").exists());
+    assert!(
+        elapsed.as_secs() < 20,
+        "past-cap retry must fail closed quickly, took {elapsed:?}"
+    );
+
+    let o = sigil(&d, &["gather", "past-cap", "-o", "past-p.sg1", "--partial"]);
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!d.join("past-p.sg1").exists());
+    let receipt = fs::read_to_string(d.join("past-p.sg1.partial.json")).expect("receipt");
+    assert!(
+        receipt.contains("\"packets_verified\":false"),
+        "partial must not mark a past-cap unverified set as verified: {receipt}"
+    );
+}
+
+/// Pool at the copy cap still rebuilds when the honest copy is the 16th try.
+#[test]
+fn pool_retry_at_copy_cap_rebuilds() {
+    let d = scratch("pool-cap-at");
+    let (a, b, _c) = three_partials(&d);
+    let forged = d.join("cap-forged");
+    fs::create_dir_all(&forged).expect("mkdir");
+    let victim = rq(&a)[0].clone();
+    for i in 0..15 {
+        copy_forge_variant(&victim, &forged.join(format!("000-{i:02}.mana")), i as u8);
+    }
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            forged.to_str().unwrap(),
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+            "-o",
+            "pool-at-cap.sg1",
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    rebuilt_matches(&d, "pool-at-cap.sg1");
+}
+
+/// A pool of many forged copies and no honest packets fails closed quickly.
+#[test]
+fn pool_past_retry_cap_with_many_forgeries_fails_closed_quickly() {
+    let d = scratch("cap-many");
+    rain(&d, "2");
+    let forged = d.join("many-forged");
+    fs::create_dir_all(&forged).expect("mkdir");
+    for (j, p) in rq(&d.join("rain")).iter().take(6).enumerate() {
+        for i in 0..20 {
+            copy_forge_variant(p, &forged.join(format!("000-{j}-{i:02}.mana")), i as u8);
+        }
+    }
+    let empty = d.join("empty-many");
+    fs::create_dir_all(&empty).expect("mkdir");
+
+    let started = std::time::Instant::now();
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            forged.to_str().unwrap(),
+            empty.to_str().unwrap(),
+            "-o",
+            "many.sg1",
+        ],
+    );
+    let elapsed = started.elapsed();
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!d.join("many.sg1").exists());
+    assert!(
+        elapsed.as_secs() < 20,
+        "many forged copies must fail closed quickly, took {elapsed:?}"
+    );
+
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            "--report",
+            forged.to_str().unwrap(),
+            empty.to_str().unwrap(),
+        ],
+    );
+    let line = String::from_utf8_lossy(&o.stdout);
+    if o.status.success() {
+        let (have, needed) = report_have_needed(line.trim()).expect(&line);
+        assert!(
+            have < needed,
+            "unverified forged symbols must not report {have}/{needed}: {line}"
+        );
+    }
+
+    let o = sigil(
+        &d,
+        &[
+            "gather",
+            forged.to_str().unwrap(),
+            empty.to_str().unwrap(),
+            "-o",
+            "many-p.sg1",
+            "--partial",
+        ],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!d.join("many-p.sg1").exists());
+}
+
+/// Single-folder gather retries honest packets hidden behind `000-*` forged copies.
+#[test]
+fn single_folder_forged_duplicates_rebuild() {
+    let d = scratch("single-dup");
+    rain(&d, "2");
+    let rain_dir = d.join("rain");
+    let folder = d.join("one");
+    fs::create_dir_all(&folder).expect("mkdir");
+    for p in rq(&rain_dir) {
+        fs::copy(&p, folder.join(p.file_name().unwrap())).expect("cp");
+    }
+    for (i, p) in rq(&rain_dir).iter().enumerate() {
+        copy_forge(p, &folder.join(format!("000-{i}.mana")));
+    }
+
+    let o = sigil(&d, &["gather", "one", "-o", "one.sg1"]);
+    assert!(o.status.success(), "{}", text(&o));
+    rebuilt_matches(&d, "one.sg1");
+    let human = text(&o);
+    assert!(
+        human.contains("gathered Sigil"),
+        "single-input wording stays: {human}"
+    );
+
+    let o = sigil(&d, &["gather", "--report", "one"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let line = String::from_utf8_lossy(&o.stdout);
+    assert!(line.starts_with("SGNAK1 "), "{line}");
+
+    let o = sigil(&d, &["gather", "one", "-o", "one-p.sg1", "--partial"]);
+    assert!(o.status.success(), "{}", text(&o));
+    rebuilt_matches(&d, "one-p.sg1");
 }

@@ -241,10 +241,12 @@ succeeds (`mend --scan` reports the deeper path).
 folders or files. Per-packet checks plus the full object SHA-256 decide validity, so pooling
 cannot make gather write bytes that fail that check. An attacker who controls one source can
 withhold packets, send junk, or send forged packets. Failover can skip a bad source, and when
-two packets claim the same symbol gather can retry the other copy. When the intended pool is
-still short, a complete valid Channel set for a different object can be written, the same as
-a single-folder gather. Two complete different objects are refused. An honest complete pool
-is kept when a foreign source is also present.
+two packets claim the same symbol gather can retry other copies, including mixed copy positions
+across symbols. Gather keeps at most 16 distinct copies of one symbol and tries at most 128
+decode attempts, then fails closed. Single-folder gather uses the same bounded retry. When the
+intended pool is still short, a complete valid Channel set for a different object can be written,
+the same as a single-folder gather. Two complete different objects are refused. An honest complete
+pool is kept when a foreign source is also present.
 
 ## 5. Evaluation
 
