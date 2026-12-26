@@ -29,8 +29,8 @@
 //! against the object SHA-256, so a forged packet fails closed instead of yielding
 //! different bytes. Distinct copies of the same `(source_block, ESI)` are kept up
 //! to 16; if the first set fails that check, gather retries other copies, including
-//! copy-0 subsets when extra symbols exist and mixed copy positions, within 128
-//! decode attempts. When the folder holds complete mana for more than one file,
+//! mixed copy positions, within 128 decode attempts. When the folder holds complete
+//! mana for more than one file,
 //! gather refuses (nothing written) instead of silently rebuilding one.
 
 use crate::Result;
@@ -1121,7 +1121,7 @@ struct DecodedObject {
 /// pool cannot force an unbounded decode search.
 const MAX_ALT_COPIES: usize = 16;
 /// Cap on decode attempts while retrying duplicate copies (uniform index,
-/// per-source copies, copy-0 subsets, then mixed positions).
+/// per-source copies, then mixed positions).
 const MAX_DECODE_ATTEMPTS: usize = 128;
 
 fn sha_mismatch(e: &crate::Error) -> bool {
@@ -1235,69 +1235,82 @@ fn next_varied(vals: &mut [usize], maxes: &[usize]) -> bool {
     false
 }
 
-fn needed_symbols(chosen: ([u8; 12], Option<[u8; 32]>)) -> Result<usize> {
-    let oti = ObjectTransmissionInformation::deserialize(&chosen.0);
-    let sizes = block_sizes(&oti).ok_or_else(|| err("unusable transmission parameters"))?;
-    Ok(sizes.iter().copied().sum::<u32>() as usize)
-}
-
-/// Copy-0 windows of `needed + 2` symbols. Used when the folder holds more
-/// symbols than one window, so a forged first copy can sit outside the window.
-/// Single-symbol drops are omitted: a present symbol whose honest copy is past
-/// the 16-copy cap must still fail closed.
-fn copy0_keep_sets(n: usize, needed: usize, limit: usize) -> Vec<Vec<usize>> {
-    let mut out = Vec::new();
-    if needed == 0 || limit == 0 {
-        return out;
+fn push_mixed_choice(
+    out: &mut Vec<Vec<usize>>,
+    lens: &[usize],
+    dup: &[usize],
+    comb: &[usize],
+    vals: &[usize],
+    limit: usize,
+) {
+    if out.len() >= limit {
+        return;
     }
-    let width = needed.saturating_add(2).min(n);
-    if width < needed || width >= n {
-        return out;
+    let dist = comb.len();
+    let uniform = dist == dup.len() && vals.windows(2).all(|w| w[0] == w[1]);
+    if uniform {
+        return;
     }
-    let mut start = 0usize;
-    while start < n && out.len() < limit {
-        let end = start.saturating_add(width).min(n);
-        if end.saturating_sub(start) >= needed {
-            out.push((start..end).collect());
-        }
-        start = start.saturating_add(width);
-    }
-    if n >= width {
-        for start in 0..=n - width {
-            if out.len() >= limit {
-                return out;
-            }
-            let keep: Vec<usize> = (start..start + width).collect();
-            if !out.iter().any(|prev| prev == &keep) {
-                out.push(keep);
+    let mut idx = vec![0usize; lens.len()];
+    for (k, &ci) in comb.iter().enumerate() {
+        if let (Some(&dup_i), Some(&v)) = (dup.get(ci), vals.get(k)) {
+            if let Some(slot) = idx.get_mut(dup_i) {
+                *slot = v;
             }
         }
     }
-    out
+    out.push(idx);
 }
 
-fn pick_keep<'a, T>(groups: &'a [Vec<T>], keep: &[usize]) -> Result<Vec<&'a T>> {
-    let mut uniq = Vec::with_capacity(keep.len());
-    for &gi in keep {
-        let g = groups
-            .get(gi)
-            .ok_or_else(|| err("internal: subset group missing"))?;
-        let pkt = g
-            .first()
-            .ok_or_else(|| err("internal: empty candidate group"))?;
-        uniq.push(pkt);
+fn mixed_maxes(lens: &[usize], dup: &[usize], comb: &[usize], radius: usize) -> (Vec<usize>, bool) {
+    let mut maxes = Vec::with_capacity(comb.len());
+    let mut can_reach = false;
+    for &ci in comb {
+        let Some(&dup_i) = dup.get(ci) else {
+            maxes.push(1);
+            continue;
+        };
+        let len = lens.get(dup_i).copied().unwrap_or(1).min(MAX_ALT_COPIES);
+        let hi = len.saturating_sub(1).min(radius).max(1);
+        if hi >= radius {
+            can_reach = true;
+        }
+        maxes.push(hi);
     }
-    if uniq.len() != keep.len() {
-        return Err(err("internal: subset length mismatch"));
+    (maxes, can_reach)
+}
+
+fn emit_mixed_radius(
+    out: &mut Vec<Vec<usize>>,
+    lens: &[usize],
+    dup: &[usize],
+    comb: &[usize],
+    radius: usize,
+    limit: usize,
+) {
+    let (maxes, can_reach) = mixed_maxes(lens, dup, comb, radius);
+    if !can_reach {
+        return;
     }
-    Ok(uniq)
+    let mut vals = vec![1usize; comb.len()];
+    loop {
+        if out.len() >= limit {
+            return;
+        }
+        let peak = vals.iter().copied().max().unwrap_or(0);
+        if peak == radius {
+            push_mixed_choice(out, lens, dup, comb, &vals, limit);
+        }
+        if !next_varied(&mut vals, &maxes) {
+            break;
+        }
+    }
 }
 
 /// Mixed copy-index vectors for groups with more than one copy. Uniform
 /// all-same-index vectors are left to the earlier uniform pass.
-/// Candidates are ordered by copy-index radius, then by how many symbols
-/// change, so trailing duplicates cannot consume the budget before low-index
-/// multi-symbol combinations.
+/// Low copy indexes on one or two symbols are tried before high indexes on
+/// many symbols, so trailing duplicates cannot consume the budget first.
 fn mixed_copy_choices(lens: &[usize], limit: usize) -> Vec<Vec<usize>> {
     let dup: Vec<usize> = lens
         .iter()
@@ -1316,63 +1329,48 @@ fn mixed_copy_choices(lens: &[usize], limit: usize) -> Vec<Vec<usize>> {
         .unwrap_or(1)
         .clamp(1, MAX_ALT_COPIES);
     let mut out = Vec::new();
-    // Walk copy-index radius upward, and at each radius try small changed-symbol
-    // sets before large ones, so two mixed honest positions are tried before
-    // trailing duplicates on many other symbols fill the budget.
-    for radius in 1..max_len {
-        if out.len() >= limit {
-            break;
-        }
-        for dist in 1..=n {
+    // One symbol at copy index 1.
+    for ci in 0..n {
+        emit_mixed_radius(&mut out, lens, &dup, &[ci], 1, limit);
+    }
+    // Two symbols, walking copy-index radius upward for each pair.
+    if n >= 2 {
+        let mut comb = vec![0usize, 1];
+        loop {
             if out.len() >= limit {
                 break;
             }
-            let mut comb: Vec<usize> = (0..dist).collect();
-            loop {
-                if out.len() >= limit {
-                    break;
-                }
-                let mut maxes = Vec::with_capacity(dist);
-                let mut can_reach = false;
-                for &ci in &comb {
-                    let Some(&dup_i) = dup.get(ci) else {
-                        maxes.push(1);
-                        continue;
-                    };
-                    let len = lens.get(dup_i).copied().unwrap_or(1).min(MAX_ALT_COPIES);
-                    let hi = len.saturating_sub(1).min(radius).max(1);
-                    if hi >= radius {
-                        can_reach = true;
-                    }
-                    maxes.push(hi);
-                }
-                if can_reach {
-                    let mut vals = vec![1usize; dist];
-                    loop {
-                        if out.len() >= limit {
-                            break;
-                        }
-                        let peak = vals.iter().copied().max().unwrap_or(0);
-                        let uniform = dist == n && vals.windows(2).all(|w| w[0] == w[1]);
-                        if peak == radius && !uniform {
-                            let mut idx = vec![0usize; lens.len()];
-                            for (k, &ci) in comb.iter().enumerate() {
-                                if let (Some(&dup_i), Some(&v)) = (dup.get(ci), vals.get(k)) {
-                                    if let Some(slot) = idx.get_mut(dup_i) {
-                                        *slot = v;
-                                    }
-                                }
-                            }
-                            out.push(idx);
-                        }
-                        if !next_varied(&mut vals, &maxes) {
-                            break;
-                        }
-                    }
-                }
-                if !next_combination(&mut comb, n) {
-                    break;
-                }
+            for radius in 1..max_len {
+                emit_mixed_radius(&mut out, lens, &dup, &comb, radius, limit);
+            }
+            if !next_combination(&mut comb, n) {
+                break;
+            }
+        }
+    }
+    // Remaining mixed candidates: higher indexes on one symbol, then larger sets.
+    for radius in 2..max_len {
+        if out.len() >= limit {
+            break;
+        }
+        for ci in 0..n {
+            emit_mixed_radius(&mut out, lens, &dup, &[ci], radius, limit);
+        }
+    }
+    for dist in 3..=n {
+        if out.len() >= limit {
+            break;
+        }
+        let mut comb: Vec<usize> = (0..dist).collect();
+        loop {
+            if out.len() >= limit {
+                break;
+            }
+            for radius in 1..max_len {
+                emit_mixed_radius(&mut out, lens, &dup, &comb, radius, limit);
+            }
+            if !next_combination(&mut comb, n) {
+                break;
             }
         }
     }
@@ -1455,26 +1453,6 @@ fn decode_copy_groups(
         }
     }
     if last_sha.is_some() {
-        if let Ok(needed) = needed_symbols(chosen) {
-            let remain = MAX_DECODE_ATTEMPTS.saturating_sub(attempts);
-            for keep in copy0_keep_sets(groups.len(), needed, remain) {
-                if attempts >= MAX_DECODE_ATTEMPTS {
-                    break;
-                }
-                crate::repair_ctl::check()?;
-                attempts += 1;
-                let uniq = pick_keep(groups, &keep)?;
-                match decode_encoding_set(chosen, &uniq) {
-                    Ok(data) => return Ok(data),
-                    Err(e) if sha_mismatch(&e) || mana_short(&e) => {
-                        if sha_mismatch(&e) {
-                            last_sha = Some(e);
-                        }
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-        }
         let remain = MAX_DECODE_ATTEMPTS.saturating_sub(attempts);
         for idx in mixed_copy_choices(&lens, remain) {
             if attempts >= MAX_DECODE_ATTEMPTS {
@@ -1631,27 +1609,6 @@ fn decode_chosen(
         }
     }
     if last_sha.is_some() {
-        if let Ok(needed) = needed_symbols(chosen) {
-            let remain = MAX_DECODE_ATTEMPTS.saturating_sub(attempts);
-            for keep in copy0_keep_sets(groups.len(), needed, remain) {
-                if attempts >= MAX_DECODE_ATTEMPTS {
-                    break;
-                }
-                crate::repair_ctl::check()?;
-                attempts += 1;
-                let uniq = pick_keep(&groups, &keep)?;
-                let uniq: Vec<&PoolPacket> = uniq.into_iter().copied().collect();
-                match decode_packet_set(chosen, &uniq, duplicates) {
-                    Ok(decoded) => return Ok(decoded),
-                    Err(e) if sha_mismatch(&e) || mana_short(&e) => {
-                        if sha_mismatch(&e) {
-                            last_sha = Some(e);
-                        }
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-        }
         let remain = MAX_DECODE_ATTEMPTS.saturating_sub(attempts);
         for idx in mixed_copy_choices(&lens, remain) {
             if attempts >= MAX_DECODE_ATTEMPTS {
@@ -1757,9 +1714,9 @@ fn short_have(e: &crate::Error) -> u32 {
 /// A missing, empty, unreadable, or junk-only source is skipped; valid packets from
 /// the rest are pooled. Distinct copies of the same `(source_block, ESI)` are kept,
 /// and if the first set fails the object SHA-256 check gather retries alternate
-/// copies, then each source's copies, then copy-0 subsets when extra symbols
-/// exist, then mixed copy positions, within 16 copies per symbol and 128 decode
-/// attempts. Failover can still skip each source in turn.
+/// copies, then each source's copies at each alternate index, then mixed copy
+/// positions, within 16 copies per symbol and 128 decode attempts. Failover can
+/// still skip each source in turn.
 /// Nothing is returned unless the rebuilt bytes match the object SHA-256.
 pub fn gather_fountain_pool(sources: &[&Path]) -> Result<(Vec<u8>, FountainPool)> {
     if sources.is_empty() {
