@@ -108,17 +108,38 @@ fn wait_for_scratch(tmp: &Path) -> PathBuf {
     panic!("drill scratch folder did not appear in {}", tmp.display());
 }
 
-fn wait_exit(child: &mut std::process::Child, sig: &str) {
-    let pid = child.id();
-    let _ = Command::new("kill").args([sig, &pid.to_string()]).status();
-    for _ in 0..80 {
+#[cfg(unix)]
+fn spawn_drill(dir: &Path, tmp: &Path) -> std::process::Child {
+    Command::new(env!("CARGO_BIN_EXE_sigil"))
+        .current_dir(dir)
+        .env("TMPDIR", tmp)
+        .env_remove("SIGIL_SOFT_AUTHENTICATOR")
+        .args(["drill", "a.sg1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn drill")
+}
+
+#[cfg(unix)]
+fn collect_exit(mut child: std::process::Child, why: &str, rounds: u32) -> Output {
+    for _ in 0..rounds {
         if child.try_wait().ok().flatten().is_some() {
-            return;
+            return child.wait_with_output().expect("collect drill output");
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     let _ = child.kill();
-    panic!("drill did not exit after {sig}");
+    let _ = child.wait();
+    panic!("drill did not exit after {why}");
+}
+
+#[cfg(unix)]
+fn wait_exit(child: std::process::Child, sig: &str) -> Output {
+    let pid = child.id();
+    let _ = Command::new("kill").args([sig, &pid.to_string()]).status();
+    collect_exit(child, sig, 80)
 }
 
 #[cfg(unix)]
@@ -127,18 +148,43 @@ fn send_sig(pid: u32, sig: &str) {
 }
 
 #[cfg(unix)]
-fn wait_exit_two(child: &mut std::process::Child, first: &str, second: &str) {
+fn wait_exit_two(child: std::process::Child, first: &str, second: &str) -> Output {
     let pid = child.id();
     send_sig(pid, first);
     send_sig(pid, second);
-    for _ in 0..160 {
-        if child.try_wait().ok().flatten().is_some() {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let _ = child.kill();
-    panic!("drill did not exit after {first} then {second}");
+    collect_exit(child, &format!("{first} then {second}"), 160)
+}
+
+#[cfg(unix)]
+fn assert_stopped_drill(o: &Output, tmp: &Path, archive: &Path, before: &str) {
+    let out = text(o);
+    assert!(
+        leftover_scratch(tmp).is_empty(),
+        "stopped drill must remove scratch: {:?}",
+        leftover_scratch(tmp)
+    );
+    assert!(
+        !out.contains("archive bytes changed"),
+        "stopped drill must not claim the archive changed: {out}"
+    );
+    assert!(
+        !out.contains("(unread)"),
+        "stopped drill must print the real SHA-256: {out}"
+    );
+    assert!(
+        out.to_lowercase().contains("stopped"),
+        "stopped drill must keep the stop reason: {out}"
+    );
+    assert!(
+        out.contains(before),
+        "stopped drill must print the input SHA-256 {before}: {out}"
+    );
+    assert_eq!(
+        o.status.code(),
+        Some(130),
+        "stopped drill must exit 130: {out}"
+    );
+    assert_untouched(archive, before);
 }
 
 #[cfg(unix)]
@@ -620,24 +666,10 @@ fn sigterm_mid_drill_removes_scratch() {
     // Large enough that the scratch folder is visible before the drill finishes.
     seal_plain(&d, &noise(6 * 1024 * 1024, 21));
     let before = sha256_file(&d.join("a.sg1"));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sigil"))
-        .current_dir(&*d)
-        .env("TMPDIR", tmp.path())
-        .env_remove("SIGIL_SOFT_AUTHENTICATOR")
-        .args(["drill", "a.sg1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn drill");
+    let child = spawn_drill(&d, tmp.path());
     let _scratch = wait_for_scratch(tmp.path());
-    wait_exit(&mut child, "-TERM");
-    assert!(
-        leftover_scratch(tmp.path()).is_empty(),
-        "SIGTERM must remove drill scratch: {:?}",
-        leftover_scratch(tmp.path())
-    );
-    assert_untouched(&d.join("a.sg1"), &before);
+    let o = wait_exit(child, "-TERM");
+    assert_stopped_drill(&o, tmp.path(), &d.join("a.sg1"), &before);
 }
 
 #[cfg(unix)]
@@ -647,24 +679,23 @@ fn sigint_mid_drill_removes_scratch() {
     let tmp = common::scratch("drill-int-tmp");
     seal_plain(&d, &noise(6 * 1024 * 1024, 22));
     let before = sha256_file(&d.join("a.sg1"));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sigil"))
-        .current_dir(&*d)
-        .env("TMPDIR", tmp.path())
-        .env_remove("SIGIL_SOFT_AUTHENTICATOR")
-        .args(["drill", "a.sg1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn drill");
+    let child = spawn_drill(&d, tmp.path());
     let _scratch = wait_for_scratch(tmp.path());
-    wait_exit(&mut child, "-INT");
-    assert!(
-        leftover_scratch(tmp.path()).is_empty(),
-        "SIGINT must remove drill scratch: {:?}",
-        leftover_scratch(tmp.path())
-    );
-    assert_untouched(&d.join("a.sg1"), &before);
+    let o = wait_exit(child, "-INT");
+    assert_stopped_drill(&o, tmp.path(), &d.join("a.sg1"), &before);
+}
+
+#[cfg(unix)]
+#[test]
+fn sighup_mid_drill_removes_scratch() {
+    let d = common::scratch("drill-hup");
+    let tmp = common::scratch("drill-hup-tmp");
+    seal_plain(&d, &noise(6 * 1024 * 1024, 28));
+    let before = sha256_file(&d.join("a.sg1"));
+    let child = spawn_drill(&d, tmp.path());
+    let _scratch = wait_for_scratch(tmp.path());
+    let o = wait_exit(child, "-HUP");
+    assert_stopped_drill(&o, tmp.path(), &d.join("a.sg1"), &before);
 }
 
 #[cfg(unix)]
@@ -675,25 +706,11 @@ fn two_stop_signals_mid_drill_remove_scratch() {
     // Large enough that out/ holds decrypted bytes before the drill finishes.
     seal_plain(&d, &noise(12 * 1024 * 1024, 24));
     let before = sha256_file(&d.join("a.sg1"));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sigil"))
-        .current_dir(&*d)
-        .env("TMPDIR", tmp.path())
-        .env_remove("SIGIL_SOFT_AUTHENTICATOR")
-        .args(["drill", "a.sg1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn drill");
+    let child = spawn_drill(&d, tmp.path());
     let scratch = wait_for_scratch(tmp.path());
     wait_for_out_data(&scratch);
-    wait_exit_two(&mut child, "-TERM", "-TERM");
-    assert!(
-        leftover_scratch(tmp.path()).is_empty(),
-        "two SIGTERM signals must remove drill scratch: {:?}",
-        leftover_scratch(tmp.path())
-    );
-    assert_untouched(&d.join("a.sg1"), &before);
+    let o = wait_exit_two(child, "-TERM", "-TERM");
+    assert_stopped_drill(&o, tmp.path(), &d.join("a.sg1"), &before);
 }
 
 #[cfg(unix)]
@@ -703,25 +720,119 @@ fn two_int_signals_mid_drill_remove_scratch() {
     let tmp = common::scratch("drill-two-int-tmp");
     seal_plain(&d, &noise(12 * 1024 * 1024, 25));
     let before = sha256_file(&d.join("a.sg1"));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sigil"))
-        .current_dir(&*d)
-        .env("TMPDIR", tmp.path())
-        .env_remove("SIGIL_SOFT_AUTHENTICATOR")
-        .args(["drill", "a.sg1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn drill");
+    let child = spawn_drill(&d, tmp.path());
     let scratch = wait_for_scratch(tmp.path());
     wait_for_out_data(&scratch);
-    wait_exit_two(&mut child, "-INT", "-INT");
+    let o = wait_exit_two(child, "-INT", "-INT");
+    assert_stopped_drill(&o, tmp.path(), &d.join("a.sg1"), &before);
+}
+
+#[cfg(unix)]
+#[test]
+fn term_then_int_mid_drill_remove_scratch() {
+    let d = common::scratch("drill-term-int");
+    let tmp = common::scratch("drill-term-int-tmp");
+    seal_plain(&d, &noise(12 * 1024 * 1024, 29));
+    let before = sha256_file(&d.join("a.sg1"));
+    let child = spawn_drill(&d, tmp.path());
+    let scratch = wait_for_scratch(tmp.path());
+    wait_for_out_data(&scratch);
+    let o = wait_exit_two(child, "-TERM", "-INT");
+    assert_stopped_drill(&o, tmp.path(), &d.join("a.sg1"), &before);
+}
+
+#[cfg(unix)]
+#[test]
+fn two_hup_signals_mid_drill_remove_scratch() {
+    let d = common::scratch("drill-two-hup");
+    let tmp = common::scratch("drill-two-hup-tmp");
+    seal_plain(&d, &noise(12 * 1024 * 1024, 30));
+    let before = sha256_file(&d.join("a.sg1"));
+    let child = spawn_drill(&d, tmp.path());
+    let scratch = wait_for_scratch(tmp.path());
+    wait_for_out_data(&scratch);
+    let o = wait_exit_two(child, "-HUP", "-HUP");
+    assert_stopped_drill(&o, tmp.path(), &d.join("a.sg1"), &before);
+}
+
+#[cfg(unix)]
+fn flip_archive_byte(path: &Path) {
+    let mut bytes = fs::read(path).unwrap();
+    let i = bytes.len() / 2;
+    bytes[i] ^= 0xff;
+    fs::write(path, bytes).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_changed_during_drill_is_reported() {
+    let d = common::scratch("drill-changed");
+    let tmp = common::scratch("drill-changed-tmp");
+    seal_plain(&d, &noise(12 * 1024 * 1024, 31));
+    let archive = d.join("a.sg1");
+    let before = sha256_file(&archive);
+    let child = spawn_drill(&d, tmp.path());
+    let _scratch = wait_for_scratch(tmp.path());
+    flip_archive_byte(&archive);
+    let o = collect_exit(child, "changed archive", 160);
+    let out = text(&o);
     assert!(
         leftover_scratch(tmp.path()).is_empty(),
-        "two SIGINT signals must remove drill scratch: {:?}",
+        "changed-archive drill must remove scratch: {:?}",
         leftover_scratch(tmp.path())
     );
-    assert_untouched(&d.join("a.sg1"), &before);
+    assert!(
+        out.contains("archive bytes changed"),
+        "a real input change must be reported: {out}"
+    );
+    assert_ne!(sha256_file(&archive), before);
+    assert!(!o.status.success(), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_changed_during_stopped_drill_is_reported() {
+    let d = common::scratch("drill-changed-stop");
+    let tmp = common::scratch("drill-changed-stop-tmp");
+    seal_plain(&d, &noise(12 * 1024 * 1024, 32));
+    let archive = d.join("a.sg1");
+    let before = sha256_file(&archive);
+    let child = spawn_drill(&d, tmp.path());
+    let _scratch = wait_for_scratch(tmp.path());
+    flip_archive_byte(&archive);
+    let o = wait_exit(child, "-TERM");
+    let out = text(&o);
+    assert!(
+        leftover_scratch(tmp.path()).is_empty(),
+        "stopped changed-archive drill must remove scratch: {:?}",
+        leftover_scratch(tmp.path())
+    );
+    assert!(
+        out.contains("archive bytes changed"),
+        "a real input change during a stopped drill must be reported: {out}"
+    );
+    assert_ne!(sha256_file(&archive), before);
+    assert!(!o.status.success(), "{out}");
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_archive_fails_without_panic() {
+    let d = common::scratch("drill-unreadable");
+    let tmp = common::scratch("drill-unreadable-tmp");
+    seal_plain(&d, &noise(800, 33));
+    let archive = d.join("a.sg1");
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&archive, fs::Permissions::from_mode(0o000)).unwrap();
+    let o = sigil_tmp(&d, tmp.path(), &["drill", "a.sg1"]);
+    let out = text(&o);
+    fs::set_permissions(&archive, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(!o.status.success(), "{out}");
+    assert!(
+        !out.to_lowercase().contains("panic"),
+        "unreadable input must fail cleanly: {out}"
+    );
+    assert!(leftover_scratch(tmp.path()).is_empty());
 }
 
 #[cfg(unix)]

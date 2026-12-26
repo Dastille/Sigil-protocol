@@ -15,7 +15,7 @@ use crate::doctor::json_str;
 use crate::identify::{self, Lock, What};
 use crate::recovery::{self, ProbeBudget};
 use crate::staging::{self, TempDir};
-use crate::{hex32, sha256_path, Error, Result};
+use crate::{hex32, sha256_path, sha256_path_interruptible, Error, Result};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -385,7 +385,7 @@ fn tally_tree(root: &Path) -> Result<(u64, u64)> {
                 "extracted tree contains a non-file entry; drill stopped".into(),
             ));
         }
-        let _digest = sha256_path(&p)?;
+        let _digest = sha256_path_interruptible(&p)?;
         files = files.saturating_add(1);
         bytes = bytes.saturating_add(meta.len());
     }
@@ -428,7 +428,7 @@ fn recover_into(archive: &Path, dest_dir: &Path, pass: Option<&str>) -> Result<(
             // Unseal already checked those; compare the digest only for a plain Tome.
             if pass.is_none() {
                 if let Some(want) = e.digest {
-                    let got = sha256_path(&p)?;
+                    let got = sha256_path_interruptible(&p)?;
                     if got != want {
                         return Err(Error::Msg(format!(
                             "extracted {} does not match its stored SHA-256",
@@ -451,7 +451,7 @@ fn recover_into(archive: &Path, dest_dir: &Path, pass: Option<&str>) -> Result<(
             meta.len()
         )));
     }
-    let _digest = sha256_path(&out)?;
+    let _digest = sha256_path_interruptible(&out)?;
     Ok((1, n))
 }
 
@@ -568,7 +568,7 @@ fn run_drill(input: &Path, pass: Option<&str>, mode: DrillMode) -> (Result<Drill
         );
     }
 
-    let before = match sha256_path(input) {
+    let before = match sha256_path_interruptible(input) {
         Ok(h) => hex32(&h),
         Err(e) => return (Err(e), true),
     };
@@ -585,7 +585,7 @@ fn run_drill(input: &Path, pass: Option<&str>, mode: DrillMode) -> (Result<Drill
         let copy = scratch.path().join("archive.sg1");
         copy_private(input, &copy)?;
         tighten_scratch_modes(scratch.path())?;
-        let copy_hash = hex32(&sha256_path(&copy)?);
+        let copy_hash = hex32(&sha256_path_interruptible(&copy)?);
         if copy_hash != before {
             return Err(Error::Msg(
                 "scratch copy does not match the archive SHA-256".into(),

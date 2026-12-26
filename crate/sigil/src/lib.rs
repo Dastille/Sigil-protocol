@@ -431,13 +431,31 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
 
+/// SHA-256 of the file at `path`, streamed 64 KiB at a time.
+///
+/// This always reads the file to the end. A stop request does not interrupt
+/// the hash, so verification and reports after a stop still get the real
+/// digest of a readable file.
 pub fn sha256_path(path: &std::path::Path) -> Result<[u8; 32]> {
+    sha256_path_with(path, false)
+}
+
+/// SHA-256 of `path`, returning the stop error if [`repair_ctl::check`] fails
+/// between 64 KiB reads. Use only for long mid-run work. After a stop, call
+/// [`sha256_path`] so verification and reports see the real digest.
+pub(crate) fn sha256_path_interruptible(path: &std::path::Path) -> Result<[u8; 32]> {
+    sha256_path_with(path, true)
+}
+
+fn sha256_path_with(path: &std::path::Path, interruptible: bool) -> Result<[u8; 32]> {
     use std::io::Read;
     let mut hasher = Sha256::new();
     let mut f = std::fs::File::open(path).map_err(|e| Error::Msg(e.to_string()))?;
     let mut buf = [0u8; 65536];
     loop {
-        crate::repair_ctl::check()?;
+        if interruptible {
+            crate::repair_ctl::check()?;
+        }
         let n = f.read(&mut buf).map_err(|e| Error::Msg(e.to_string()))?;
         if n == 0 {
             break;
