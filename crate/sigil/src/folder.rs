@@ -1914,6 +1914,7 @@ fn unseal_dir_keys_any(
     mut locked: Option<&mut Vec<String>>,
 ) -> Result<(u32, Option<String>)> {
     crate::refuse_empty_open_pass(pass)?;
+    crate::repair_ctl::check()?;
     let mut reader = BufReader::new(File::open(input).map_err(io)?);
     let (ver, n) = read_head(&mut reader, "not a Tome (SGDR)")?;
     drop(reader);

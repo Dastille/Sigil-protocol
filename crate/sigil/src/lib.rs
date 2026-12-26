@@ -437,6 +437,7 @@ pub fn sha256_path(path: &std::path::Path) -> Result<[u8; 32]> {
     let mut f = std::fs::File::open(path).map_err(|e| Error::Msg(e.to_string()))?;
     let mut buf = [0u8; 65536];
     loop {
+        crate::repair_ctl::check()?;
         let n = f.read(&mut buf).map_err(|e| Error::Msg(e.to_string()))?;
         if n == 0 {
             break;
@@ -1145,6 +1146,7 @@ fn unseal_meta(
     identities: &[keys::Identity],
 ) -> Result<(Vec<u8>, Option<privacy::SealMeta>)> {
     refuse_empty_open_pass(pass)?;
+    crate::repair_ctl::check()?;
     let (h, prefix, _) = locate_header(file)?;
     header::ensure_single_seal(file, &h, prefix)?;
     if h.vow() {

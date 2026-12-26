@@ -253,12 +253,15 @@ fn locked_without_open(path: &Path, pass: Option<&str>) -> bool {
 }
 
 fn assess_condition(path: &Path) -> Result<recovery::Condition> {
+    crate::repair_ctl::check()?;
     let mut budget = ProbeBudget::from_env()?;
-    if crate::is_dir_pack(path) {
-        Ok(recovery::assess_tome(path, &mut budget)?.0)
+    let condition = if crate::is_dir_pack(path) {
+        recovery::assess_tome(path, &mut budget)?.0
     } else {
-        recovery::assess_path(path, &mut budget)
-    }
+        recovery::assess_path(path, &mut budget)?
+    };
+    crate::repair_ctl::check()?;
+    Ok(condition)
 }
 
 /// `Ok(true)` when the archive opens as-is but still needs repair.
@@ -396,6 +399,7 @@ fn recover_into(archive: &Path, dest_dir: &Path, pass: Option<&str>) -> Result<(
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(dest_dir, fs::Permissions::from_mode(0o700)).map_err(io)?;
     }
+    crate::repair_ctl::check()?;
     if crate::is_dir_pack(archive) {
         crate::unseal_dir(archive, dest_dir, pass, &[])?;
         let listed = crate::list_dir_pack_keys(archive, pass, &[], &[])?;
@@ -821,8 +825,8 @@ fn clear_scratch() {
 }
 
 /// Interrupt handling for a running drill. The handler only sets the stop flag
-/// (async-signal-safe). The drill loop then returns and the scratch RAII guard
-/// removes the folder. A second signal quits at once.
+/// (async-signal-safe). Repeated SIGINT / SIGTERM / SIGHUP keep that flag set.
+/// The drill loop then returns and the scratch RAII guard removes the folder.
 mod interrupt {
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -846,40 +850,25 @@ mod interrupt {
     #[cfg(unix)]
     mod unix {
         use super::ARMED;
-        use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+        use std::sync::atomic::{AtomicBool, Ordering};
 
         static INSTALLED: AtomicBool = AtomicBool::new(false);
-        static LAST_SIG: AtomicI32 = AtomicI32::new(0);
 
         pub(super) fn install() {
             if INSTALLED.swap(true, Ordering::SeqCst) {
                 return;
             }
-            extern "C" fn on_stop(sig: libc::c_int) {
-                LAST_SIG.store(sig, Ordering::SeqCst);
-                if crate::repair_ctl::request_stop() {
-                    // SAFETY: `_exit` is async-signal-safe and takes no pointers.
-                    unsafe { libc::_exit(exit_code(sig)) };
-                }
+            extern "C" fn on_stop(_sig: libc::c_int) {
+                let _ = crate::repair_ctl::request_stop();
                 let _ = ARMED.load(Ordering::SeqCst);
-                let _ = LAST_SIG.load(Ordering::SeqCst);
             }
-            // SAFETY: the handler only does atomic stores, `request_stop` (an
-            // atomic swap) and optionally `_exit`; `signal` with a valid
-            // `extern "C"` function pointer has no other preconditions.
+            // SAFETY: the handler only does an atomic load and `request_stop`
+            // (an atomic swap); `signal` with a valid `extern "C"` function
+            // pointer has no other preconditions.
             unsafe {
                 libc::signal(libc::SIGINT, on_stop as *const () as libc::sighandler_t);
                 libc::signal(libc::SIGTERM, on_stop as *const () as libc::sighandler_t);
                 libc::signal(libc::SIGHUP, on_stop as *const () as libc::sighandler_t);
-            }
-        }
-
-        fn exit_code(sig: libc::c_int) -> i32 {
-            match sig {
-                libc::SIGINT => 130,
-                libc::SIGTERM => 143,
-                libc::SIGHUP => 129,
-                _ => 1,
             }
         }
     }

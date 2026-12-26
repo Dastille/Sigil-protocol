@@ -2204,6 +2204,7 @@ pub fn unseal_path_keys(
     identities: &[Identity],
 ) -> Result<u64> {
     crate::refuse_empty_open_pass(pass)?;
+    crate::repair_ctl::check()?;
     // A Tome whose head is damaged is not a single file: refuse before writing anything.
     if let Some(why) = crate::tome_guard::damaged_tome_head(input) {
         return Err(crate::Error::Msg(why));
@@ -2246,6 +2247,7 @@ pub fn unseal_path_keys(
             r => return r,
         }
     }
+    crate::repair_ctl::check()?;
     let data = std::fs::read(input).map_err(|e| crate::Error::Msg(e.to_string()))?;
     // unseal_ex_keys checks length + SHA-256 against the header and refuses a
     // buffer holding more than one seal (damaged pack head).
@@ -2460,7 +2462,11 @@ pub(crate) fn unseal_pack_stream<S: Src, W: Write>(
 ) -> Result<u64> {
     let io = |e: std::io::Error| crate::Error::Msg(e.to_string());
     let mut r = PackReader::new(src, l, pass, companions, identities);
-    while let Some(plain) = r.next_star()? {
+    loop {
+        crate::repair_ctl::check()?;
+        let Some(plain) = r.next_star()? else {
+            break;
+        };
         writer.write_all(&plain).map_err(io)?;
     }
     Ok(r.written)
@@ -2515,6 +2521,7 @@ impl<'a, S: Src> PackReader<'a, S> {
     /// The next star's plaintext, or `None` after the last star once the pack's
     /// total length has been checked. One star per call; at most `stars` calls.
     pub(crate) fn next_star(&mut self) -> Result<Option<Vec<u8>>> {
+        crate::repair_ctl::check()?;
         let i = self.next;
         let Some(&(off, len)) = self.l.stars.get(i) else {
             if !self.done {
