@@ -368,3 +368,51 @@ fn leading_dot_slash_exclude_patterns_match() {
         ["messages/inbox.json", "posts/1.jpg", "posts/2.jpg"]
     );
 }
+
+#[test]
+fn repeated_utf8_boms_are_ignored_in_sigilignore_and_cli_exclude() {
+    let bom = "\u{feff}";
+    let kept = [
+        ".sigilignore",
+        "messages/inbox.json",
+        "posts/1.jpg",
+        "posts/2.jpg",
+    ];
+    for n in [2usize, 3] {
+        let d = tmp("bom-repeat");
+        export(&d);
+        let body = format!("{}.tools-venv/\r\n*.tmp\r\n", bom.repeat(n));
+        fs::write(d.join("ig/.sigilignore"), body).unwrap();
+        ok(&d, &["log", "init", "ev"]);
+        ok(&d, &["log", "add", "ev", "ig"]);
+        assert_eq!(paths(&d), kept, "{n} BOMs");
+    }
+    for n in [1usize, 2, 3] {
+        let d = tmp("cli-bom");
+        export(&d);
+        ok(&d, &["log", "init", "ev"]);
+        let a = format!("{}./.tools-venv/", bom.repeat(n));
+        let b = format!("{}posts/cache.tmp", bom.repeat(n));
+        let out = ok(
+            &d,
+            &["log", "add", "ev", "ig", "--exclude", &a, "--exclude", &b],
+        );
+        assert!(out.contains(", excluded 3"), "{n} BOMs: {out}");
+        assert_eq!(
+            paths(&d),
+            ["messages/inbox.json", "posts/1.jpg", "posts/2.jpg"]
+        );
+    }
+    let d = tmp("cli-bom-empty");
+    export(&d);
+    ok(&d, &["log", "init", "ev"]);
+    let before = snapshot(&d.join("ev.sigil"));
+    for p in [bom.to_string(), bom.repeat(3), format!("{bom}./")] {
+        let e = fails(&d, &["log", "add", "ev", "ig", "--exclude", &p]);
+        assert!(e.contains("empty pattern"), "{e}");
+    }
+    let bang = format!("{bom}{bom}!keep");
+    let e = fails(&d, &["log", "add", "ev", "ig", "--exclude", &bang]);
+    assert!(e.contains("not supported"), "{e}");
+    assert_eq!(snapshot(&d.join("ev.sigil")), before);
+}

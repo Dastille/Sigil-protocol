@@ -23,7 +23,7 @@
 //! not re-added"), mirroring `log adopt`.
 //!
 //! **Skipping parts of the folder.** `--exclude PATTERN` (repeatable) and a `.sigilignore` file at
-//! the top of `DIR` (one pattern per line, `#` comments; a leading UTF-8 BOM is ignored) name
+//! the top of `DIR` (one pattern per line, `#` comments; leading UTF-8 BOMs are ignored) name
 //! files and folders to leave out; a matching folder is skipped with everything under it, unread
 //! (see [`super::Excluder`] for the pattern language). A leading `./` on a pattern is ignored.
 //! Excluded paths that are already in the log are **left alone**: they are not "missing from

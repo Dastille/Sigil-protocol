@@ -547,8 +547,8 @@ enum Cmd {
         #[arg(long = "exclude", value_name = "PATTERN")]
         exclude: Vec<String>,
         /// Folder only: do not read DIR/.sigilignore (only --exclude patterns apply).
-        /// By default a .sigilignore at the top of DIR is read when present. A UTF-8 BOM
-        /// at the start of that file is ignored.
+        /// By default a .sigilignore at the top of DIR is read when present. UTF-8 BOMs
+        /// at the start of that file are ignored.
         #[arg(long = "no-ignore-file")]
         no_ignore_file: bool,
         /// A purpose label stored in the Sigil. It is a note, never an access control
@@ -1989,7 +1989,7 @@ enum LogCmd {
     /// never deleted from the log. Re-running with no changes writes nothing.
     ///
     /// Skipping: `--exclude PATTERN` (repeatable) and DIR/.sigilignore (one pattern per line,
-    /// `#` comments; a leading UTF-8 BOM is ignored) leave files and whole folders out. Patterns
+    /// `#` comments; leading UTF-8 BOMs are ignored) leave files and whole folders out. Patterns
     /// match the path relative to DIR: `*` `?` `[a-z]` stay inside one folder, `**` crosses
     /// folders, a name without `/` matches at any depth, a `/` anchors at DIR, a trailing `/`
     /// means folders only, a leading `./` is ignored. Excluded paths already in the log are kept

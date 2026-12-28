@@ -638,7 +638,7 @@ being packed, and a trailing `/` means folders only (`target/`, `node_modules/`)
 folder is skipped with everything under it and is not entered
 (`excluded_directory_is_not_entered`). `#` starts a comment; blank lines are ignored; CRLF
 line endings are accepted (`sigilignore_comments_blanks_crlf_and_directory_rules`). A UTF-8
-BOM at the start of `.sigilignore` is ignored, so a file saved by Windows Notepad still
+BOMs at the start of `.sigilignore` are ignored, so a file saved by Windows Notepad still
 applies its first rule.
 `.sigilignore` is read by default when the file is present; `--no-ignore-file` turns that
 off (`no_ignore_file_keeps_sigilignore_patterns_from_applying`). A bad pattern, a leading
@@ -809,8 +809,8 @@ result: healthy
 - `--exclude PATTERN` (repeatable): `*`, `?`, `[a-z]` stay in one folder, `**` crosses
   folders, a name without `/` matches at any depth, a leading `/` anchors at the
   folder root, a trailing `/` means folders only, a leading `./` is ignored.
-- `DIR/.sigilignore`: same patterns, one per line, `#` comments. A UTF-8 BOM at the
-  start of the file is ignored. Here it held `*.tmp`.
+- `DIR/.sigilignore`: same patterns, one per line, `#` comments. UTF-8 BOMs at the
+  start of the file are ignored. Here it held `*.tmp`.
 - `--no-ignore-file`: ignore `.sigilignore`; only `--exclude` applies
   (with it, `notes.tmp` showed up as new).
 - `--dry-run`: show what would happen, write nothing.

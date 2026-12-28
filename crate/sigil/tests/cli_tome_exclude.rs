@@ -479,3 +479,61 @@ fn leading_dot_slash_exclude_patterns_match() {
         vec!["café.txt", "keep.txt", "my notes.txt", "sub/b.txt"]
     );
 }
+
+#[test]
+fn repeated_utf8_boms_are_ignored_in_sigilignore_and_cli_exclude() {
+    let bom = "\u{feff}";
+    let kept = vec!["café.txt", "keep.txt", "my notes.txt", "sub/b.txt"];
+    for n in [2usize, 3] {
+        let dir = common::scratch("tome-excl-bom-repeat");
+        tree(&dir);
+        let body = format!("{}*.tmp\ntarget/\nnode_modules/\n*.log\n", bom.repeat(n));
+        fs::write(dir.join("src/.sigilignore"), body).unwrap();
+        ok(&dir, &["inscribe", "src", "-o", "t.sg1"]);
+        assert_eq!(listed(&dir, "t.sg1"), kept, "{n} BOMs");
+    }
+    for n in [1usize, 2, 3] {
+        let dir = common::scratch("tome-excl-cli-bom");
+        tree(&dir);
+        let a = format!("{}*.tmp", bom.repeat(n));
+        let b = format!("{}./target/", bom.repeat(n));
+        let c = format!("{}node_modules/", bom.repeat(n));
+        let d = format!("{}sub/a.log", bom.repeat(n));
+        ok(
+            &dir,
+            &[
+                "inscribe",
+                "src",
+                "-o",
+                "t.sg1",
+                "--exclude",
+                &a,
+                "--exclude",
+                &b,
+                "--exclude",
+                &c,
+                "--exclude",
+                &d,
+            ],
+        );
+        assert_eq!(listed(&dir, "t.sg1"), kept, "{n} BOMs");
+    }
+    // A BOM-only --exclude, or BOMs then ./, is refused as empty and writes nothing.
+    let dir = common::scratch("tome-excl-cli-bom-empty");
+    tree(&dir);
+    for p in [bom.to_string(), bom.repeat(2), format!("{bom}{bom}./")] {
+        let (_, err) = fails(&dir, &["inscribe", "src", "-o", "t.sg1", "--exclude", &p]);
+        assert!(err.contains("empty pattern"), "{err}");
+        assert!(!dir.join("t.sg1").exists());
+    }
+    let bang = format!("{bom}!x");
+    let (_, err) = fails(
+        &dir,
+        &["inscribe", "src", "-o", "t.sg1", "--exclude", &bang],
+    );
+    assert!(
+        err.contains("re-include") || err.contains("not supported"),
+        "{err}"
+    );
+    assert!(!dir.join("t.sg1").exists());
+}
