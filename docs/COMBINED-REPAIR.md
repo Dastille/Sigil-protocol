@@ -207,6 +207,9 @@ single-pass repair and is not meant for normal use.
   is a no-op; `--json` then reports `"output":null` and does not name an unwritten default
   path (`cli_upgrade::already_combined_is_a_noop`,
   `cli_upgrade::already_combined_json_does_not_claim_unwritten_output`).
+  On filesystems that refuse hard links, placement falls back to a check then
+  `rename`, which can overwrite a name created in that gap; `staging.rs` and
+  `out_guard.rs` share the same fallback.
 
 ## Threat model
 

@@ -99,6 +99,9 @@ pub struct UpgradeReport {
     pub detached_sig: bool,
     /// Warning for a detached signature, when one is present.
     pub warning: Option<String>,
+    /// Non-fatal warnings after a successful upgrade, such as a leftover temp
+    /// that could not be removed. Empty when there is nothing to report.
+    pub warnings: Vec<String>,
     /// Plain-English summary.
     pub message: String,
 }
@@ -112,8 +115,33 @@ pub fn default_output(input: &Path) -> PathBuf {
 }
 
 /// Upgrade the `.sg1` at `input` according to `opts`. Class (i) never reads a
-/// key or passphrase. On any error the input is unchanged and no output or
-/// leftover temp remains.
+/// key or passphrase.
+///
+/// Failure windows:
+/// - Before placement, the input is byte-identical, no output is written, and
+///   no leftover temp remains
+///   (`cli_upgrade::hostile_and_broken_inputs_fail_closed`,
+///   `cli_upgrade::existing_output_is_refused`).
+/// - After a new output is placed, a parent-directory sync error returns `Err`
+///   while the upgraded file already exists at that output path and the input
+///   is unchanged. The error names the output path
+///   (`upgrade::tests::parent_sync_failure_after_place_names_output`).
+/// - After `--in-place` with keep-old has placed the new file, a parent-sync
+///   error returns `Err` while `INPUT` holds the upgraded file and the previous
+///   copy is at `INPUT.prev-<short-id>`. The error names both paths
+///   (`upgrade::tests::parent_sync_failure_in_place_keep_old_names_paths`).
+/// - After `--in-place --no-keep-old` has replaced `INPUT`, a parent-sync error
+///   returns `Err` while `INPUT` holds the upgraded file. The error names
+///   `INPUT` (`upgrade::tests::parent_sync_failure_in_place_no_keep_old_names_output`).
+/// - Under `--in-place` with keep-old, if placement of the new file fails and
+///   rolling the backup back to `INPUT` also fails, `INPUT` may be missing (or
+///   hold another file) and the previous copy sits at the backup path. The
+///   error names the backup path and `INPUT`
+///   (`upgrade::tests::keep_old_rollback_failure_names_backup`).
+///
+/// A leftover wrap temp after a successful hard-link placement does not fail
+/// the upgrade; [`UpgradeReport::warnings`] names that temp
+/// (`upgrade::tests::leftover_temp_unlink_failure_is_a_warning`).
 pub fn upgrade_path(input: &Path, opts: &UpgradeOpts) -> Result<UpgradeReport> {
     crate::repair_ctl::check()?;
     check_input(input)?;
@@ -209,6 +237,7 @@ pub fn upgrade_path(input: &Path, opts: &UpgradeOpts) -> Result<UpgradeReport> {
             payload_sha256: sha,
             detached_sig: detached,
             warning,
+            warnings: Vec::new(),
             message,
         });
     }
@@ -228,7 +257,7 @@ pub fn upgrade_path(input: &Path, opts: &UpgradeOpts) -> Result<UpgradeReport> {
     if let Some(p) = &staged {
         let _ = fs::remove_file(p);
     }
-    let (payload_sha, backup) = result?;
+    let (payload_sha, backup, warnings) = result?;
 
     let mut message = format!(
         "upgraded {} → {} (combined repair, class (i), no key needed)",
@@ -255,6 +284,7 @@ pub fn upgrade_path(input: &Path, opts: &UpgradeOpts) -> Result<UpgradeReport> {
         payload_sha256: Some(payload_sha),
         detached_sig: detached,
         warning,
+        warnings,
         message,
     })
 }
@@ -284,6 +314,7 @@ fn noop_report(
         payload_sha256: None,
         detached_sig: detached,
         warning,
+        warnings: Vec::new(),
         message,
     }
 }
@@ -432,25 +463,53 @@ fn taken_backup(backup: &Path) -> Error {
 /// Place `tmp` at `dest` without replacing a name that is already there: hard
 /// link, then unlink the temp. Fails closed if `dest` exists, including a
 /// dangling symlink. Disks without hard links fall back to a check, then rename.
-fn place_noreplace(tmp: &Path, dest: &Path) -> Result<()> {
+///
+/// Returns `Ok(Some(warning))` when the hard link succeeded (the output is in
+/// place) but the temp could not be unlinked; the warning names that temp.
+///
+/// Race: when `hard_link` fails for a reason other than a taken name and
+/// `symlink_metadata` reports `dest` absent, this falls back to `fs::rename`,
+/// which replaces a name created in the gap between that check and the rename.
+/// The fallback is used on filesystems that refuse hard links (some network
+/// mounts and FAT-style volumes). `staging.rs` and `out_guard.rs` share the
+/// same fallback. This crate has no declared dependency that exposes an atomic
+/// no-replace rename, so the fallback stays.
+fn place_noreplace(tmp: &Path, dest: &Path) -> Result<Option<String>> {
     let taken = || taken_output(dest);
     match fs::hard_link(tmp, dest) {
-        Ok(()) => {
-            let _ = fs::remove_file(tmp);
-            Ok(())
-        }
+        Ok(()) => match unlink_placed_temp(tmp) {
+            Ok(()) => Ok(None),
+            Err(_) => Ok(Some(leftover_temp_warning(tmp, dest))),
+        },
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(taken()),
         Err(_) if fs::symlink_metadata(dest).is_ok() => Err(taken()),
         Err(_) => {
             if fs::symlink_metadata(dest).is_ok() {
                 return Err(taken());
             }
-            fs::rename(tmp, dest).map_err(io)
+            fs::rename(tmp, dest).map_err(io)?;
+            Ok(None)
         }
     }
 }
 
+fn leftover_temp_warning(tmp: &Path, dest: &Path) -> String {
+    format!(
+        "leftover temp {} could not be removed; the upgraded file is at {}",
+        shown(tmp),
+        shown(dest)
+    )
+}
+
 /// Move `from` to `to` without replacing a name that is already there.
+///
+/// Race: when `hard_link` fails for a reason other than a taken name and
+/// `symlink_metadata` reports `to` absent, this falls back to `fs::rename`,
+/// which replaces a name created in the gap between that check and the rename.
+/// The fallback is used on filesystems that refuse hard links (some network
+/// mounts and FAT-style volumes). `staging.rs` and `out_guard.rs` share the
+/// same fallback. This crate has no declared dependency that exposes an atomic
+/// no-replace rename, so the fallback stays.
 fn move_noreplace(from: &Path, to: &Path) -> Result<()> {
     let taken = || taken_backup(to);
     match fs::hard_link(from, to) {
@@ -533,7 +592,7 @@ fn write_combined(
     pack_path: &Path,
     dest: &Path,
     opts: &UpgradeOpts,
-) -> Result<([u8; 32], Option<PathBuf>)> {
+) -> Result<([u8; 32], Option<PathBuf>, Vec<String>)> {
     crate::repair_ctl::check()?;
     let want = crate::sha256_path(pack_path)?;
     let len = fs::metadata(pack_path).map_err(io)?.len();
@@ -555,15 +614,64 @@ fn write_combined(
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
-    let backup = match place(input, dest, &tmp, opts, want) {
-        Ok(b) => b,
+    let (backup, leftover) = match place(input, dest, &tmp, opts, want) {
+        Ok(v) => v,
         Err(e) => {
             let _ = fs::remove_file(&tmp);
             return Err(e);
         }
     };
-    sync_parent(dest)?;
-    Ok((want, backup))
+    let leftover_path = leftover.as_ref().map(|_| tmp.as_path());
+    sync_parent_after_place(dest, input, backup.as_deref(), leftover_path)?;
+    let warnings = leftover.into_iter().collect();
+    Ok((want, backup, warnings))
+}
+
+fn unlink_placed_temp(tmp: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if test_hooks::fail_temp_unlink() {
+        return Err(std::io::Error::other("forced temp unlink failure"));
+    }
+    fs::remove_file(tmp)
+}
+
+fn sync_parent_after_place(
+    dest: &Path,
+    input: &Path,
+    backup: Option<&Path>,
+    leftover: Option<&Path>,
+) -> Result<()> {
+    let sync = {
+        #[cfg(test)]
+        {
+            if test_hooks::fail_parent_sync() {
+                Err(msg("forced parent sync failure"))
+            } else {
+                sync_parent(dest)
+            }
+        }
+        #[cfg(not(test))]
+        {
+            sync_parent(dest)
+        }
+    };
+    if let Err(e) = sync {
+        let mut t = format!(
+            "the upgraded file is at {}, but the parent directory could not be synced ({e})",
+            shown(dest)
+        );
+        if dest != input {
+            t.push_str(&format!("; the input {} is unchanged", shown(input)));
+        }
+        if let Some(b) = backup {
+            t.push_str(&format!("; the previous copy is at {}", shown(b)));
+        }
+        if let Some(tmp) = leftover {
+            t.push_str(&format!("; leftover temp {}", shown(tmp)));
+        }
+        return Err(msg(t));
+    }
+    Ok(())
 }
 
 fn verify_combined(path: &Path, want: [u8; 32]) -> Result<()> {
@@ -606,10 +714,10 @@ fn place(
     tmp: &Path,
     opts: &UpgradeOpts,
     payload_sha: [u8; 32],
-) -> Result<Option<PathBuf>> {
+) -> Result<(Option<PathBuf>, Option<String>)> {
     if !opts.in_place {
-        place_noreplace(tmp, dest)?;
-        return Ok(None);
+        let leftover = place_noreplace(tmp, dest)?;
+        return Ok((None, leftover));
     }
     if opts.keep_old {
         let backup = backup_path(input, payload_sha);
@@ -617,13 +725,15 @@ fn place(
             return Err(taken_backup(&backup));
         }
         move_noreplace(input, &backup)?;
-        if let Err(e) = place_noreplace(tmp, dest) {
-            return Err(rollback_keep_old(&backup, input, e));
+        #[cfg(test)]
+        test_hooks::after_keep_old_backup(input);
+        match place_noreplace(tmp, dest) {
+            Ok(leftover) => Ok((Some(backup), leftover)),
+            Err(e) => Err(rollback_keep_old(&backup, input, e)),
         }
-        Ok(Some(backup))
     } else {
         fs::rename(tmp, dest).map_err(io)?;
-        Ok(None)
+        Ok((None, None))
     }
 }
 
@@ -676,7 +786,59 @@ fn sync_parent(path: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
+mod test_hooks {
+    use std::cell::Cell;
+    use std::path::Path;
+
+    thread_local! {
+        static FAIL_TEMP_UNLINK: Cell<bool> = const { Cell::new(false) };
+        static FAIL_PARENT_SYNC: Cell<bool> = const { Cell::new(false) };
+        static PLANT_INPUT_AFTER_BACKUP: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub fn fail_temp_unlink() -> bool {
+        FAIL_TEMP_UNLINK.with(Cell::get)
+    }
+
+    pub fn fail_parent_sync() -> bool {
+        FAIL_PARENT_SYNC.with(Cell::get)
+    }
+
+    pub fn after_keep_old_backup(input: &Path) {
+        if PLANT_INPUT_AFTER_BACKUP.with(Cell::get) {
+            let _ = std::fs::write(input, b"planted-during-keep-old");
+        }
+    }
+
+    pub struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            FAIL_TEMP_UNLINK.with(|c| c.set(false));
+            FAIL_PARENT_SYNC.with(|c| c.set(false));
+            PLANT_INPUT_AFTER_BACKUP.with(|c| c.set(false));
+        }
+    }
+
+    pub fn fail_unlink() -> Guard {
+        FAIL_TEMP_UNLINK.with(|c| c.set(true));
+        Guard
+    }
+
+    pub fn fail_sync() -> Guard {
+        FAIL_PARENT_SYNC.with(|c| c.set(true));
+        Guard
+    }
+
+    pub fn plant_input_after_backup() -> Guard {
+        PLANT_INPUT_AFTER_BACKUP.with(|c| c.set(true));
+        Guard
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_hooks;
     use super::*;
 
     #[test]
@@ -749,5 +911,181 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.to_string().contains("empty"), "{e}");
+    }
+
+    fn fixture_plain() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pack-v0/pack-v2-reflection.sg1")
+    }
+
+    fn copy_plain(dir: &Path, name: &str) -> PathBuf {
+        let dest = dir.join(name);
+        fs::copy(fixture_plain(), &dest).unwrap();
+        dest
+    }
+
+    fn leftover_wrap_temps(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().contains("upgrade-wrap"))
+                    .unwrap_or(false)
+            })
+            .collect()
+    }
+
+    fn combined_opts() -> UpgradeOpts {
+        UpgradeOpts {
+            repair: Some(Repair::Combined),
+            ..UpgradeOpts::default()
+        }
+    }
+
+    /// A temp unlink failure after a successful hard-link placement still
+    /// upgrades, and the leftover temp path is reported as a warning.
+    #[test]
+    fn leftover_temp_unlink_failure_is_a_warning() {
+        let dir = crate::test_tmp::scratch("upg-unlink-warn");
+        let input = copy_plain(dir.path(), "pack.sg1");
+        let before = fs::read(&input).unwrap();
+        let _guard = test_hooks::fail_unlink();
+        let rep = upgrade_path(&input, &combined_opts()).unwrap();
+        assert!(rep.wrote, "{rep:?}");
+        assert_eq!(fs::read(&input).unwrap(), before);
+        let dest = dir.path().join("pack.sg1.upgraded.sg1");
+        assert_eq!(&fs::read(&dest).unwrap()[..8], b"SGDRWRAP");
+        let left = leftover_wrap_temps(dir.path());
+        assert_eq!(left.len(), 1, "{left:?}");
+        let leftover = left[0].to_string_lossy();
+        let named = rep
+            .warnings
+            .iter()
+            .any(|w| w.contains(leftover.as_ref()) || w.contains("upgrade-wrap"));
+        assert!(
+            named,
+            "leftover temp must be named in warnings: leftover={leftover} warnings={:?} message={}",
+            rep.warnings, rep.message
+        );
+    }
+
+    /// Parent-directory sync after a new output is placed returns Err while the
+    /// upgraded file already exists; the error names that output path.
+    #[test]
+    fn parent_sync_failure_after_place_names_output() {
+        let dir = crate::test_tmp::scratch("upg-sync-out");
+        let input = copy_plain(dir.path(), "pack.sg1");
+        let before = fs::read(&input).unwrap();
+        let _guard = test_hooks::fail_sync();
+        let err = upgrade_path(&input, &combined_opts()).unwrap_err();
+        let t = err.to_string();
+        let dest = dir.path().join("pack.sg1.upgraded.sg1");
+        assert!(dest.is_file(), "placed output must remain: {t}");
+        assert_eq!(&fs::read(&dest).unwrap()[..8], b"SGDRWRAP");
+        assert_eq!(fs::read(&input).unwrap(), before);
+        assert!(
+            t.contains("pack.sg1.upgraded.sg1"),
+            "parent-sync error must name the placed output: {t}"
+        );
+    }
+
+    /// `--in-place` keep-old: parent-sync failure after placement names the
+    /// upgraded input and the backup path.
+    #[test]
+    fn parent_sync_failure_in_place_keep_old_names_paths() {
+        let dir = crate::test_tmp::scratch("upg-sync-keep");
+        let input = copy_plain(dir.path(), "pack.sg1");
+        let before = fs::read(&input).unwrap();
+        let _guard = test_hooks::fail_sync();
+        let err = upgrade_path(
+            &input,
+            &UpgradeOpts {
+                in_place: true,
+                keep_old: true,
+                repair: Some(Repair::Combined),
+                ..UpgradeOpts::default()
+            },
+        )
+        .unwrap_err();
+        let t = err.to_string();
+        assert_eq!(&fs::read(&input).unwrap()[..8], b"SGDRWRAP");
+        let prev: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("pack.sg1.prev-"))
+            .collect();
+        assert_eq!(prev.len(), 1, "{prev:?}");
+        assert_eq!(fs::read(dir.path().join(&prev[0])).unwrap(), before);
+        assert!(t.contains("pack.sg1"), "must name the upgraded input: {t}");
+        assert!(
+            t.contains(&prev[0]),
+            "must name the backup {}: {t}",
+            prev[0]
+        );
+    }
+
+    /// `--in-place --no-keep-old`: parent-sync failure after the rename names
+    /// the replaced input, which now holds the upgraded file.
+    #[test]
+    fn parent_sync_failure_in_place_no_keep_old_names_output() {
+        let dir = crate::test_tmp::scratch("upg-sync-drop");
+        let input = copy_plain(dir.path(), "pack.sg1");
+        let _guard = test_hooks::fail_sync();
+        let err = upgrade_path(
+            &input,
+            &UpgradeOpts {
+                in_place: true,
+                keep_old: false,
+                repair: Some(Repair::Combined),
+                ..UpgradeOpts::default()
+            },
+        )
+        .unwrap_err();
+        let t = err.to_string();
+        assert_eq!(&fs::read(&input).unwrap()[..8], b"SGDRWRAP");
+        assert!(
+            t.contains("pack.sg1"),
+            "parent-sync error must name the replaced input: {t}"
+        );
+    }
+
+    /// Keep-old placement failure plus a failed rollback leaves the previous
+    /// copy at the backup path; the error names that path.
+    #[test]
+    fn keep_old_rollback_failure_names_backup() {
+        let dir = crate::test_tmp::scratch("upg-rollback");
+        let input = copy_plain(dir.path(), "pack.sg1");
+        let before = fs::read(&input).unwrap();
+        let _guard = test_hooks::plant_input_after_backup();
+        let err = upgrade_path(
+            &input,
+            &UpgradeOpts {
+                in_place: true,
+                keep_old: true,
+                repair: Some(Repair::Combined),
+                ..UpgradeOpts::default()
+            },
+        )
+        .unwrap_err();
+        let t = err.to_string();
+        let prev: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("pack.sg1.prev-"))
+            .collect();
+        assert_eq!(prev.len(), 1, "{prev:?} err={t}");
+        assert_eq!(fs::read(dir.path().join(&prev[0])).unwrap(), before);
+        assert!(
+            t.contains(&prev[0]),
+            "rollback failure must name the backup {}: {t}",
+            prev[0]
+        );
+        assert!(
+            t.contains("pack.sg1"),
+            "rollback failure must name the input: {t}"
+        );
     }
 }

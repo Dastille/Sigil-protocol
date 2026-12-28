@@ -7473,6 +7473,18 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(w) = &rep.warning {
                 json_extra(&format!(",\"warning\":{}", jq(w)));
             }
+            if !rep.warnings.is_empty() {
+                let listed = rep
+                    .warnings
+                    .iter()
+                    .map(|w| jq(w))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                json_extra(&format!(",\"warnings\":[{listed}]"));
+                for w in &rep.warnings {
+                    eprintln!("warning: {}", sigil::shown::line(w));
+                }
+            }
             say!("{}", rep.message);
         }
         Cmd::Dispatch {

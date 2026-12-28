@@ -838,4 +838,34 @@ fn json_success_is_one_clean_line() {
         line.contains("\"key_needed\":false") || line.contains("\"key_needed\": false"),
         "{line}"
     );
+    assert!(
+        !line.contains("\"warnings\""),
+        "success json without a leftover temp must not add a warnings field: {line}"
+    );
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        !stdout.to_lowercase().contains("leftover temp"),
+        "human json stdout must stay one JSON line: {stdout}"
+    );
+    assert!(
+        !stderr.to_lowercase().contains("leftover temp"),
+        "no leftover warning when the temp was removed: {stderr}"
+    );
+}
+
+/// Human success output is unchanged when there is no leftover-temp warning.
+#[test]
+fn human_success_without_warning_has_no_leftover_line() {
+    let s = common::scratch("upg-human");
+    let d = s.path();
+    copy_fixture(d, &fixture_plain(), "pack.sg1");
+    let o = sigil(d, &["upgrade", "pack.sg1", "--repair", "combined"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stdout.contains("upgraded"), "{stdout}");
+    assert!(!stdout.to_lowercase().contains("leftover temp"), "{stdout}");
+    assert!(!stderr.to_lowercase().contains("leftover temp"), "{stderr}");
+    assert!(leftover_temps(d).is_empty(), "{:?}", leftover_temps(d));
 }
