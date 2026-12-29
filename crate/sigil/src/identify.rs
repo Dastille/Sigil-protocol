@@ -244,6 +244,43 @@ fn read_text(path: &Path) -> Option<String> {
     Some(s)
 }
 
+/// Sequential reader over the decoded bytes of a Tome with a combined-repair body.
+struct Decoded {
+    src: crate::packhead::FileSrc,
+    pos: u64,
+}
+
+impl Read for Decoded {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use crate::packhead::Src;
+        let left = self.src.size().saturating_sub(self.pos);
+        let n = usize::try_from(left).map_or(buf.len(), |l| l.min(buf.len()));
+        if n == 0 {
+            return Ok(0);
+        }
+        self.src
+            .read_at(self.pos, &mut buf[..n])
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for Decoded {
+    fn seek(&mut self, p: std::io::SeekFrom) -> std::io::Result<u64> {
+        use crate::packhead::Src;
+        let (base, delta) = match p {
+            std::io::SeekFrom::Start(n) => (n, 0),
+            std::io::SeekFrom::Current(d) => (self.pos, d),
+            std::io::SeekFrom::End(d) => (self.src.size(), d),
+        };
+        self.pos = base
+            .checked_add_signed(delta)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid seek"))?;
+        Ok(self.pos)
+    }
+}
+
 /// The label of the star (or first part of a large-file star) at `off` in `f`.
 fn star_label<R: Read + Seek>(
     f: &mut R,
@@ -707,7 +744,19 @@ pub fn about(input: &Path) -> Result<About> {
                 _ => None,
             };
             if let Some(off) = star {
-                if let Some((l, large)) = star_label(&mut f, off, 0) {
+                a.combined = crate::combined::folder_peek(path);
+                let label = if a.combined.is_some() {
+                    crate::packhead::FileSrc::open(path).ok().and_then(|src| {
+                        let mut decoded = Decoded { src, pos: 0 };
+                        star_label(&mut decoded, off, 0)
+                    })
+                } else {
+                    star_label(&mut f, off, 0)
+                };
+                if let Some((mut l, large)) = label {
+                    if let Some(m) = a.combined.and_then(|c| c.mode) {
+                        l.mode = m;
+                    }
                     a.label = Some(l);
                     // A big Tome keeps its inside as a large-file archive (parts).
                     a.large = large;
@@ -1034,13 +1083,15 @@ pub fn rows(a: &About) -> Vec<(&'static str, String)> {
         } else {
             let line = repair_line(l);
             let line = match (a.what, a.combined) {
-                (What::LargeFile, Some(cf)) => cf.describe(),
+                (What::LargeFile | What::Tome, Some(cf)) => cf.describe(),
                 _ => line,
             };
             let line = match a.what {
                 What::LargeFile if a.combined.is_some() => line,
                 What::LargeFile => format!("each part: {line}"),
-                What::Tome if a.large.is_some() => format!("each part: {line}"),
+                What::Tome if a.large.is_some() && a.combined.is_none() => {
+                    format!("each part: {line}")
+                }
                 What::Tome if a.tome_version == Some(1) => format!("each file: {line}"),
                 _ => line,
             };

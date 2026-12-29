@@ -568,11 +568,11 @@ enum Cmd {
         cross_chunk_repair: bool,
         /// Combined repair: a code inside every 512-byte block fixes scattered bit rot in
         /// place, and parity spread across the whole file rebuilds lost sectors, bursts and a
-        /// cut-off end, at no more than the standard stored size. The default for a single file of 1 MiB or
-        /// more; this flag also asks for it on a smaller file. Older builds refuse the file.
+        /// cut-off end, at no more than the standard stored size. The default for a single file of 1 MiB or more
+        /// or a folder body of 1 MiB or more; this flag also asks for it on a smaller one. Older builds refuse the file.
         #[arg(long = "combined-repair", conflicts_with = "standard_repair")]
         combined_repair: bool,
-        /// Keep the standard layout (repair pieces inside each part) for a file that would
+        /// Keep the standard layout (repair pieces inside each part) for a file or folder that would
         /// get combined repair by default, e.g. for builds from before combined repair.
         #[arg(long = "standard-repair")]
         standard_repair: bool,
@@ -5713,6 +5713,39 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             };
             let piece_bytes = piece_mb.saturating_mul(1024 * 1024).max(64 * 1024);
             let mds_be = resolve_mds(&mds)?;
+            // The same choice for a folder body (Tome v2 to v5). The older Tome layout is
+            // for older readers and keeps the standard layout.
+            let folder_repair = if combined_repair {
+                sigil::FolderRepair::Combined
+            } else if standard_repair
+                || matches!(mode, ModeArg::Glyph)
+                || cdc.is_some()
+                || pieces.is_some()
+                || pad != Pad::Off
+                || shards.is_some()
+                || piece_mb != DEFAULT_PIECE_MB
+                || mds_be.name() != "vandermonde"
+            {
+                sigil::FolderRepair::Standard
+            } else {
+                sigil::FolderRepair::Auto
+            };
+            if input.is_dir() && combined_repair {
+                if cdc.is_some()
+                    || pieces.is_some()
+                    || pad != Pad::Off
+                    || shards.is_some()
+                    || mds_be.name() != "vandermonde"
+                {
+                    return Err("--combined-repair does not combine with --cdc, --pieces, --pad, --shards or Cauchy --mds".into());
+                }
+                if old_tome_layout || sigil::folder_old_layout_requested()? {
+                    return Err("--combined-repair does not apply to the older Tome layout".into());
+                }
+                if matches!(mode, ModeArg::Glyph) {
+                    return Err("--combined-repair needs --mode reflection or seal (Glyph has no repair data to spread)".into());
+                }
+            }
             // Combined repair is the default for one .sg1 of a single file of at least
             // `COMBINED_DEFAULT_MIN_BYTES`, unless a layout or an option it does not combine
             // with was asked for.
@@ -5729,7 +5762,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 && mds_be.name() == "vandermonde"
                 && fs::metadata(&input)
                     .is_ok_and(|m| m.is_file() && sigil::combined_by_default(m.len()));
-            if combined_repair || combined_auto {
+            if (combined_repair && !input.is_dir()) || combined_auto {
                 if input.is_dir()
                     || cdc.is_some()
                     || pieces.is_some()
@@ -5869,49 +5902,51 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         output.display()
                     );
                 }
-                let (n, orig) = if !readers_for.is_empty() {
-                    sigil::inscribe_dir_for(
-                        &input,
-                        &work_out,
-                        mode.into(),
-                        pass.as_deref(),
-                        cov,
-                        &geas,
-                        chunk,
-                        &wards,
-                        &recipients,
-                        &readers_for,
-                        tree_opts,
-                    )?
-                } else if old_layout {
-                    sigil::inscribe_dir_old_layout(
-                        &input,
-                        &work_out,
-                        mode.into(),
-                        pass.as_deref(),
-                        cov,
-                        &geas,
-                        chunk,
-                        &wards,
-                        &recipients,
-                        ward_names_visible,
-                        tree_opts,
-                    )?
-                } else {
-                    sigil::inscribe_dir_protected(
-                        &input,
-                        &work_out,
-                        mode.into(),
-                        pass.as_deref(),
-                        cov,
-                        &geas,
-                        chunk,
-                        &wards,
-                        &recipients,
-                        ward_names_visible,
-                        tree_opts,
-                    )?
-                };
+                let (n, orig) = sigil::with_folder_repair(folder_repair, || {
+                    if !readers_for.is_empty() {
+                        sigil::inscribe_dir_for(
+                            &input,
+                            &work_out,
+                            mode.into(),
+                            pass.as_deref(),
+                            cov,
+                            &geas,
+                            chunk,
+                            &wards,
+                            &recipients,
+                            &readers_for,
+                            tree_opts,
+                        )
+                    } else if old_layout {
+                        sigil::inscribe_dir_old_layout(
+                            &input,
+                            &work_out,
+                            mode.into(),
+                            pass.as_deref(),
+                            cov,
+                            &geas,
+                            chunk,
+                            &wards,
+                            &recipients,
+                            ward_names_visible,
+                            tree_opts,
+                        )
+                    } else {
+                        sigil::inscribe_dir_protected(
+                            &input,
+                            &work_out,
+                            mode.into(),
+                            pass.as_deref(),
+                            cov,
+                            &geas,
+                            chunk,
+                            &wards,
+                            &recipients,
+                            ward_names_visible,
+                            tree_opts,
+                        )
+                    }
+                })?;
                 outs.place()?;
                 say!(
                     "folder {n} files, {orig} bytes → {}{}{}",

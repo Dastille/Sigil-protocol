@@ -715,6 +715,8 @@ fn inscribe_dir_any(
         (false, true) => DIR_VER_PROTECTED_DETAILS,
     };
     if !encrypted && !protect {
+        // Refuse an explicit combined-repair request: v1 has no body to wrap.
+        use_combined_folder(false, mode, 0)?;
         // Through a part file: a member that fails (a failing random source, a read
         // error) leaves nothing at `output`.
         let (part, mut writer) = crate::work::open_part(output)?;
@@ -765,7 +767,8 @@ fn inscribe_dir_any(
         t
     };
     let inner_len = fs::metadata(&inner.0).map_err(io)?.len();
-    if inner_len <= chunk as u64 {
+    let combined = use_combined_folder(protect, mode, inner_len)?;
+    if inner_len <= chunk as u64 && !combined {
         // A classic body is one in-memory seal; it is at most `chunk` bytes.
         let data = fs::read(&inner.0).map_err(io)?;
         let body = seal_kn_to(
@@ -790,7 +793,7 @@ fn inscribe_dir_any(
     }
     {
         let packed = Scratch(scratch_beside(output, "sgdr-body"));
-        crate::work::inscribe_path_to(
+        crate::work::inscribe_folder_body(
             &inner.0,
             &packed.0,
             mode,
@@ -798,15 +801,13 @@ fn inscribe_dir_any(
             covenant,
             geas,
             chunk,
-            None,
-            DEFAULT_PIECE,
-            crate::work::DEFAULT_OVERTURE_MB,
-            None,
             recipients_list,
+            combined,
         )?;
         drop(inner);
-        // Large body: copy the work pack into place a window at a time, never whole.
-        let mut body = packhead::FileSrc::open(&packed.0)?;
+        // Large body: copy the work pack (or its combined-repair wrapper) into place a
+        // window at a time, never whole.
+        let mut body = packhead::FileSrc::open_plain(&packed.0)?;
         let body_len = body.size();
         let mut writer = BufWriter::new(File::create(output).map_err(io)?);
         writer
@@ -816,6 +817,53 @@ fn inscribe_dir_any(
         writer.flush().map_err(io)?;
     }
     Ok((files.len() as u32, total))
+}
+
+/// Repair layout for a newly written folder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FolderRepair {
+    /// Combined repair when the folder body is at least 1 MiB.
+    #[default]
+    Auto,
+    /// The standard layout, with repair data inside each part.
+    Standard,
+    /// Combined repair at any body size.
+    Combined,
+}
+
+thread_local! {
+    static FOLDER_REPAIR: std::cell::Cell<FolderRepair> =
+        const { std::cell::Cell::new(FolderRepair::Auto) };
+}
+
+/// Run seal with repair as the folder repair layout. The previous choice is restored
+/// afterwards, also when seal panics.
+pub fn with_folder_repair<T>(repair: FolderRepair, seal: impl FnOnce() -> T) -> T {
+    struct Restore(FolderRepair);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FOLDER_REPAIR.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(FOLDER_REPAIR.with(|c| c.replace(repair)));
+    seal()
+}
+
+fn use_combined_folder(protect: bool, mode: Mode, inner_len: u64) -> Result<bool> {
+    match FOLDER_REPAIR.with(|c| c.get()) {
+        FolderRepair::Standard => Ok(false),
+        FolderRepair::Combined if !protect => Err(crate::Error::Msg(
+            "--combined-repair does not apply to the older Tome layout".into(),
+        )),
+        FolderRepair::Combined if matches!(mode, Mode::Glyph) => Err(crate::Error::Msg(
+            "--combined-repair needs --mode reflection or seal (Glyph has no repair data to spread)"
+                .into(),
+        )),
+        FolderRepair::Combined => Ok(true),
+        FolderRepair::Auto => Ok(protect
+            && !matches!(mode, Mode::Glyph)
+            && crate::combined::combined_by_default(inner_len)),
+    }
 }
 
 /// Refuse, before anything is written, a folder holding a name a Tome could not restore
@@ -1128,6 +1176,54 @@ fn read_sealed_body<R: Read>(reader: &mut R) -> Result<Vec<u8>> {
     Ok(body)
 }
 
+/// Check the stored outer length of a combined-repair Tome body against the file, and
+/// return the decoded body's length. A cut-off file still opens when its repair data can
+/// rebuild it, as a single combined-repair file does; extra bytes and an edited length
+/// are refused.
+fn combined_body_len(input: &Path, stored: u64, avail: u64) -> Result<Option<u64>> {
+    let Some((written, decoded)) = crate::combined::folder_stored_len(input)? else {
+        return Ok(None);
+    };
+    if stored < avail || avail > written {
+        return Err(crate::Error::Msg(
+            "Tome has extra bytes after its body (edited or damaged)".into(),
+        ));
+    }
+    if stored != written {
+        return Err(crate::Error::Msg(
+            "Tome body length does not match its combined-repair body (edited or damaged)".into(),
+        ));
+    }
+    Ok(Some(decoded))
+}
+
+/// The decoded body of a Tome whose body is wrapped in combined repair; None for other files.
+fn combined_dir_body(input: &Path) -> Result<Option<(u32, Vec<u8>)>> {
+    if !is_sealed_dir_pack(input) || crate::combined::folder_stored_len(input)?.is_none() {
+        return Ok(None);
+    }
+    let (count, off, len) = sealed_dir_body_loc(input)?
+        .ok_or_else(|| crate::Error::Msg("not a Tome with a body (Warded or protected)".into()))?;
+    let mut src = packhead::FileSrc::open(input)?;
+    let mut out = Vec::new();
+    let mut buf = vec![
+        0u8;
+        usize::try_from(len)
+            .map_or(packhead::COPY_WINDOW, |n| n.min(packhead::COPY_WINDOW))
+    ];
+    let mut at = 0u64;
+    while at < len {
+        let k = usize::try_from(len - at).map_or(buf.len(), |n| n.min(buf.len()));
+        src.read_at(off + at, &mut buf[..k])?;
+        out.try_reserve(k)
+            .map_err(|_| crate::Error::Msg("Tome body is too large to read into memory".into()))?;
+        out.extend_from_slice(&buf[..k]);
+        at += k as u64;
+    }
+    src.check_combined_folder()?;
+    Ok(Some((count, out)))
+}
+
 /// For a sealed-directory (v2) pack: `Some((member_count, body_offset, body_len))`;
 /// `None` for v1. Same checks as [`sealed_dir_body`] (a cut-off body or bytes after
 /// it are refused) without reading the body.
@@ -1144,6 +1240,9 @@ pub fn sealed_dir_body_loc(input: &Path) -> Result<Option<(u32, u64, u64)>> {
     let len = u64::from_le_bytes(lb);
     let size = fs::metadata(input).map_err(io)?.len();
     let avail = size.saturating_sub(SEALED_HEAD_LEN as u64);
+    if let Some(decoded) = combined_body_len(input, len, avail)? {
+        return Ok(Some((n, SEALED_HEAD_LEN as u64, decoded)));
+    }
     if len > avail {
         return Err(crate::Error::Msg(TRUNCATED_WARDED.into()));
     }
@@ -1210,6 +1309,11 @@ fn with_inner<T>(
     identities: &[Identity],
     f: impl FnOnce(&mut dyn Read, &crate::details::Found) -> Result<T>,
 ) -> Result<T> {
+    let combined = if tome.is_combined_folder() {
+        Some(tome.try_clone()?)
+    } else {
+        None
+    };
     let mut body = packhead::SubSrc::new(tome, off, len)?;
     let mut mag = [0u8; 4];
     if len >= 4 {
@@ -1223,6 +1327,9 @@ fn with_inner<T>(
         let t = f(&mut r, &found)?;
         // The pack's total length is checked at its end: read to it before trusting `t`.
         std::io::copy(&mut r, &mut std::io::sink()).map_err(io)?;
+        if let Some(c) = combined {
+            c.check_combined_folder()?;
+        }
         return Ok(t);
     }
     let mut b = vec![0u8; len as usize];
@@ -1450,6 +1557,11 @@ fn copy_bounded<R: Read + ?Sized, W: Write>(r: &mut R, w: &mut W) -> Result<u64>
 
 /// For a sealed-directory (v2) pack: `Some((member_count, body))`; `None` for v1.
 pub fn sealed_dir_body(input: &Path) -> Result<Option<(u32, Vec<u8>)>> {
+    if is_sealed_dir_pack(input) {
+        if let Some(body) = combined_dir_body(input)? {
+            return Ok(Some(body));
+        }
+    }
     let mut reader = BufReader::new(File::open(input).map_err(io)?);
     let (ver, n) = read_head(&mut reader, "not a Tome (SGDR)")?;
     if !has_body(ver) {
@@ -1670,6 +1782,7 @@ fn lost_head_inner(
     if body_len == 0 {
         return Err(crate::Error::Msg("Tome body is missing".into()));
     }
+    let src_is_combined = src.is_combined_folder();
     let mut body = packhead::SubSrc::new(&mut src, body_off, body_len)?;
     let mut mag = [0u8; 4];
     if body_len >= 4 {
@@ -1683,6 +1796,9 @@ fn lost_head_inner(
         let l = packhead::layout_or_resync(&mut body)?;
         let mut plain = Vec::new();
         crate::work::unseal_pack_stream(&mut body, &l, &mut plain, pass, companions, identities)?;
+        if src_is_combined {
+            crate::combined::check_folder_sha(input)?;
+        }
         return split_auto_inner(plain);
     }
     if mag == *b"SGIL" {
@@ -2226,7 +2342,18 @@ pub fn unseal_dir_mend_keys_opts(
     ropts: crate::details::RestoreOpts,
 ) -> Result<(u32, Option<Vec<u8>>, Option<String>)> {
     crate::refuse_empty_open_pass(pass)?;
-    let raw = fs::read(input).map_err(io)?;
+    let (raw, combined) = match combined_dir_body(input)? {
+        Some((n, body)) => {
+            let mut head = [0u8; 9];
+            File::open(input)
+                .and_then(|mut f| f.read_exact(&mut head))
+                .map_err(io)?;
+            let mut logical = encode_sealed_head(head[4], n, body.len() as u64).to_vec();
+            logical.extend_from_slice(&body);
+            (logical, true)
+        }
+        None => (fs::read(input).map_err(io)?, false),
+    };
     if raw.len() >= 5 && raw[0..4] == DIR_MAGIC && has_body(raw[4]) {
         let ver = raw[4];
         let mut cur = Cursor::new(&raw[..]);
@@ -2245,6 +2372,24 @@ pub fn unseal_dir_mend_keys_opts(
         let found = crate::details::split(&mut inner, n)?;
         check_inner(n, &inner)?;
         let entries = parse_sgdr_entries(&inner)?;
+        let healed = if combined {
+            let src = packhead::FileSrc::open(input)?;
+            crate::combined::check_folder_sha(input)?;
+            if healed_body.is_some() {
+                return Err(crate::Error::Msg(
+                    "combined-repair Tome body changed while it was read; refusing".into(),
+                ));
+            }
+            if src.group_findings()?.is_some() {
+                let tmp = crate::staging::TempFile::reserve("healed-tome")?;
+                mend_sealed_dir(input, tmp.path(), false)?;
+                Some(fs::read(tmp.path()).map_err(io)?)
+            } else {
+                None
+            }
+        } else {
+            healed_body.map(|b| encode_sealed(ver, n, &b))
+        };
         let (got, _) = restore_entries(
             entries,
             dest,
@@ -2258,11 +2403,7 @@ pub fn unseal_dir_mend_keys_opts(
             input,
             ropts,
         )?;
-        return Ok((
-            got,
-            healed_body.map(|b| encode_sealed(ver, n, &b)),
-            details_note(&found),
-        ));
+        return Ok((got, healed, details_note(&found)));
     }
     let entries = parse_sgdr_entries(&raw)?;
     let (got, healed) = restore_entries(
@@ -2316,15 +2457,33 @@ pub fn mend_sealed_dir(input: &Path, output: &Path, soft: bool) -> Result<String
         // Large body: heal it through scratch files, copying a window at a time.
         let src = Scratch(scratch_beside(output, "mend-body-in"));
         {
-            let mut w = BufWriter::new(File::create(&src.0).map_err(io)?);
-            packhead::copy_range(&mut tome, off, len, &mut w)?;
+            let mut w = BufWriter::new(crate::staging::create_private(&src.0)?);
+            if tome.is_combined_folder() {
+                // Keep the stored combined-repair wrapper: the pack mend below repairs and
+                // wraps it again.
+                let mut raw = packhead::FileSrc::open_plain(input)?;
+                let raw_len = raw.size().saturating_sub(off);
+                packhead::copy_range(&mut raw, off, raw_len, &mut w)?;
+            } else {
+                packhead::copy_range(&mut tome, off, len, &mut w)?;
+            }
             w.flush().map_err(io)?;
+        }
+        if tome.is_combined_folder() {
+            let (stored, _) = crate::combined::folder_stored_len(input)?.ok_or_else(|| {
+                crate::Error::Msg("combined repair head of this Tome cannot be read".into())
+            })?;
+            if packhead::FileSrc::open_plain(&src.0)?.size() > stored {
+                return Err(crate::Error::Msg(
+                    "Tome has extra bytes after its body (edited or damaged)".into(),
+                ));
+            }
+            crate::combined::check_folder_sha(input)?;
         }
         let dst = Scratch(scratch_beside(output, "mend-body-out"));
         crate::work::mend_pack_path(&src.0, &dst.0, soft)?;
         drop(src);
         let mut healed = packhead::FileSrc::open(&dst.0)?;
-        let hlen = healed.size();
         if is_protected(ver) {
             let l = packhead::layout(&mut healed)?;
             let mut r = crate::work::PackReader::new(&mut healed, &l, None, &[], &[]);
@@ -2334,6 +2493,10 @@ pub fn mend_sealed_dir(input: &Path, output: &Path, soft: bool) -> Result<String
                 crate::Error::Msg("the healed body of this Tome holds no folder list".into())
             })?;
         }
+        if tome.is_combined_folder() {
+            healed = packhead::FileSrc::open_plain(&dst.0)?;
+        }
+        let hlen = healed.size();
         let mut w = BufWriter::new(File::create(&part.0).map_err(io)?);
         w.write_all(&encode_sealed_head(ver, n, hlen)).map_err(io)?;
         packhead::copy_range(&mut healed, 0, hlen, &mut w)?;
@@ -2362,7 +2525,12 @@ pub fn mend_sealed_dir(input: &Path, output: &Path, soft: bool) -> Result<String
         }
     };
     let mut fixed = Vec::new();
-    if stored_len != len {
+    let written_len = if tome.is_combined_folder() {
+        crate::combined::folder_stored_len(input)?.map_or(len, |(stored, _)| stored)
+    } else {
+        len
+    };
+    if stored_len != written_len {
         fixed.push("body length");
     }
     let mut head_n = [0u8; 4];
@@ -3318,6 +3486,14 @@ pub(crate) fn unlock_dir_bytes(
     if is_warded(data[4]) && pass.is_none() && identities.is_empty() {
         return Err(crate::Error::Msg(HIDDEN_HINT.into()));
     }
+    let body_start = data.get(SEALED_HEAD_LEN..).unwrap_or_default();
+    if !body_start.starts_with(&crate::work::WORK_MAGIC) && !body_start.starts_with(b"SGIL") {
+        // A nested archive may be plaintext decrypted by an outer layer: decode in memory.
+        if let Some(body) = crate::combined::CombinedView::decode_memory_folder(&data)? {
+            let (_, n) = read_head(&mut Cursor::new(&data[..]), "not a Tome (SGDR)")?;
+            return open_body(n, &body, pass, &[], identities);
+        }
+    }
     let mut reader = Cursor::new(&data[..]);
     let (_, n) = read_head(&mut reader, "not a Tome (SGDR)")?;
     let body = read_sealed_body(&mut reader)?;
@@ -3655,7 +3831,8 @@ pub fn seal_dir_names(
         }
         None => DIR_VER_SEALED,
     };
-    let body = if inner_raw.len() <= crate::work::DEFAULT_CHUNK as usize {
+    let combined = use_combined_folder(true, mode, inner_raw.len() as u64)?;
+    let body = if inner_raw.len() <= crate::work::DEFAULT_CHUNK as usize && !combined {
         seal_kn_to(
             &inner_raw,
             mode,
@@ -3676,7 +3853,7 @@ pub fn seal_dir_names(
             w.write_all(&inner_raw).map_err(io)?;
         }
         let packed = Scratch(scratch_beside(output, "sgdr-body"));
-        crate::work::inscribe_path_to(
+        crate::work::inscribe_folder_body(
             &inner.0,
             &packed.0,
             mode,
@@ -3684,11 +3861,8 @@ pub fn seal_dir_names(
             "",
             &[],
             crate::work::DEFAULT_CHUNK,
-            None,
-            DEFAULT_PIECE,
-            crate::work::DEFAULT_OVERTURE_MB,
-            None,
             recipients,
+            combined,
         )?;
         fs::read(&packed.0).map_err(io)?
     };
@@ -5588,5 +5762,102 @@ mod details_tests {
         assert_eq!(fs::read(out.join("zeros.bin")).unwrap(), [0u8; 16]);
         assert!(!out.join("drop.tmp").exists());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn issue158_folder_tail_truncation_minimal_repro() {
+        let d = scratch("issue158-trunc");
+        let src = d.join("src");
+        fs::create_dir_all(&src).unwrap();
+        let input_len: usize = 4 * 1024 * 1024 + 250 * 1024;
+        let mut data = vec![0u8; input_len];
+        let mut s: u64 = 0x2026_1228_9e37_79b9;
+        for b in &mut data {
+            s ^= s >> 12;
+            s ^= s << 25;
+            s ^= s >> 27;
+            *b = (s.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 56) as u8;
+        }
+        fs::write(src.join("blob.bin"), &data).unwrap();
+        let sealed = d.join("folder.sg1");
+        inscribe_dir_protected(
+            &src,
+            &sealed,
+            Mode::Reflection,
+            None,
+            "",
+            &[],
+            crate::work::DEFAULT_CHUNK,
+            &[],
+            &[],
+            false,
+            TreeOpts::default(),
+        )
+        .unwrap();
+        let cut = input_len / 50;
+        let raw = fs::read(&sealed).unwrap();
+        let trunc = d.join("trunc.sg1");
+        fs::write(&trunc, &raw[..raw.len() - cut]).unwrap();
+        let out = d.join("repaired.sg1");
+        let res = mend_sealed_dir(&trunc, &out, true);
+        assert!(
+            res.is_ok(),
+            "2% tail truncation ({cut} B) should recover, got: {:?}",
+            res.err()
+        );
+    }
+    #[test]
+    fn combined_folder_bytes_unlock_in_memory() {
+        let d = scratch("combined-memory");
+        let src = d.join("src");
+        fs::create_dir_all(&src).unwrap();
+        let input_len: usize = 100_000;
+        let mut data = vec![0u8; input_len];
+        let mut s: u64 = 0x2026_1228_9e37_79b9;
+        for b in &mut data {
+            s ^= s >> 12;
+            s ^= s << 25;
+            s ^= s >> 27;
+            *b = (s.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 56) as u8;
+        }
+        fs::write(src.join("blob.bin"), &data).unwrap();
+        let sealed = d.join("folder.sg1");
+        with_folder_repair(FolderRepair::Combined, || {
+            inscribe_dir_protected(
+                &src,
+                &sealed,
+                Mode::Reflection,
+                None,
+                "",
+                &[],
+                crate::work::DEFAULT_CHUNK,
+                &[],
+                &[],
+                false,
+                TreeOpts::default(),
+            )
+        })
+        .unwrap();
+        let raw = fs::read(&sealed).unwrap();
+        assert!(crate::combined::is_combined_prefix(&raw[SEALED_HEAD_LEN..]));
+        // Remove the file: everything below must work from the bytes alone.
+        fs::remove_file(&sealed).unwrap();
+        let whole = unlock_dir_bytes(raw.clone(), None, &[]).unwrap();
+        assert_eq!(&whole[..5], b"SGDR\x01");
+        let entries = parse_sgdr_entries(&whole).unwrap();
+        assert_eq!(entries, vec![("blob.bin".to_string(), data)]);
+
+        // A missing end: rebuilt into memory scratch.
+        let truncated = raw[..raw.len() - 40_000].to_vec();
+        assert_eq!(unlock_dir_bytes(truncated, None, &[]).unwrap(), whole);
+
+        let mut extra = raw.clone();
+        extra.push(0);
+        assert!(unlock_dir_bytes(extra, None, &[]).is_err());
+
+        let mut lost = raw.clone();
+        lost.truncate(SEALED_HEAD_LEN + 16 * 1024);
+        assert!(unlock_dir_bytes(lost, None, &[]).is_err());
+        let _ = fs::remove_dir_all(&d);
     }
 }

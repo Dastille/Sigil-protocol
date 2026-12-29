@@ -411,7 +411,31 @@ pub(crate) fn health_file(path: &Path) -> Health {
         return match crate::sealed_dir_body_loc(path) {
             Err(e) => Health::Damaged(format!("Tome body unreadable: {e}")),
             Ok(None) => Health::Damaged("Tome body unreadable".into()),
-            Ok(Some((_, off, len))) => health_window(path, off, len),
+            Ok(Some((_, off, len))) => {
+                let h = health_window(path, off, len);
+                if matches!(h, Health::Damaged(_)) {
+                    return h;
+                }
+                let src = match crate::packhead::FileSrc::open(path) {
+                    Ok(s) => s,
+                    Err(e) => return Health::Damaged(format!("cannot read: {e}")),
+                };
+                if !src.is_combined_folder() {
+                    return h;
+                }
+                match (h, src.group_findings()) {
+                    (_, Err(e)) => Health::Damaged(e.to_string()),
+                    (h, Ok(None)) => h,
+                    (h, Ok(Some(f))) => match crate::combined::check_folder_sha(path) {
+                        Err(e) => Health::Damaged(e.to_string()),
+                        Ok(()) => match h {
+                            Health::Mendable(m) => Health::Mendable(format!("{m}; {f}")),
+                            Health::Ok => Health::Mendable(f),
+                            damaged @ Health::Damaged(_) => damaged,
+                        },
+                    },
+                }
+            }
         };
     }
     if crate::is_dir_pack(path) {

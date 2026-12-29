@@ -786,6 +786,22 @@ pub fn assess_tome(
             file.read_at(off, &mut body)?;
             assess_star(&body, MendMode::Deep, budget)
         };
+        let c = if file.is_combined_folder() {
+            match (c, file.group_findings()?) {
+                (Condition::Unrecoverable(w), _) => Condition::Unrecoverable(w),
+                (c, Some(f)) => match crate::combined::check_folder_sha(input) {
+                    Err(e) => Condition::Unrecoverable(e.to_string()),
+                    Ok(()) => match c {
+                        Condition::Healthy => Condition::Torn(f),
+                        Condition::Torn(t) => Condition::Torn(format!("{t}; {f}")),
+                        other => other,
+                    },
+                },
+                (c, None) => c,
+            }
+        } else {
+            c
+        };
         return Ok((c.within("Tome body"), None));
     }
     let insp = inspect_plain_tome(input, budget)?;

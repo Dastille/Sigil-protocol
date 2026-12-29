@@ -96,6 +96,9 @@ pub(crate) struct FileSrc {
     len: u64,
     grp: Option<std::sync::Arc<std::sync::Mutex<crate::group_repair::GroupView>>>,
     cmb: Option<crate::combined::SharedView>,
+    /// For a Tome whose body is a combined-repair file: the Tome head readers see, before
+    /// the decoded body.
+    tome: Option<[u8; 17]>,
 }
 
 /// Open `path` and the length readers may trust. A directory is refused from its
@@ -126,6 +129,18 @@ impl FileSrc {
                 len,
                 grp: None,
                 cmb: Some(cmb),
+                tome: None,
+            });
+        }
+        if let Some((mut tome, cmb)) = crate::combined::folder_view(path, &f)? {
+            let payload = lock_cmb(&cmb)?.payload_len();
+            tome[9..17].copy_from_slice(&payload.to_le_bytes());
+            return Ok(FileSrc {
+                f,
+                len,
+                grp: None,
+                cmb: Some(cmb),
+                tome: Some(tome),
             });
         }
         let grp = crate::group_repair::shared_view(path, &f)?;
@@ -134,6 +149,7 @@ impl FileSrc {
             len,
             grp,
             cmb: None,
+            tome: None,
         })
     }
 
@@ -145,6 +161,7 @@ impl FileSrc {
             len,
             grp: None,
             cmb: None,
+            tome: None,
         })
     }
 
@@ -174,7 +191,22 @@ impl FileSrc {
             len: self.len,
             grp: self.grp.clone(),
             cmb: self.cmb.clone(),
+            tome: self.tome,
         })
+    }
+
+    /// True when this is a Tome whose body is wrapped in combined repair.
+    pub(crate) fn is_combined_folder(&self) -> bool {
+        self.tome.is_some()
+    }
+
+    /// Check the whole decoded body of a combined-repair Tome before its contents are
+    /// trusted. Other files are left to their own readers.
+    pub(crate) fn check_combined_folder(&self) -> Result<()> {
+        if let (Some(c), true) = (&self.cmb, self.tome.is_some()) {
+            check_combined_view(c)?;
+        }
+        Ok(())
     }
 
     /// What combined repair did so far (`None` for a file without combined repair).
@@ -212,6 +244,16 @@ impl FileSrc {
     }
 }
 
+fn check_combined_view(c: &crate::combined::SharedView) -> Result<()> {
+    if lock_cmb(c)?.payload_matches()? {
+        Ok(())
+    } else {
+        Err(msg(
+            "combined repair: the Tome body does not match its checksum; refusing",
+        ))
+    }
+}
+
 fn lock_cmb(
     c: &crate::combined::SharedView,
 ) -> Result<std::sync::MutexGuard<'_, crate::combined::CombinedView>> {
@@ -222,7 +264,10 @@ fn lock_cmb(
 impl Src for FileSrc {
     fn size(&self) -> u64 {
         if let Some(c) = &self.cmb {
-            return lock_cmb(c).map(|v| v.payload_len()).unwrap_or(0);
+            let head = if self.tome.is_some() { 17 } else { 0 };
+            return lock_cmb(c)
+                .map(|v| v.payload_len().saturating_add(head))
+                .unwrap_or(0);
         }
         match &self.grp {
             Some(g) => g.lock().map(|v| v.data_len()).unwrap_or(0),
@@ -230,6 +275,24 @@ impl Src for FileSrc {
         }
     }
     fn read_at(&mut self, off: u64, buf: &mut [u8]) -> Result<()> {
+        if let (Some(c), Some(tome)) = (&self.cmb, self.tome.as_ref()) {
+            let mut v = lock_cmb(c)?;
+            let mut done = 0usize;
+            while done < buf.len() {
+                let at = off
+                    .checked_add(done as u64)
+                    .ok_or_else(|| msg("read past the end of the pack"))?;
+                if at < 17 {
+                    let start = at as usize;
+                    let n = (17 - start).min(buf.len() - done);
+                    buf[done..done + n].copy_from_slice(&tome[start..start + n]);
+                    done += n;
+                } else {
+                    return v.read_at(at - 17, &mut buf[done..]);
+                }
+            }
+            return Ok(());
+        }
         if let Some(c) = &self.cmb {
             return lock_cmb(c)?.read_at(off, buf);
         }
@@ -2562,7 +2625,7 @@ pub(crate) fn resync_shifted<S: Src>(src: &mut S) -> Result<PackLayout> {
     // (a folder, not a file): a body is named after the writer's scratch file or hides
     // its name. Mending such a pack as a plain pack would turn the folder into one file,
     // so a lost front is accepted only for a pack named after the file it holds.
-    if head_lost && (head.name.is_empty() || crate::tome_guard::is_body_scratch_name(&head.name)) {
+    if head_lost && (head.name.is_empty() || crate::tome_guard::is_body_pack_name(&head.name)) {
         return Err(msg(
             "the front of the file is lost and it may be the body of a folder; refusing",
         ));

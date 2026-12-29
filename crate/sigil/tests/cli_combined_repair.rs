@@ -712,3 +712,6 @@ fn a_damaged_marker_at_the_start_of_the_file_still_restores() {
         assert_eq!(unseal(d, "m.sg1", &[]).as_deref(), Some(&p[..]), "{name}");
     }
 }
+
+#[path = "cli_combined_repair/folder_combined.rs"]
+mod folder_combined;

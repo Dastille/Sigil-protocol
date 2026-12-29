@@ -395,6 +395,73 @@ pub fn inscribe_path_group_to(
     )
 }
 
+/// Seal a Tome's inner list as its body, under the fixed name `folder.sgdr` instead of the
+/// scratch file's name. `combined` selects the combined-repair layout.
+// Justification: same independent seal options as `inscribe_path_to`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn inscribe_folder_body(
+    input: &Path,
+    output: &Path,
+    mode: Mode,
+    pass: Option<&str>,
+    covenant: &str,
+    geas: &[[u8; 32]],
+    chunk: u32,
+    recipients: &[PublicIdentity],
+    combined: bool,
+) -> Result<()> {
+    const NAME: &str = "folder.sgdr";
+    if combined {
+        let gm = spread_mode(mode, "--combined-repair")?;
+        return inscribe_spread_named(
+            input,
+            output,
+            NAME,
+            Spread::Combined(gm),
+            pass,
+            covenant,
+            geas,
+            chunk,
+            DEFAULT_OVERTURE_MB,
+            recipients,
+        )
+        .map(|_| ());
+    }
+    crate::refuse_empty_seal_pass(pass)?;
+    let orig = std::fs::metadata(input)
+        .map_err(|e| crate::Error::Msg(e.to_string()))?
+        .len();
+    let chunk = chunk.max(64 * 1024);
+    let mut ranges = Vec::new();
+    let mut off = 0u64;
+    while off < orig {
+        let n = (orig - off).min(u64::from(chunk)) as usize;
+        ranges.push(ChunkRange {
+            offset: off as usize,
+            length: n,
+        });
+        off += n as u64;
+    }
+    write_fixed_pack(
+        input,
+        output,
+        orig,
+        NAME,
+        &ranges,
+        chunk,
+        mode,
+        pass,
+        covenant,
+        geas,
+        None,
+        DEFAULT_PIECE,
+        DEFAULT_OVERTURE_MB,
+        recipients,
+        None,
+    )
+    .map(|_| ())
+}
+
 /// Seal `input` (any size) as a large-file pack whose parts carry no repair pieces, wrapped
 /// in the combined repair layout (inner per-block code under a long outer code, see
 /// `combined`) at the stored size the default layout would use. `mode` is Reflection or
@@ -449,16 +516,45 @@ fn inscribe_spread_to(
     overture_mb: u32,
     recipients: &[PublicIdentity],
 ) -> Result<(u64, u32, bool)> {
-    crate::refuse_empty_seal_pass(pass)?;
-    let orig = std::fs::metadata(input)
-        .map_err(|e| crate::Error::Msg(e.to_string()))?
-        .len();
-    let chunk = chunk.max(64 * 1024);
     let name = input
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("file")
         .to_string();
+    inscribe_spread_named(
+        input,
+        output,
+        &name,
+        spread,
+        pass,
+        covenant,
+        geas,
+        chunk,
+        overture_mb,
+        recipients,
+    )
+}
+
+// Justification: same independent seal options as inscribe_path_to.
+#[allow(clippy::too_many_arguments)]
+fn inscribe_spread_named(
+    input: &Path,
+    output: &Path,
+    name: &str,
+    spread: Spread,
+    pass: Option<&str>,
+    covenant: &str,
+    geas: &[[u8; 32]],
+    chunk: u32,
+    overture_mb: u32,
+    recipients: &[PublicIdentity],
+) -> Result<(u64, u32, bool)> {
+    crate::refuse_empty_seal_pass(pass)?;
+    let orig = std::fs::metadata(input)
+        .map_err(|e| crate::Error::Msg(e.to_string()))?
+        .len();
+    let chunk = chunk.max(64 * 1024);
+    let name = name.to_string();
     let mut ranges = Vec::new();
     let mut off = 0u64;
     while off < orig {

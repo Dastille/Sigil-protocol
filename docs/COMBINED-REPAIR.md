@@ -1,12 +1,14 @@
 # Combined repair
 
-**Status: the default for a single file of 1 MiB (1,048,576 bytes) or more.** `sigil seal`
+**Status: the default for a single file of 1 MiB (1,048,576 bytes) or more, and for a folder (Tome) body of 1 MiB or more.**
+
+**Format change:** folder bodies (Tome versions 2 to 5) of 1 MiB or more are now wrapped in combined repair by default. Older builds cannot read these folders. See "Folder bodies" below. `sigil seal`
 writes a *combined-repair file* (marker `SGDRWRAP`, layout version 1, wrapping a large-file pack)
 when the input is one file at least `COMBINED_DEFAULT_MIN_BYTES` long (`combined/mod.rs`) and
 no option combined repair does not take was given (`--cross-chunk-repair`, `--mode glyph`,
 `--cdc`, `--pieces`, `--even-chunks`, `--pad`, `--shards`, `--piece-mb`, a non-default `--mds`). Smaller files
-and folders keep the standard layout. `--standard-repair` keeps the standard layout for any
-file; `--combined-repair` asks for combined repair on a smaller file too. Older builds do not
+and folder bodies keep the standard layout. `--standard-repair` keeps the standard layout for any
+file or folder; `--combined-repair` asks for combined repair on a smaller file or folder too. Older builds do not
 read a combined-repair file and write nothing (below, "Compatibility"); files made the old ways
 read exactly as before. Byte layout: below and
 `docs/sigil-v1.txt`, section "COMBINED REPAIR FILE". Code: `crate/sigil/src/combined/`.
@@ -88,6 +90,39 @@ code over GF(2^8), RS(255, 255 − 2t) with `x_i = i + 1`, then two zero bytes. 
 message bytes are `shard ‖ CRC-32(file id ‖ b as u64 ‖ shard)`, so a block holds its shard and a
 check bound to this file and to its own block number.
 
+### Folder bodies (format change)
+
+**Format change.** A default Tome keeps its 17-byte head and wraps its body in the same
+combined-repair layout used for a single file:
+
+    Tome head (17 B): "SGDR" | ver (2..=5) | file count u32 | body_len u64 | combined-repair file
+
+`body_len` is the length of the stored combined-repair wrapper (head slots, blocks and end head
+slots). The wrapped payload is an `SGWK` work pack holding the folder list, as for a standard
+large Tome. The threshold applies to the inner folder list before it is sealed: at least
+1,048,576 bytes gets combined repair. Sealing the names of an existing
+plain folder uses the same default. New large Tome bodies store the fixed name
+`folder.sgdr` in the pack head; earlier builds stored the writer's scratch-file name there.
+Readers still accept both names.
+
+`--standard-repair` writes the previous standard layout. `--combined-repair` wraps a smaller
+folder body too. `--mode glyph`, the older Tome layout (`--old-tome-layout`) and the other
+options that keep a single file on the standard layout keep a folder on the standard layout.
+Plain v1 Tomes have no single body and are unchanged.
+
+The 17-byte Tome head is outside the repair data, as before. Reading refuses a changed body
+length and bytes appended after the body. A cut-off combined Tome can still be read when its
+repair data rebuilds it. `mend` rebuilds the body length and, for an unencrypted Tome, the
+member count, and keeps the combined-repair layout.
+
+Tail limit: everything after the last block that holds payload bytes can be removed (padding
+blocks, all parity blocks and the 16 KiB of end head copies). Removing one more whole block, the
+last block holding payload, leaves a lost payload block with no parity, and `unseal`, `verify`
+and `mend` refuse the file
+(`cli_combined_repair::folder_combined::tail_truncation_at_the_limit_and_one_block_past_it`).
+A smaller cut into that last block may still be repaired by the block's inner code or may
+remove only padding.
+
 ## Repair
 
 `unseal`, `mend`, `verify` and the other pack readers read the payload through a repairing view
@@ -117,6 +152,17 @@ A file made the old ways is repaired exactly as before; it carries no combined-r
 single-pass repair and is not meant for normal use.
 
 ## Compatibility
+
+* **Folder format change.** This build still opens, verifies, lists, mounts and mends every
+  earlier folder layout: v1 plain, v2 encrypted, v3 and v4 protected plain, v5 encrypted, with
+  either a classic seal or an SGWK per-part pack as the body. Mending such a folder keeps its
+  earlier layout. The test
+  `cli_combined_repair::folder_combined::base_fixtures_of_every_folder_layout_still_open_verify_and_mend`
+  uses fixtures written by the build before this change.
+* **Older builds and new folders.** A build from before this change refuses a folder with a
+  combined-repair body and writes nothing. On the previous build, plain and encrypted folders
+  give `read past the end of the pack` for `unseal`, and errors for `verify`, `scry` and
+  `mend`, with no crash. Use `--standard-repair` for readers on an older build.
 
 * Files sealed before this change, and files sealed with `--standard-repair`, are read and
   mended exactly as before.
@@ -163,6 +209,13 @@ single-pass repair and is not meant for normal use.
   bounded per word; repair loops honour the `mend` stop and time limits.
 
 ## Limits
+
+* Folder bodies: the 17-byte outer Tome head is not covered by the body's repair data.
+  `unseal` can restore the folder when that head is destroyed in place and the combined marker
+  right behind it remains. If the whole head is removed, the remaining bytes are a combined-repair
+  file holding the internal folder list.
+* Reading a folder with combined repair checks the SHA-256 of the whole decoded body, which
+  reads the body an additional time.
 
 * The head slots add 32 KiB, so a file whose standard seal is small can be larger with combined
   repair. For input of 1 MiB or more this only happens when the data compresses to a few KB

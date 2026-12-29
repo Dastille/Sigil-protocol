@@ -1349,6 +1349,9 @@ impl VaultFs {
             io::copy(&mut r, &mut io::sink()).map_err(|e| crate::Error::Msg(e.to_string()))?;
             (r.spans, t)
         };
+        if let HomeSrc::File { f, .. } = &src {
+            f.check_combined_folder()?;
+        }
         Ok((
             PackPieces {
                 home,
