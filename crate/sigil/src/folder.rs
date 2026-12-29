@@ -2481,7 +2481,11 @@ pub fn mend_sealed_dir(input: &Path, output: &Path, soft: bool) -> Result<String
             crate::combined::check_folder_sha(input)?;
         }
         let dst = Scratch(scratch_beside(output, "mend-body-out"));
-        crate::work::mend_pack_path(&src.0, &dst.0, soft)?;
+        if tome.is_combined_folder() {
+            crate::work::mend_folder_body(&src.0, &dst.0, soft)?;
+        } else {
+            crate::work::mend_pack_path(&src.0, &dst.0, soft)?;
+        }
         drop(src);
         let mut healed = packhead::FileSrc::open(&dst.0)?;
         if is_protected(ver) {
@@ -5845,10 +5849,18 @@ mod details_tests {
         let whole = unlock_dir_bytes(raw.clone(), None, &[]).unwrap();
         assert_eq!(&whole[..5], b"SGDR\x01");
         let entries = parse_sgdr_entries(&whole).unwrap();
-        assert_eq!(entries, vec![("blob.bin".to_string(), data)]);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].0, "blob.bin");
+        assert_eq!(
+            crate::unseal_ex_keys(&entries[0].1, None, &[], &[]).unwrap(),
+            data
+        );
 
         // A missing end: rebuilt into memory scratch.
-        let truncated = raw[..raw.len() - 40_000].to_vec();
+        let h = SEALED_HEAD_LEN;
+        let mut truncated = raw[..raw.len() - 16 * 1024].to_vec();
+        let at = h + 16 * 1024 + 512 * 10;
+        truncated[at..at + 512].fill(0xff);
         assert_eq!(unlock_dir_bytes(truncated, None, &[]).unwrap(), whole);
 
         let mut extra = raw.clone();

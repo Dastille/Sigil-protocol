@@ -339,6 +339,39 @@ pub(crate) fn wrap_with(
     shape: Shape,
     mode: Option<crate::Mode>,
 ) -> Result<()> {
+    wrap_selected(input, output, shape, mode, false)
+}
+
+/// Write a folder body as a combined-repair file with bounded memory.
+pub(crate) fn wrap_folder_with(
+    input: &Path,
+    output: &Path,
+    shape: Shape,
+    mode: Option<crate::Mode>,
+) -> Result<()> {
+    wrap_selected(input, output, shape, mode, true)
+}
+
+/// Fit and write a folder body as a combined-repair file with bounded memory.
+pub(crate) fn wrap_folder_file(
+    input: &Path,
+    output: &Path,
+    t: u8,
+    target: u64,
+    mode: Option<crate::Mode>,
+) -> Result<()> {
+    let len = std::fs::metadata(input).map_err(io)?.len();
+    let shape = shape::fit(len, t, target)?;
+    wrap_folder_with(input, output, shape, mode)
+}
+
+fn wrap_selected(
+    input: &Path,
+    output: &Path,
+    shape: Shape,
+    mode: Option<crate::Mode>,
+    bounded: bool,
+) -> Result<()> {
     let mut src = File::open(input).map_err(io)?;
     drop(crate::staging::create_private(output)?);
     let mut out = std::fs::OpenOptions::new()
@@ -346,7 +379,11 @@ pub(crate) fn wrap_with(
         .write(true)
         .open(output)
         .map_err(io)?;
-    wrap::wrap(&mut src, &mut out, shape, mode).map(|_| ())
+    if bounded {
+        wrap::wrap_bounded(&mut src, &mut out, shape, mode).map(|_| ())
+    } else {
+        wrap::wrap(&mut src, &mut out, shape, mode).map(|_| ())
+    }
 }
 
 fn io(e: std::io::Error) -> Error {

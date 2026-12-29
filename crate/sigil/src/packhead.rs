@@ -195,6 +195,14 @@ impl FileSrc {
         })
     }
 
+    /// Use bounded decoding for a folder body copied out of its Tome.
+    pub(crate) fn limit_combined_memory(&self) -> Result<()> {
+        if let Some(c) = &self.cmb {
+            lock_cmb(c)?.limit_memory();
+        }
+        Ok(())
+    }
+
     /// True when this is a Tome whose body is wrapped in combined repair.
     pub(crate) fn is_combined_folder(&self) -> bool {
         self.tome.is_some()

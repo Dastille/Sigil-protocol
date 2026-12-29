@@ -160,6 +160,8 @@ pub(crate) struct CombinedView {
     pub(crate) report: CombinedReport,
     /// Result of the full payload check of a Tome body, kept so one command checks once.
     folder_checked: Option<bool>,
+    /// Decode and repair in bounded windows (folder bodies and their extracted wrappers).
+    bounded: bool,
 }
 
 fn bit(set: &mut [u64], i: u64) -> bool {
@@ -229,6 +231,7 @@ impl CombinedView {
             scratch: None,
             _scratch_name: None,
             folder_checked: None,
+            bounded: base != 0,
             report: CombinedReport {
                 head: found,
                 words_total: u64::from(s.groups),
@@ -285,6 +288,10 @@ impl CombinedView {
         Ok(Some(out))
     }
 
+    pub(crate) fn limit_memory(&mut self) {
+        self.bounded = true;
+    }
+
     /// Payload length.
     pub(crate) fn payload_len(&self) -> u64 {
         self.head.shape.payload_len
@@ -311,6 +318,21 @@ impl CombinedView {
 
     /// Fill `buf` with payload bytes from `off`.
     pub(crate) fn read_at(&mut self, off: u64, buf: &mut [u8]) -> Result<()> {
+        // A caller may ask for a whole part; a folder body decodes it in bounded windows.
+        const FOLDER_READ: usize = 512 * 1024;
+        if self.bounded && buf.len() > FOLDER_READ {
+            off.checked_add(buf.len() as u64)
+                .filter(|e| *e <= self.payload_len())
+                .ok_or_else(|| msg("read past the end of the pack"))?;
+            for (i, part) in buf.chunks_mut(FOLDER_READ).enumerate() {
+                self.read_window(off + (i * FOLDER_READ) as u64, part)?;
+            }
+            return Ok(());
+        }
+        self.read_window(off, buf)
+    }
+
+    fn read_window(&mut self, off: u64, buf: &mut [u8]) -> Result<()> {
         if buf.is_empty() {
             return Ok(());
         }
@@ -487,12 +509,125 @@ impl CombinedView {
         Ok(got)
     }
 
+    /// Rebuild a large folder word in 64-byte column stripes, keeping decoded shards in
+    /// scratch. False asks the caller to run the ordinary repair (including deep retry).
+    fn repair_folder_word(&mut self, w: u32) -> Result<bool> {
+        const WINDOW: usize = 512;
+        let s = self.head.shape;
+        let sh = s.shard();
+        let orig = s.orig as usize;
+        let n = (s.orig + s.rec) as usize;
+        let mut lost = vec![false; n];
+        let mut blocks = vec![0u8; WINDOW * BLOCK];
+        let mut shards = vec![0u8; WINDOW * sh];
+        let mut states = vec![BlockState::Lost; WINDOW];
+        self.scratch_file()?;
+
+        let mut first = 0usize;
+        while first < n {
+            crate::repair_ctl::check()?;
+            let count = (n - first).min(WINDOW);
+            blocks.fill(0);
+            let idx: Vec<u64> = (first..first + count)
+                .map(|i| s.block_of(w, i as u32))
+                .collect();
+            for (j, &b) in idx.iter().enumerate() {
+                let pos = Shape::block_pos(b);
+                if pos < self.len {
+                    read_some_at(
+                        &mut self.f,
+                        self.base.saturating_add(pos),
+                        &mut blocks[j * BLOCK..(j + 1) * BLOCK],
+                    );
+                }
+            }
+            decode_parallel(
+                &self.inner,
+                &idx,
+                &blocks[..count * BLOCK],
+                &mut shards[..count * sh],
+                &mut states[..count],
+            );
+            for j in 0..count {
+                let b = idx[j];
+                lost[first + j] = states[j] == BlockState::Lost;
+                if states[j] == BlockState::Corrected && bit(&mut self.corrected, b) {
+                    self.report.blocks_corrected += 1;
+                }
+                let f = self.scratch_file()?;
+                f.seek(SeekFrom::Start(b * sh as u64)).map_err(io)?;
+                f.write_all(&shards[j * sh..(j + 1) * sh]).map_err(io)?;
+            }
+            first += count;
+        }
+        drop((blocks, shards, states));
+        let lost_count = lost[..orig].iter().filter(|l| **l).count() as u64;
+        if lost_count == 0 {
+            self.words[w as usize] = WordState::Clean;
+            return Ok(true);
+        }
+        let parity_available = lost.iter().filter(|l| !**l).count();
+        if parity_available < orig {
+            return Ok(false);
+        }
+
+        let width = ((2 << 20) / n / 64).max(1) * 64;
+        let full = sh / 64 * 64;
+        let mut col = 0usize;
+        while col < sh {
+            crate::repair_ctl::check()?;
+            let len = if col < full {
+                width.min(full - col)
+            } else {
+                sh - col
+            };
+            let mut data: Vec<Vec<u8>> = Vec::with_capacity(orig);
+            let mut parity: Vec<Vec<u8>> = Vec::with_capacity(n - orig);
+            let f = self.scratch_file()?;
+            for i in 0..n {
+                let b = s.block_of(w, i as u32);
+                let mut part = vec![0u8; len];
+                f.seek(SeekFrom::Start(b * sh as u64 + col as u64))
+                    .map_err(io)?;
+                f.read_exact(&mut part).map_err(io)?;
+                if i < orig {
+                    data.push(part);
+                } else {
+                    parity.push(part);
+                }
+            }
+            if outer::restore(&mut data, &lost[..orig], &parity, &lost[orig..], len).is_err() {
+                return Ok(false);
+            }
+            let f = self.scratch_file()?;
+            for (i, part) in data.iter().enumerate() {
+                if lost[i] {
+                    let b = s.block_of(w, i as u32);
+                    f.seek(SeekFrom::Start(b * sh as u64 + col as u64))
+                        .map_err(io)?;
+                    f.write_all(part).map_err(io)?;
+                }
+            }
+            col += len;
+        }
+        self.report.blocks_rebuilt += lost_count;
+        self.words[w as usize] = WordState::Scratch { failed: false };
+        Ok(true)
+    }
+
     /// Rebuild word `w` into the scratch file (as far as its parity allows).
     fn repair_word(&mut self, w: u32) -> Result<()> {
         if self.words[w as usize] != WordState::Unchecked {
             return Ok(());
         }
         crate::repair_ctl::check()?;
+        if self.bounded
+            && matches!(self.f, Storage::Disk(_))
+            && (self.head.shape.orig as usize + self.head.shape.rec as usize) > 2048
+            && self.repair_folder_word(w)?
+        {
+            return Ok(());
+        }
         let s = self.head.shape;
         let sh = s.shard();
         let mut scan = self.scan_word(w);
@@ -551,20 +686,103 @@ impl CombinedView {
         Ok(())
     }
 
+    /// Check a folder body in sequential windows, without holding a whole outer word.
+    fn stream_folder_findings(&mut self) -> Result<u64> {
+        const WINDOW_BLOCKS: usize = 512;
+        let s = self.head.shape;
+        let sh = s.shard();
+        let unchecked: Vec<bool> = self
+            .words
+            .iter()
+            .map(|w| *w == WordState::Unchecked)
+            .collect();
+        let mut lost = vec![false; self.words.len()];
+        let mut parity_lost = 0u64;
+        let mut blocks = vec![0u8; WINDOW_BLOCKS * BLOCK];
+        let mut shards = vec![0u8; WINDOW_BLOCKS * sh];
+        let mut states = vec![BlockState::Lost; WINDOW_BLOCKS];
+        let mut idx: Vec<u64> = Vec::with_capacity(WINDOW_BLOCKS);
+
+        let end = s.body_blocks();
+        let mut first = 0u64;
+        while first < end {
+            crate::repair_ctl::check()?;
+            let n = usize::try_from(end - first).map_or(WINDOW_BLOCKS, |r| r.min(WINDOW_BLOCKS));
+            blocks.fill(0);
+            let pos = Shape::block_pos(first);
+            if pos < self.len {
+                let avail = usize::try_from(self.len - pos).map_or(n * BLOCK, |r| r.min(n * BLOCK));
+                read_some_at(
+                    &mut self.f,
+                    self.base.saturating_add(pos),
+                    &mut blocks[..avail],
+                );
+            }
+            idx.clear();
+            idx.extend(first..first + n as u64);
+            decode_parallel(
+                &self.inner,
+                &idx,
+                &blocks[..n * BLOCK],
+                &mut shards[..n * sh],
+                &mut states[..n],
+            );
+            for (i, st) in states[..n].iter().enumerate() {
+                let b = first + i as u64;
+                let slot = s.slot_of(b);
+                let w = slot.word as usize;
+                if !unchecked[w] {
+                    continue;
+                }
+                match st {
+                    BlockState::Corrected => {
+                        if bit(&mut self.corrected, b) {
+                            self.report.blocks_corrected += 1;
+                        }
+                    }
+                    BlockState::Lost => {
+                        if b < s.data_blocks() {
+                            lost[w] = true;
+                        } else {
+                            parity_lost += 1;
+                        }
+                    }
+                    BlockState::Clean => {}
+                }
+            }
+            first += n as u64;
+        }
+        drop((blocks, shards, states, idx));
+        for w in 0..s.groups {
+            if unchecked[w as usize] {
+                if lost[w as usize] {
+                    self.repair_word(w)?;
+                } else {
+                    self.words[w as usize] = WordState::Clean;
+                }
+            }
+        }
+        Ok(parity_lost)
+    }
+
     /// Check the whole file and say what is damaged, or `None` when nothing is. Repairs every
     /// damaged word, then confirms the payload against the SHA-256 in the head.
     pub(crate) fn findings(&mut self) -> Result<Option<String>> {
         let s = self.head.shape;
         let mut parity_lost = 0u64;
-        for w in 0..s.groups {
-            if self.words[w as usize] == WordState::Unchecked {
-                let scan = self.scan_word(w);
-                self.report.blocks_corrected += scan.corrected;
-                parity_lost += scan.lost_parity.iter().filter(|l| **l).count() as u64;
-                if scan.lost_data.iter().any(|l| *l) {
-                    self.repair_word(w)?;
-                } else {
-                    self.words[w as usize] = WordState::Clean;
+        if self.bounded {
+            parity_lost = self.stream_folder_findings()?;
+        } else {
+            for w in 0..s.groups {
+                if self.words[w as usize] == WordState::Unchecked {
+                    let scan = self.scan_word(w);
+                    self.report.blocks_corrected += scan.corrected;
+                    parity_lost += scan.lost_parity.iter().filter(|l| **l).count() as u64;
+                    if scan.lost_data.iter().any(|l| *l) {
+                        self.repair_word(w)?;
+                    } else {
+                        self.words[w as usize] = WordState::Clean;
+                    }
                 }
             }
         }

@@ -355,6 +355,8 @@ enum Spread {
     CrossChunk(crate::group_repair::GroupMode),
     /// A version-2 pack wrapped in the combined repair layout (`combined`).
     Combined(crate::group_repair::GroupMode),
+    /// Combined repair for a Tome body, encoded with bounded memory.
+    FolderCombined(crate::group_repair::GroupMode),
 }
 
 /// Seal `input` (larger than `chunk`) as a version-3 large-file pack with group repair:
@@ -417,7 +419,7 @@ pub(crate) fn inscribe_folder_body(
             input,
             output,
             NAME,
-            Spread::Combined(gm),
+            Spread::FolderCombined(gm),
             pass,
             covenant,
             geas,
@@ -758,7 +760,9 @@ fn write_fixed_pack(
     let mut budget = 0u64;
     // The exact stored size of the default layout, the target of the combined layout.
     let mut default_size = match spread {
-        Some(Spread::Combined(gm)) => Some(DefaultSize::new(gm, ranges.len(), &head_bytes)),
+        Some(Spread::Combined(gm) | Spread::FolderCombined(gm)) => {
+            Some(DefaultSize::new(gm, ranges.len(), &head_bytes))
+        }
         _ => None,
     };
     for (i, range) in ranges.iter().enumerate() {
@@ -829,7 +833,7 @@ fn write_fixed_pack(
             let pc = crate::group_repair::fit_parity(gm, data_len()?, budget)?;
             crate::group_repair::append_section(&part.0, gm, pc, pack_id)?;
         }
-        Some(Spread::Combined(gm)) => {
+        Some(Spread::Combined(gm) | Spread::FolderCombined(gm)) => {
             let target = match &default_size {
                 Some(d) => d.finish(ranges.len()),
                 None => data_len()?,
@@ -840,13 +844,23 @@ fn write_fixed_pack(
                 crate::group_repair::GroupMode::Reflection => Mode::Reflection,
                 crate::group_repair::GroupMode::Seal => Mode::Seal,
             };
-            crate::combined::wrap_file(
-                &part.0,
-                &wrapped.0,
-                crate::combined::DEFAULT_T,
-                target,
-                Some(mode),
-            )?;
+            if matches!(spread, Some(Spread::FolderCombined(_))) {
+                crate::combined::wrap_folder_file(
+                    &part.0,
+                    &wrapped.0,
+                    crate::combined::DEFAULT_T,
+                    target,
+                    Some(mode),
+                )?;
+            } else {
+                crate::combined::wrap_file(
+                    &part.0,
+                    &wrapped.0,
+                    crate::combined::DEFAULT_T,
+                    target,
+                    Some(mode),
+                )?;
+            }
             drop(writer);
             std::fs::rename(&wrapped.0, output).map_err(|e| crate::Error::Msg(e.to_string()))?;
             return Ok((orig, stars, true));
@@ -1885,8 +1899,25 @@ pub(crate) fn mend_layout<S: Src>(src: &mut S) -> Result<PackLayout> {
 /// guessed. Nothing is decrypted, so Warded / encrypt-to packs mend without a
 /// passphrase or identity.
 pub fn mend_pack_path(input: &Path, output: &Path, soft: bool) -> Result<PackMendReport> {
+    mend_pack_selected(input, output, soft, false)
+}
+
+/// Mend a folder body, rewrapping combined repair with bounded memory.
+pub(crate) fn mend_folder_body(input: &Path, output: &Path, soft: bool) -> Result<PackMendReport> {
+    mend_pack_selected(input, output, soft, true)
+}
+
+fn mend_pack_selected(
+    input: &Path,
+    output: &Path,
+    soft: bool,
+    folder: bool,
+) -> Result<PackMendReport> {
     let io = |e: std::io::Error| crate::Error::Msg(e.to_string());
     let mut src = packhead::FileSrc::open(input)?;
+    if folder {
+        src.limit_combined_memory()?;
+    }
     // Heal + write to a temp file beside the output.
     let mut tmp = output.as_os_str().to_os_string();
     tmp.push(".mend-part");
@@ -1943,7 +1974,7 @@ pub fn mend_pack_path(input: &Path, output: &Path, soft: bool) -> Result<PackMen
         // same strength.
         (Ok(mut rep), Some((shape, report))) => {
             rep.combined = Some(report);
-            rewrap_combined(&tmp, shape, combined_mode).map(|_| rep)
+            rewrap_combined(&tmp, shape, combined_mode, folder).map(|_| rep)
         }
         (Err(e), Some((_, report))) => Err(crate::Error::Msg(format!(
             "{e}\n{}",
@@ -1987,7 +2018,12 @@ pub fn mend_pack_path(input: &Path, output: &Path, soft: bool) -> Result<PackMen
 
 /// Wrap the mended pack at `tmp` in combined repair again, at the strength of `old`, keeping
 /// the recorded seal mode.
-fn rewrap_combined(tmp: &Path, old: crate::combined::Shape, mode: Option<Mode>) -> Result<()> {
+fn rewrap_combined(
+    tmp: &Path,
+    old: crate::combined::Shape,
+    mode: Option<Mode>,
+    folder: bool,
+) -> Result<()> {
     let len = std::fs::metadata(tmp)
         .map_err(|e| crate::Error::Msg(e.to_string()))?
         .len();
@@ -1995,7 +2031,11 @@ fn rewrap_combined(tmp: &Path, old: crate::combined::Shape, mode: Option<Mode>) 
     let mut wrapped = tmp.as_os_str().to_os_string();
     wrapped.push(".sgcb");
     let wrapped = crate::folder::Scratch(std::path::PathBuf::from(wrapped));
-    crate::combined::wrap_with(tmp, &wrapped.0, shape, mode)?;
+    if folder {
+        crate::combined::wrap_folder_with(tmp, &wrapped.0, shape, mode)?;
+    } else {
+        crate::combined::wrap_with(tmp, &wrapped.0, shape, mode)?;
+    }
     std::fs::rename(&wrapped.0, tmp).map_err(|e| crate::Error::Msg(e.to_string()))
 }
 
