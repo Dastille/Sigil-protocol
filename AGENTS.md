@@ -4,6 +4,13 @@ Read this before changing anything. It applies to every automated contributor. T
 rules below are the ones that checks cannot enforce on their own, so follow them even
 when the tests pass.
 
+## Failure memory
+
+Read `docs/FAILURE-MEMORY.md` before starting. Check whether the files you
+touch appear in it. Add a row for every new failure found by review, an audit,
+or a test, in the same pull request as the fix. Reject a change that
+reintroduces a listed pattern.
+
 ## Scope
 
 - Make the smallest change that does the task. Do not refactor or reformat code you
