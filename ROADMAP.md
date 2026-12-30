@@ -36,6 +36,7 @@ new behaviour is opt-in, and every Sigil Archive made so far keeps opening.
 | 28 | Keep symbolic links as links in a Tome, opt-in, never writing outside the destination. May need a small Tome layout addition. | Planned |
 | 29 | Windows Explorer integration: right-click to seal or open. Needs step 9 first. | Planned |
 | 30 | A packaged desktop app (today the desktop lab is an optional build feature). | Planned |
+| 31 | Local MCP server (`sigil mcp`) and optional company-network API service (off by default): expose no-secret operations (health checks, recovery drills, multi-source gather and repair, status reports) and public-key encrypt-to sealing for AI assistants and internal company tools, while keeping passphrases, private keys and decryption strictly out of the interface (scoped by step 11 per-key access rights). No `.sg1` change. | Planned |
 
 ### Later, lower priority
 
