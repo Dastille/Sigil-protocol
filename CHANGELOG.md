@@ -27,6 +27,16 @@
   are still read and mended. Older builds refuse the new folders with an error and write nothing.
   See `docs/COMBINED-REPAIR.md`.
 
+- Sealed shared-file vault: `sigil vault track --shared --to OWNER.pub DIR` writes container 3.
+  Items are encrypt-to seals named by a keyed HMAC, and `vault access --add-reader` /
+  `--remove-reader` set who can read which paths. `vault restore --mine` writes only the
+  files the key opens (test `overlapping_scopes_restore_exactly_their_files`).
+  `track --shared` without `--to` is still container 2, byte for byte (test
+  `container2_is_unchanged_and_version4_is_refused`). A newer container value is refused
+  and nothing is written (same test). `export`, `mount`, `prune`, `gc`, `--pass` and
+  `--ward` are not available on the sealed layout yet (test
+  `sealed_export_mount_and_pass_are_refused`). See `docs/SHARED-VAULT.md`.
+
 - Combined repair, the new default for `sigil seal` of a single file of 1 MiB or more: the
   parts carry no repair pieces and the whole pack is wrapped in two Reed–Solomon codes, one
   inside every 512-byte block (fixes scattered bit rot in place) and one long code across the

@@ -124,6 +124,9 @@ pub enum Op {
     LimitWriter(Key, String),
     /// An admin takes one path limit away (never the last: that would widen the writer).
     UnlimitWriter(Key, String),
+    /// An admin retires the sealed vault's name key. The next commit draws a new one.
+    /// The entry has no fields of its own; it only raises the key epoch.
+    RotateKey,
 }
 
 impl Op {
@@ -139,6 +142,7 @@ impl Op {
             Op::RemoveReader(..) => "remove-reader",
             Op::LimitWriter(..) => "limit-writer",
             Op::UnlimitWriter(..) => "unlimit-writer",
+            Op::RotateKey => "rotate-key",
         }
     }
 
@@ -165,6 +169,7 @@ impl Op {
             | Op::UnlimitWriter(k, p) => {
                 format!(" key={} path={}", hex32(k), hex::encode(p.as_bytes()))
             }
+            Op::RotateKey => String::new(),
         }
     }
 }
@@ -252,6 +257,11 @@ pub struct Rights {
     pub limits: Vec<(String, Key)>,
     /// Every version signed by a writer that had limits then: (version, its paths then).
     pub limited: Vec<(u32, Vec<String>)>,
+    /// Signed reader removals plus `rotate-key` entries so far. A sealed shared-file
+    /// vault draws a new name key when this is higher than the tip list's epoch.
+    pub key_epoch: u64,
+    /// Key epoch in force when each version was signed: `(version, epoch)`.
+    pub version_epochs: Vec<(u32, u64)>,
 }
 
 impl Rights {
@@ -276,6 +286,14 @@ impl Rights {
     /// The signed record of version `n`.
     pub fn version(&self, n: u32) -> Option<&SignedVersion> {
         self.versions.iter().find(|v| v.n == n)
+    }
+
+    /// Key epoch in force when version `n` was signed.
+    pub fn epoch_of(&self, n: u32) -> Option<u64> {
+        self.version_epochs
+            .iter()
+            .find(|(v, _)| *v == n)
+            .map(|(_, e)| *e)
     }
 }
 
@@ -353,6 +371,7 @@ fn parse_entry(line: &str) -> Result<Entry> {
                 _ => Op::UnlimitWriter(k, p),
             }
         }
+        "rotate-key" => Op::RotateKey,
         other => return Err(err(format!("unknown op {other:?}"))),
     };
     let by = parse_key(field("by")?, "by")?;
@@ -467,6 +486,8 @@ pub fn replay(a: &Access) -> Result<Rights> {
     let mut readers: Vec<(String, Key)> = Vec::new();
     let mut limits: Vec<(String, Key)> = Vec::new();
     let mut limited: Vec<(u32, Vec<String>)> = Vec::new();
+    let mut key_epoch: u64 = 0;
+    let mut version_epochs: Vec<(u32, u64)> = Vec::new();
     let mut prev = [0u8; 32];
     for (i, e) in a.entries.iter().enumerate() {
         let at = format!("ACCESS entry {}", i + 1);
@@ -522,6 +543,7 @@ pub fn replay(a: &Access) -> Result<Rights> {
                 if !mine.is_empty() {
                     limited.push((v.n, mine));
                 }
+                version_epochs.push((v.n, key_epoch));
                 versions.push(v.clone());
             }
             (op, _) => {
@@ -599,6 +621,12 @@ pub fn replay(a: &Access) -> Result<Rights> {
                         if readers.len() == before {
                             return Err(err(format!("{at}: {} does not read that path", short(k))));
                         }
+                        // A removed reader must not keep the name key. The next commit
+                        // sees this epoch and draws a new one.
+                        key_epoch = key_epoch.saturating_add(1);
+                    }
+                    Op::RotateKey => {
+                        key_epoch = key_epoch.saturating_add(1);
                     }
                     Op::LimitWriter(k, p) => {
                         if !scope_path_ok(p) {
@@ -668,6 +696,8 @@ pub fn replay(a: &Access) -> Result<Rights> {
         readers,
         limits,
         limited,
+        key_epoch,
+        version_epochs,
     })
 }
 
@@ -797,6 +827,8 @@ pub fn start(id: &Identity, adopt: Vec<SignedVersion>) -> Result<(Access, Rights
         readers: Vec::new(),
         limits: Vec::new(),
         limited: Vec::new(),
+        key_epoch: 0,
+        version_epochs: Vec::new(),
     };
     let first = signed_entry(&a, &empty, Op::Start, id);
     a.entries.push(first);

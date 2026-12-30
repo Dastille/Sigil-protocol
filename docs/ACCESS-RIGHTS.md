@@ -44,7 +44,18 @@ current `sigil` accepts:
   To start smaller, export the tip and keep it in a new vault. `vault recipients` is
   refused too (it would change recipients without a signature).
 * In the shared-file layout (`track --shared`) write rights and write limits work the
-  same way; read scopes are refused there (see "Shared-file vault" below).
+  same way. A sealed vault (`track --shared --to`) turns write rights on at track unless
+  `--no-write-rights` is passed
+  (`track_with_identity_signs_v1_before_the_codex_is_in_place`,
+  `track_without_identity_refuses_and_writes_nothing`). A finished container-3 vault
+  has either a signed `ACCESS` list or `write-rights=off` on `SHARED`. Neither marker
+  is refused (test `sealed_vault_missing_access_and_opt_out_is_refused`). Both markers
+  means `ACCESS` wins (test `access_wins_over_leftover_write_rights_off`). The default
+  layout still uses the pin-based rule and does not record `write-rights=off`.
+  `--rotate-key` is refused unless the vault is a sealed shared-file vault (test
+  `rotate_key_refused_unless_sealed_shared_file_vault`). Read scopes work when the vault
+  was sealed with `--to` (container 3); they stay refused on a container-2 vault (see
+  "Shared-file vault" below).
 * If the computer stops between the two writes of a commit (the signed list, then the
   `CHART`), the vault refuses to open until the `CHART` line for that version is put back.
 
@@ -129,12 +140,21 @@ sigil vault access album --limit-writer photos=bob.sgk.pub --identity me.sgk
   digest) and the SHA-256 of `lists/vN.sg1`; the list fixes every file's contents by
   fingerprint, so one signature covers the version.
 * Every load checks `SHARED` against the list, as `CHART` is checked in the default
-  layout. Restore and export also check each list file against its signed SHA-256; a
-  damaged list is accepted only when repair rebuilds exactly the signed bytes.
+  layout, and checks each list file against its signed SHA-256. A damaged list is
+  accepted only when repair rebuilds exactly the signed bytes. Commit, restore and
+  access write that rebuilt list back. Status and versions report it as repairable and
+  write nothing (test `status_and_versions_do_not_mend_a_signed_list`).
 * `vault restore` saves unsaved edits first only with a writer's key (`--identity`).
-* Write limits are checked from the lists, so readers need no key for that check.
-* Read scopes (`--add-reader`) are refused: this layout has no locks
-  ([ACCESS-AND-MOUNT-DESIGN.md](ACCESS-AND-MOUNT-DESIGN.md), section 16.4).
+* Write limits are checked from the lists. On a container-2 vault that needs no key. On a
+  sealed vault the list is encrypted, so the check uses the `--identity` keys.
+* Read scopes (`--add-reader`) are refused on a container-2 vault: that layout has no
+  locks. On a sealed vault (`track --shared --to`) they are built: the next commit seals
+  each file to the `--to` keys plus every scope that covers it, and `vault restore --mine`
+  writes only those files
+  ([ACCESS-AND-MOUNT-DESIGN.md](ACCESS-AND-MOUNT-DESIGN.md), section 16.4;
+  [SHARED-VAULT.md](SHARED-VAULT.md#readers-track---shared---to); tests
+  `overlapping_scopes_restore_exactly_their_files` and
+  `unsigned_scope_edit_is_refused` in `crate/sigil/tests/cli_shared_readers.rs`).
 
 Tests: `crate/sigil/tests/cli_shared_access.rs` and
 `shared::tests::forged_version_by_a_limited_writer_is_refused_on_read`.
