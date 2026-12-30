@@ -239,16 +239,10 @@ fn poisoned_source_does_not_block_honest_partials() {
     fs::write(poison.join("junk.mana"), b"not a packet").expect("w");
     fs::write(poison.join("cut.mana"), b"SGFT").expect("w");
     // Foreign packets of another file.
-    fs::write(d.join("other.bin"), vec![9u8; 4000]).expect("w");
-    assert!(sigil(&d, &["seal", "other.bin", "-o", "other.sg1"])
-        .status
-        .success());
-    assert!(sigil(&d, &["deluge", "other.sg1", "--channel", "-o", "of"])
-        .status
-        .success());
-    for (i, p) in rq(&d.join("of")).iter().enumerate() {
-        fs::copy(p, poison.join(format!("zz-foreign-{i}.mana"))).expect("cp");
-    }
+    // One stray packet of another file. A *complete* set of another file's packets
+    // makes the pool ambiguous, and pooled gather refuses it (see
+    // `pooled_gather_refuses_when_another_file_is_complete_and_honest_packets_do_not_decode`).
+    copy_one_foreign_packet(&d, &poison);
     // Damaged copy of a real packet (checksum fails) plus a truncated one.
     let victim = rq(&d.join("rain"))[0].clone();
     let damaged = poison.join("damaged.mana");
@@ -729,20 +723,40 @@ fn short_pool_stderr_report_and_partial_agree_on_counts() {
     assert!(receipt.contains("\"packets_accepted\":5"), "{receipt}");
 }
 
-fn poison_folder(d: &Path) -> PathBuf {
-    let poison = d.join("poison");
-    fs::create_dir_all(&poison).expect("mkdir");
-    fs::write(poison.join("junk.mana"), b"not a packet").expect("w");
-    fs::write(d.join("other.bin"), vec![9u8; 4000]).expect("w");
+/// Put one packet of another, larger file into `poison`. One packet is not enough
+/// for that file, so it is a stray and does not make the pool ambiguous.
+fn copy_one_foreign_packet(d: &Path, poison: &Path) {
+    // Incompressible bytes, so the other file needs more than one packet.
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let noise: Vec<u8> = (0..80_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect();
+    fs::write(d.join("other.bin"), noise).expect("w");
     assert!(sigil(d, &["seal", "other.bin", "-o", "other.sg1"])
         .status
         .success());
     assert!(sigil(d, &["deluge", "other.sg1", "--channel", "-o", "of"])
         .status
         .success());
-    for (i, p) in rq(&d.join("of")).iter().enumerate() {
-        fs::copy(p, poison.join(format!("zz-foreign-{i}.mana"))).expect("cp");
-    }
+    let foreign = rq(&d.join("of"));
+    assert!(
+        foreign.len() > 2,
+        "the other file must need more than one packet, got {}",
+        foreign.len()
+    );
+    fs::copy(&foreign[0], poison.join("zz-foreign-0.mana")).expect("cp");
+}
+
+fn poison_folder(d: &Path) -> PathBuf {
+    let poison = d.join("poison");
+    fs::create_dir_all(&poison).expect("mkdir");
+    fs::write(poison.join("junk.mana"), b"not a packet").expect("w");
+    copy_one_foreign_packet(d, &poison);
     poison
 }
 
@@ -1618,4 +1632,70 @@ fn single_symbol_honest_copy_behind_leading_forgeries_rebuilds() {
         let d = scratch(&format!("lead-single-{lead}"));
         single_leading_honest_behind_trailing_dups(&d, lead);
     }
+}
+
+/// Saved Channel packets from a run where pooled gather wrote the wrong file.
+/// `a` and `b` hold 3 + 3 packets of `mark.sg1` (6 needed) whose symbol IDs do not
+/// decode. `poison` holds junk, a cut-off packet, a damaged packet of `mark.sg1`,
+/// and a complete set of packets of `other.sg1`.
+fn pool_mixed_fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pool-mixed-v2")
+}
+
+fn copy_fixture_dir(name: &str, to: &Path) {
+    fs::create_dir_all(to).expect("mkdir");
+    for e in fs::read_dir(pool_mixed_fixture().join(name))
+        .expect("ls")
+        .flatten()
+    {
+        fs::copy(e.path(), to.join(e.file_name())).expect("cp");
+    }
+}
+
+/// Pooled gather must not write `other.sg1` when the packets of `mark.sg1` are
+/// present but do not decode: two files have enough packets, so refuse (exit 2)
+/// and write nothing, as a single folder with the same packets already does.
+#[test]
+fn pooled_gather_refuses_when_another_file_is_complete_and_honest_packets_do_not_decode() {
+    let d = scratch("pool-mixed");
+    for name in ["poison", "a", "b"] {
+        copy_fixture_dir(name, &d.join(name));
+    }
+    let fx = pool_mixed_fixture();
+
+    // The saved honest packets really are undecodable on their own.
+    let o = sigil(&d, &["gather", "a", "b", "-o", "ab.sg1"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(!d.join("ab.sg1").exists());
+
+    // All packets in one folder: refused.
+    let mix = d.join("mix");
+    for name in ["poison", "a", "b"] {
+        copy_fixture_dir(name, &mix);
+    }
+    let o = sigil(&d, &["gather", "mix", "-o", "mix.sg1"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
+    assert!(!d.join("mix.sg1").exists());
+
+    // The same packets pooled from three sources: also refused, nothing written.
+    for extra in [&[][..], &["--json"][..], &["--partial"][..]] {
+        let _ = fs::remove_file(d.join("pooled.sg1"));
+        let mut args = vec!["gather", "poison", "a", "b", "-o", "pooled.sg1"];
+        args.extend_from_slice(extra);
+        let o = sigil(&d, &args);
+        let wrote = fs::read(d.join("pooled.sg1")).ok();
+        assert!(
+            wrote.as_deref() != Some(fs::read(fx.join("other.sg1")).expect("r").as_slice()),
+            "pooled gather wrote the other file ({extra:?})"
+        );
+        assert_eq!(o.status.code(), Some(2), "{extra:?}: {}", text(&o));
+        assert!(
+            text(&o).contains("complete Channel mana for more than one file"),
+            "{extra:?}: {}",
+            text(&o)
+        );
+        assert!(wrote.is_none(), "pooled gather wrote output ({extra:?})");
+    }
+    let o = sigil(&d, &["gather", "--report", "poison", "a", "b"]);
+    assert_eq!(o.status.code(), Some(2), "{}", text(&o));
 }

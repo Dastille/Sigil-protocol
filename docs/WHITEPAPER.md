@@ -248,10 +248,11 @@ symbol. When two or more sources are pooled, gather also retries reversed and ro
 orders inside the same 128-attempt cap. Gather keeps at most 16 distinct copies of one symbol
 and tries at most 128 decode attempts, then fails closed. Copies past the 16th are ignored. The
 attempt cap is finite, so gather does not try every combination inside those 16 copies.
-Single-folder gather uses the same bounded mixed retry. When the intended pool is still short, a
-complete valid Channel set for a different object can be written, the same as a single-folder
-gather. Two complete different objects are refused. An honest complete
-pool is kept when a foreign source is also present.
+Single-folder gather uses the same bounded mixed retry. Pooled gather counts, across all sources, how many
+distinct files have at least as many distinct packets as they need, and refuses with exit 2 and
+nothing written when two or more files reach that count, the same rule as a single folder. The
+count does not depend on decoding, because exactly k symbols can fail to decode. A stray packet
+of another file, below that file's needed count, is skipped and does not block the rebuild.
 
 ## 5. Evaluation
 

@@ -1977,6 +1977,25 @@ fn short_have(e: &crate::Error) -> u32 {
         .unwrap_or(0)
 }
 
+/// Number of distinct files whose packets, pooled across `parsed`, reach that
+/// file's needed count. Counted, not decoded: exactly k symbols can fail to decode.
+fn pool_complete_file_count(parsed: &[PoolPacket]) -> usize {
+    let dummy: Vec<(PathBuf, Parsed)> = parsed
+        .iter()
+        .map(|x| {
+            (
+                x.path.clone(),
+                Parsed {
+                    cfg: x.parsed.cfg,
+                    object: x.parsed.object,
+                    pkt: x.parsed.pkt.clone(),
+                },
+            )
+        })
+        .collect();
+    complete_file_count(&dummy)
+}
+
 /// Pool Channel packets from several folders or files and rebuild the `.sg1`.
 ///
 /// A missing, empty, unreadable, or junk-only source is skipped; valid packets from
@@ -2026,6 +2045,12 @@ pub fn gather_fountain_pool(sources: &[&Path]) -> Result<(Vec<u8>, FountainPool)
                 skipped.join("; ")
             )
         }));
+    }
+    // Same rule as a single folder: when the pooled packets hold enough for more
+    // than one file, refuse instead of writing whichever file happens to decode.
+    let complete = pool_complete_file_count(&parsed);
+    if complete >= 2 {
+        return Err(mixed_complete_err(complete));
     }
     let keys = object_keys(&parsed);
     let mut wins: Vec<PoolWin> = Vec::new();
@@ -2328,6 +2353,9 @@ pub fn receiver_report_pool(sources: &[&Path]) -> Result<String> {
         return receiver_report(sources[0]);
     }
     let (c, _) = pool_collected(sources)?;
+    if c.complete >= 2 {
+        return Err(mixed_complete_err(c.complete));
+    }
     let Some(obj) = c.chosen.1 else {
         return Err(err(
             "these are old v1 packets (no object id); --report needs mana from a current `deluge --channel`",
