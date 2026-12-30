@@ -29,6 +29,7 @@ mod constellation;
 pub mod container;
 pub mod details;
 pub mod doctor;
+pub mod exclude;
 mod folder;
 mod fountain;
 pub mod fountain_loss;
@@ -166,6 +167,7 @@ pub use constellation::{
     unseal_constellation_keys, AddOpts, AddReport, Chart, RemoveOpts as ConstellationRemoveOpts,
     RemoveReport as ConstellationRemoveReport, PEEK_ATLAS_MAX, PEEK_BYTES_MAX, PEEK_COUNT_MAX,
 };
+pub use exclude::{parse_ignore_file, ExcludePattern, Excluder, IGNORE_FILE};
 pub use folder::old_layout_requested as folder_old_layout_requested;
 pub use folder::{
     dir_report, inscribe_dir, inscribe_dir_for, inscribe_dir_old_layout, inscribe_dir_protected,
@@ -175,7 +177,7 @@ pub use folder::{
     peek_star_tome, read_dir_entry_star, scry_dir, scry_dir_checked, scry_dir_keys, seal_dir_names,
     sealed_dir_body, sealed_dir_body_loc, tome_version, tree_skips, tree_skips_opts, unseal_dir,
     unseal_dir_mend_keys, unseal_dir_mend_keys_opts, unseal_dir_mine, unseal_dir_only,
-    unseal_dir_only_keys, unseal_dir_only_keys_opts, unseal_lost_head_dir, DirEntry,
+    unseal_dir_only_keys, unseal_dir_only_keys_opts, unseal_lost_head_dir, DirEntry, Excluded,
     SealNamesReport, SkipReason, SkipReport, Skipped, TreeOpts, MAX_SKIPS_LISTED,
 };
 pub use fountain::{

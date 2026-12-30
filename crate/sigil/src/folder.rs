@@ -59,7 +59,7 @@ pub(crate) fn is_warded(ver: u8) -> bool {
 }
 
 /// What a folder Inscribe stores besides file contents.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeOpts {
     /// Store dotfiles and dot-folders too (`--dotfiles`). Off by default: a folder often
     /// holds `.git`, `.env` or `.ssh`, which a person sharing the Tome may not expect in it.
@@ -67,6 +67,11 @@ pub struct TreeOpts {
     /// Store file details: permissions, modified times and empty folders (on by
     /// default; a few bytes per file). Only Tomes with a body (v4, v5) can hold them.
     pub details: bool,
+    /// `--exclude` patterns (same language as `log add --exclude`). Empty by default.
+    pub exclude: Vec<String>,
+    /// Read `<folder>/.sigilignore`. Off in [`TreeOpts::default`] so library callers and
+    /// Vault commits keep packing every non-dot file. `sigil seal DIR` turns this on.
+    pub read_ignore_file: bool,
 }
 
 impl Default for TreeOpts {
@@ -74,6 +79,26 @@ impl Default for TreeOpts {
         TreeOpts {
             dotfiles: false,
             details: true,
+            exclude: Vec::new(),
+            read_ignore_file: false,
+        }
+    }
+}
+
+impl TreeOpts {
+    /// Options `sigil seal DIR` uses: CLI `--exclude` patterns, and `.sigilignore` unless
+    /// `no_ignore_file` (`--no-ignore-file`).
+    pub fn for_cli(
+        dotfiles: bool,
+        details: bool,
+        exclude: Vec<String>,
+        no_ignore_file: bool,
+    ) -> Self {
+        TreeOpts {
+            dotfiles,
+            details,
+            exclude,
+            read_ignore_file: !no_ignore_file,
         }
     }
 }
@@ -93,7 +118,21 @@ fn io(e: std::io::Error) -> crate::Error {
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    walk_noting(dir, dir, out, &mut None, &mut None, false)
+    walk_noting(
+        dir,
+        dir,
+        out,
+        &mut None,
+        &mut None,
+        false,
+        &crate::exclude::Excluder::default(),
+    )
+}
+
+/// Compile `--exclude` and (when asked) `.sigilignore` for a folder Inscribe.
+fn leave_out(root: &Path, opts: &TreeOpts) -> Result<crate::exclude::Excluder> {
+    crate::exclude::Excluder::new(&opts.exclude, root, opts.read_ignore_file)
+        .map_err(crate::Error::Msg)
 }
 
 /// Why a path under a folder was not packed into a Tome.
@@ -133,6 +172,20 @@ pub struct Skipped {
     pub reason: SkipReason,
 }
 
+/// One path a folder Inscribe left out because an `--exclude` or `.sigilignore` pattern
+/// matched it. A folder stands for its whole subtree, which is not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Excluded {
+    /// Path relative to the packed folder (`/` separators). A folder has no trailing slash.
+    pub rel: String,
+    /// True when the path is a folder (the subtree was not entered).
+    pub is_dir: bool,
+    /// The pattern as written.
+    pub pattern: String,
+    /// Where the pattern came from: `--exclude` or `.sigilignore line N`.
+    pub origin: String,
+}
+
 /// Most skipped paths kept by name in a [`SkipReport`]; the rest are only counted, so
 /// a folder with millions of dotfiles cannot exhaust memory. The count stays exact.
 pub const MAX_SKIPS_LISTED: usize = 10_000;
@@ -147,6 +200,10 @@ pub struct SkipReport {
     /// Regular files that will be stored and have an executable bit set. Without file
     /// details (older layouts) permissions are not stored, so these restore without it.
     pub executables: u64,
+    /// The first [`MAX_SKIPS_LISTED`] paths left out by `--exclude` / `.sigilignore`.
+    pub excluded: Vec<Excluded>,
+    /// Exact number of excluded paths (a folder counts as one; its contents are unread).
+    pub excluded_total: u64,
 }
 
 impl SkipReport {
@@ -156,6 +213,25 @@ impl SkipReport {
             self.listed.push(Skipped {
                 rel: rel(root, path),
                 reason,
+            });
+        }
+    }
+
+    fn note_excluded(
+        &mut self,
+        root: &Path,
+        path: &Path,
+        is_dir: bool,
+        pattern: &str,
+        origin: &str,
+    ) {
+        self.excluded_total += 1;
+        if self.excluded.len() < MAX_SKIPS_LISTED {
+            self.excluded.push(Excluded {
+                rel: rel(root, path),
+                is_dir,
+                pattern: pattern.to_string(),
+                origin: origin.to_string(),
             });
         }
     }
@@ -186,6 +262,8 @@ impl SkipReport {
 /// What a folder Inscribe of `root` would leave out: dotfiles and dot-folders, special
 /// files, broken links and empty folders. Uses the same walk as the Inscribe itself, so
 /// the report matches what is packed. Reads directory entries and metadata only.
+/// [`TreeOpts::default`] does not read `.sigilignore`; [`tree_skips_opts`] with
+/// [`TreeOpts::for_cli`] also records `--exclude` / `.sigilignore` matches.
 pub fn tree_skips(root: &Path) -> Result<SkipReport> {
     tree_skips_opts(root, TreeOpts::default(), false)
 }
@@ -196,6 +274,7 @@ pub fn tree_skips_opts(root: &Path, opts: TreeOpts, details_written: bool) -> Re
     let mut files = Vec::new();
     let mut report = Some(SkipReport::default());
     let mut empties = details_written.then(Vec::new);
+    let ex = leave_out(root, &opts)?;
     walk_noting(
         root,
         root,
@@ -203,6 +282,7 @@ pub fn tree_skips_opts(root: &Path, opts: TreeOpts, details_written: bool) -> Re
         &mut report,
         &mut empties,
         opts.dotfiles,
+        &ex,
     )?;
     Ok(report.unwrap_or_default())
 }
@@ -217,6 +297,7 @@ fn walk_noting(
     skips: &mut Option<SkipReport>,
     empties: &mut Option<Vec<PathBuf>>,
     dotfiles: bool,
+    ex: &crate::exclude::Excluder,
 ) -> Result<()> {
     crate::repair_ctl::check()?;
     let rd = fs::read_dir(dir).map_err(io)?;
@@ -227,9 +308,19 @@ fn walk_noting(
         let p = e.path();
         let name = e.file_name();
         let name = name.to_string_lossy();
+        let is_dir = p.is_dir();
+        if !ex.is_empty() {
+            let r = rel(root, &p);
+            if let Some(pat) = ex.matching(r.as_bytes(), is_dir) {
+                if let Some(rep) = skips.as_mut() {
+                    rep.note_excluded(root, &p, is_dir, &pat.text, &pat.origin);
+                }
+                continue;
+            }
+        }
         if name.starts_with('.') && !dotfiles {
             if let Some(r) = skips.as_mut() {
-                let reason = if p.is_dir() {
+                let reason = if is_dir {
                     SkipReason::HiddenFolder
                 } else {
                     SkipReason::HiddenFile
@@ -238,8 +329,8 @@ fn walk_noting(
             }
             continue;
         }
-        if p.is_dir() {
-            walk_noting(root, &p, out, skips, empties, dotfiles)?;
+        if is_dir {
+            walk_noting(root, &p, out, skips, empties, dotfiles, ex)?;
         } else if p.is_file() {
             if let Some(r) = skips.as_mut() {
                 if is_executable(&p) {
@@ -313,7 +404,15 @@ pub(crate) type RelPaths = Vec<(String, PathBuf)>;
 pub(crate) fn tree_files_and_empties(root: &Path) -> Result<(RelPaths, RelPaths)> {
     let mut files = Vec::new();
     let mut empties = Some(Vec::new());
-    walk_noting(root, root, &mut files, &mut None, &mut empties, false)?;
+    walk_noting(
+        root,
+        root,
+        &mut files,
+        &mut None,
+        &mut empties,
+        false,
+        &crate::exclude::Excluder::default(),
+    )?;
     let mut f: Vec<(String, PathBuf)> = files.into_iter().map(|p| (rel(root, &p), p)).collect();
     f.sort_by(|a, b| a.0.cmp(&b.0));
     let mut e: Vec<(String, PathBuf)> = empties
@@ -595,6 +694,7 @@ fn inscribe_dir_any(
     let with_details = protect && opts.details;
     let mut files = Vec::new();
     let mut empties = with_details.then(Vec::new);
+    let ex = leave_out(root, &opts)?;
     walk_noting(
         root,
         root,
@@ -602,6 +702,7 @@ fn inscribe_dir_any(
         &mut None,
         &mut empties,
         opts.dotfiles,
+        &ex,
     )?;
     if files.is_empty() {
         return Err(crate::Error::Msg("folder is empty".into()));
@@ -921,7 +1022,16 @@ pub fn inscribe_dir_for(
     }
     if !readers_for.is_empty() {
         let mut files = Vec::new();
-        walk_noting(root, root, &mut files, &mut None, &mut None, opts.dotfiles)?;
+        let ex = leave_out(root, &opts)?;
+        walk_noting(
+            root,
+            root,
+            &mut files,
+            &mut None,
+            &mut None,
+            opts.dotfiles,
+            &ex,
+        )?;
         let rels: Vec<String> = files.iter().map(|f| rel(root, f)).collect();
         for (p, _) in readers_for {
             if !rels.iter().any(|r| covers(p, r)) {
@@ -3648,6 +3758,7 @@ mod tests {
         let opts = TreeOpts {
             dotfiles: false,
             details: false,
+            ..TreeOpts::default()
         };
         inscribe_dir_for(
             &src,
@@ -3742,6 +3853,7 @@ mod tests {
         let opts = TreeOpts {
             dotfiles: false,
             details: false,
+            ..TreeOpts::default()
         };
         let fa = d.join("fa.sg1");
         let fb = d.join("fb.sg1");
@@ -3759,7 +3871,7 @@ mod tests {
                 ("photos".into(), b.public()),
                 ("notes.txt".into(), b.public()),
             ],
-            opts,
+            opts.clone(),
         )
         .unwrap();
         inscribe_dir_protected(
@@ -3847,6 +3959,7 @@ mod tests {
         let opts = TreeOpts {
             dotfiles: false,
             details: false,
+            ..TreeOpts::default()
         };
         inscribe_dir_for(
             &src,
@@ -5121,6 +5234,7 @@ mod details_tests {
             TreeOpts {
                 dotfiles: true,
                 details: true,
+                ..TreeOpts::default()
             },
         );
         let out = d.join("out");
@@ -5135,6 +5249,7 @@ mod details_tests {
             TreeOpts {
                 dotfiles: true,
                 details: true,
+                ..TreeOpts::default()
             },
             true,
         )
@@ -5150,8 +5265,9 @@ mod details_tests {
         let opts = TreeOpts {
             dotfiles: false,
             details: false,
+            ..TreeOpts::default()
         };
-        seal(&src, &d.join("p.sg1"), None, opts);
+        seal(&src, &d.join("p.sg1"), None, opts.clone());
         seal(&src, &d.join("w.sg1"), Some("pw-x"), opts);
         assert_eq!(fs::read(d.join("p.sg1")).unwrap()[4], DIR_VER_PROTECTED);
         assert_eq!(fs::read(d.join("w.sg1")).unwrap()[4], DIR_VER_SEALED);
@@ -5380,5 +5496,96 @@ mod details_tests {
         assert_eq!(mtime(&out.join("old.txt")), 981_173_106);
         assert!(out.join("sub/empty").is_dir());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// `--exclude` / `.sigilignore` leave matching files out of the packed list; a
+    /// matching folder is not entered. Default [`TreeOpts`] still ignore `.sigilignore`.
+    #[cfg(unix)]
+    #[test]
+    fn exclude_and_sigilignore_leave_matching_paths_out_of_the_walk() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("excl-walk");
+        let src = root.join("src");
+        fs::create_dir_all(src.join("target")).unwrap();
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("keep.txt"), b"k").unwrap();
+        fs::write(src.join("notes.tmp"), b"t").unwrap();
+        fs::write(src.join("sub/a.log"), b"l").unwrap();
+        fs::write(src.join("target/out.bin"), b"b").unwrap();
+        fs::write(src.join(".sigilignore"), b"# hide temps\n*.tmp\n").unwrap();
+        // Library default: `.sigilignore` is not read, so notes.tmp stays.
+        let packed: Vec<String> = tree_files(&src).unwrap().into_iter().map(|f| f.0).collect();
+        assert_eq!(
+            packed,
+            vec!["keep.txt", "notes.tmp", "sub/a.log", "target/out.bin"]
+        );
+        let cli = TreeOpts::for_cli(false, true, vec!["target/".into()], false);
+        let skips = tree_skips_opts(&src, cli.clone(), true).unwrap();
+        assert_eq!(skips.excluded_total, 2, "{:?}", skips.excluded);
+        let pack = root.join("t.sg1");
+        inscribe_dir_protected(
+            &src,
+            &pack,
+            Mode::Seal,
+            None,
+            "",
+            &[],
+            64 * 1024,
+            &[],
+            &[],
+            false,
+            cli,
+        )
+        .unwrap();
+        let listed: Vec<String> = list_dir_pack(&pack)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        assert_eq!(listed, vec!["keep.txt", "sub/a.log"]);
+        // An unread excluded folder may be unreadable.
+        fs::set_permissions(src.join("target"), fs::Permissions::from_mode(0o000)).unwrap();
+        let r = tree_skips_opts(
+            &src,
+            TreeOpts::for_cli(false, true, vec!["target/".into()], true),
+            true,
+        );
+        fs::set_permissions(src.join("target"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(r.is_ok(), "{r:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Empty, 1-byte and all-zero kept files survive exclude + unseal byte-exact.
+    #[test]
+    fn exclude_round_trip_keeps_tiny_and_zero_files() {
+        let root = scratch("excl-bytes");
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("empty.dat"), b"").unwrap();
+        fs::write(src.join("one.bin"), [0x5au8]).unwrap();
+        fs::write(src.join("zeros.bin"), [0u8; 16]).unwrap();
+        fs::write(src.join("drop.tmp"), b"no").unwrap();
+        let pack = root.join("t.sg1");
+        inscribe_dir_protected(
+            &src,
+            &pack,
+            Mode::Seal,
+            None,
+            "",
+            &[],
+            64 * 1024,
+            &[],
+            &[],
+            false,
+            TreeOpts::for_cli(false, true, vec!["*.tmp".into()], true),
+        )
+        .unwrap();
+        let out = root.join("out");
+        unseal_dir(&pack, &out, None, &[]).unwrap();
+        assert_eq!(fs::read(out.join("empty.dat")).unwrap(), b"");
+        assert_eq!(fs::read(out.join("one.bin")).unwrap(), [0x5a]);
+        assert_eq!(fs::read(out.join("zeros.bin")).unwrap(), [0u8; 16]);
+        assert!(!out.join("drop.tmp").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }

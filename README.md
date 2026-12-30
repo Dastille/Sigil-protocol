@@ -629,6 +629,41 @@ share (`.env`, `.ssh/`, `.git/` with its history), and a Tome that has been sent
 taken back. A missing dotfile is listed and can be added later. Add `--dotfiles` to pack
 them.
 
+To leave other files and folders out of a Tome, pass `--exclude PATTERN` (repeatable) or
+put one pattern per line in a `.sigilignore` file at the top of the folder. The pattern
+language is the same as `sigil log add --exclude`: `*` `?` `[a-z]` stay inside one folder,
+`**` crosses folders, a name without `/` matches at any depth, a `/` anchors at the folder
+being packed, and a trailing `/` means folders only (`target/`, `node_modules/`). A leading
+`./` is ignored (`--exclude ./notes.tmp` matches `notes.tmp`). A matching
+folder is skipped with everything under it and is not entered
+(`excluded_directory_is_not_entered`). `#` starts a comment; blank lines are ignored; CRLF
+line endings are accepted (`sigilignore_comments_blanks_crlf_and_directory_rules`). A UTF-8
+BOMs at the start of `.sigilignore` are ignored, so a file saved by Windows Notepad still
+applies its first rule.
+`.sigilignore` is read by default when the file is present; `--no-ignore-file` turns that
+off (`no_ignore_file_keeps_sigilignore_patterns_from_applying`). A bad pattern, a leading
+`!`, or a `.sigilignore` that is not a regular file refuses the run and writes nothing
+(`bad_patterns_and_unreadable_ignore_file_write_nothing`). Intentional excludes are listed
+on stderr and do not trip `--fail-on-skip`
+(`flags_are_folder_only_and_fail_on_skip_ignores_intentional_excludes`). Without
+`--dotfiles`, `.sigilignore` itself stays out of the Tome as a hidden file; with
+`--dotfiles` it is packed unless a pattern matches it
+(`dotfiles_packs_sigilignore_unless_a_pattern_matches_it`). Nested `.sigilignore` files
+are not read. Re-include (`!pattern`) is not supported. A folder with neither `--exclude`
+nor `.sigilignore` packs as before (`no_exclude_and_no_sigilignore_packs_as_before`).
+Unseal restores every kept file byte-exact (`round_trip_unseal_is_byte_exact_for_kept_files`).
+If every file is excluded, Inscribe reports the existing empty-folder error
+(`all_files_excluded_is_the_existing_empty_folder_error`). Vault folder commits do not
+read `.sigilignore`.
+
+```
+$ sigil seal -o album.sg1 album --exclude '*.tmp' --exclude target/
+left out 2 paths matching --exclude / .sigilignore:
+  excluded       notes.tmp  (*.tmp from --exclude)
+  excluded       target/  (target/ from --exclude)
+folder 2 files, 4 bytes → album.sg1
+```
+
 ```
 $ sigil seal -o album.sg1 album
 WARNING: 1 path(s) in album are not packed into the Tome (1 hidden file):
@@ -773,8 +808,9 @@ result: healthy
 
 - `--exclude PATTERN` (repeatable): `*`, `?`, `[a-z]` stay in one folder, `**` crosses
   folders, a name without `/` matches at any depth, a leading `/` anchors at the
-  folder root, a trailing `/` means folders only.
-- `DIR/.sigilignore`: same patterns, one per line, `#` comments. Here it held `*.tmp`.
+  folder root, a trailing `/` means folders only, a leading `./` is ignored.
+- `DIR/.sigilignore`: same patterns, one per line, `#` comments. UTF-8 BOMs at the
+  start of the file are ignored. Here it held `*.tmp`.
 - `--no-ignore-file`: ignore `.sigilignore`; only `--exclude` applies
   (with it, `notes.tmp` showed up as new).
 - `--dry-run`: show what would happen, write nothing.
