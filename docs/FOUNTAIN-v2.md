@@ -70,13 +70,39 @@ ESIs 0..K-1 of a block are its source symbols, K and up are repair symbols (sect
   SHA-256 of all preceding bytes (32)`. Old v1 packets (`"SGFT" | 1 | OTI | payload id | symbol`)
   still gather, alone or mixed with v2 packets of the same file.
 - **Gather** skips (and names on stderr) packet files that are damaged, cut off, from another file,
-  or have impossible headers; ignores duplicate ESIs; checks the rebuilt bytes against the object
-  SHA-256 (a forged packet with a recomputed checksum fails closed, nothing is written); and when
-  short prints `have 4 of 10 needed, need 6 more`. RaptorQ sometimes needs 1-2 symbols beyond K;
+  or have impossible headers. When two packets claim the same `(source block, ESI)`, gather keeps
+  up to 16 distinct copies. Copies past the 16th are ignored. If the first set fails the object
+  SHA-256 check, gather retries other copies: the same copy index across every duplicated symbol,
+  then mixed copy positions. Mixed retry interleaves three streams and skips a vector already
+  produced: one symbol walking its copy indexes, each pair of duplicated symbols walking copy
+  indexes upward, and one copy index walking every duplicated symbol. A pool also retries each
+  source's copies at each alternate index, and falls back to the pooled copy at that same index.
+  When two or more sources are pooled and the listed order does not rebuild, gather retries the
+  reversed source order and then each rotation of which source comes first, still inside the same
+  128-attempt cap: the listed order uses at most 64 attempts first, and the remaining attempts are
+  split across those alternate orders. The whole retry uses at most 128 decode
+  attempts and checks for stop on every attempt, so a folder with hundreds of forged copies fails
+  closed instead of searching without bound. The 128-attempt cap means gather does not try every
+  combination inside 16 copies per symbol. Single-folder gather uses the same bounded mixed retry.
+  Gather then checks the rebuilt bytes against the object SHA-256 (a forged packet with a
+  recomputed checksum fails closed, nothing is written); and when short prints
+  `have 4 of 10 needed, need 6 more`. RaptorQ sometimes needs 1-2 symbols beyond K;
   gather says so when that is the case.
 - The per-packet SHA-256 is not keyed: it catches damage, not an attacker. The object SHA-256
   inside each packet is what makes a forgery fail, and it also reveals the channelled file's
   SHA-256 to anyone holding a packet (the file is a `.sg1`; seal it encrypted if that matters).
+- **Multiple untrusted sources.** `sigil gather` can pool Channel packets from several folders
+  or files (`INPUT [EXTRA…]`, `--sources FILE`). Every source is untrusted. Each packet still
+  has to pass its own checks, and the rebuilt `.sg1` still has to match the object SHA-256, so
+  pooling cannot make gather write bytes that fail that check. An attacker who controls one
+  source can withhold packets, send junk, or send forged packets. Failover can skip a bad
+  source, and when two packets claim the same symbol gather can retry other copies, including
+  source-priority copies, mixed copy positions, and reversed or rotated source orders, within 16
+  copies per symbol and 128 decode attempts. That attempt cap is finite, so not every combination
+  inside those 16 copies is tried.
+  When the intended pool is still short, a complete valid Channel set for a different object can
+  be written, the same as a single-folder gather. Two complete different objects are refused.
+  An honest complete pool is kept when a foreign source is also present.
 
 ## Not claimed here
 

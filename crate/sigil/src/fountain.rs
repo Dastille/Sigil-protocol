@@ -25,17 +25,21 @@
 //!   | symbol | SHA-256 of every byte before it (32)`.
 //!
 //! Gather checks each v2 packet's SHA-256 (skips damaged files), groups packets by
-//! object (skips strays from another file), dedupes ESIs, and after decoding checks
-//! the result against the object SHA-256, so a forged packet fails closed instead
-//! of yielding different bytes. When the folder holds complete mana for more than
-//! one file, gather refuses (nothing written) instead of silently rebuilding one.
+//! object (skips strays from another file), and after decoding checks the result
+//! against the object SHA-256, so a forged packet fails closed instead of yielding
+//! different bytes. Distinct copies of the same `(source_block, ESI)` are kept up
+//! to 16; if the first set fails that check, gather retries other copies, including
+//! mixed copy positions, within 128 decode attempts. A pool with two or more sources
+//! also retries reversed and rotated source orders inside that same budget. When the folder holds complete
+//! mana for more than one file,
+//! gather refuses (nothing written) instead of silently rebuilding one.
 
 use crate::Result;
 use raptorq::{
     partition, Decoder, Encoder, EncodingPacket, ObjectTransmissionInformation, PayloadId,
 };
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -461,8 +465,12 @@ struct Collected {
     sizes: Vec<u32>,
     have: Vec<u32>,
     uniq: Vec<EncodingPacket>,
+    /// Distinct payloads for each kept `(source_block, ESI)`, first-seen order.
+    copies: Vec<Vec<EncodingPacket>>,
     /// Files that already have enough distinct packets to rebuild.
     complete: usize,
+    /// True when these packets rebuilt and matched the object SHA-256.
+    verified: bool,
 }
 
 /// True when this group already has at least as many distinct packets as source symbols.
@@ -599,25 +607,44 @@ fn collect(dir: &Path) -> Result<Collected> {
     let oti = ObjectTransmissionInformation::deserialize(&chosen.0);
     let sizes = block_sizes(&oti).ok_or_else(|| err("unusable transmission parameters"))?;
     rep.needed = sizes.iter().sum();
-    let mut seen: HashSet<(u8, u32)> = HashSet::new();
+    let mut index: HashMap<(u8, u32), usize> = HashMap::new();
+    let mut copies: Vec<Vec<EncodingPacket>> = Vec::new();
     let mut have = vec![0u32; sizes.len()];
-    let mut uniq = Vec::with_capacity(ordered.len());
     for pkt in ordered {
+        crate::repair_ctl::check()?;
         let id = pkt.payload_id();
-        if seen.insert((id.source_block_number(), id.encoding_symbol_id())) {
-            have[usize::from(id.source_block_number())] += 1;
-            uniq.push(pkt);
-        } else {
+        let key = (id.source_block_number(), id.encoding_symbol_id());
+        if let Some(&gi) = index.get(&key) {
+            let group = copies
+                .get_mut(gi)
+                .ok_or_else(|| err("internal: candidate group missing"))?;
+            if group.len() < MAX_ALT_COPIES
+                && !group.iter().any(|p| p.serialize() == pkt.serialize())
+            {
+                group.push(pkt);
+            }
             rep.duplicates += 1;
+        } else {
+            index.insert(key, copies.len());
+            if let Some(slot) = have.get_mut(usize::from(id.source_block_number())) {
+                *slot = slot.saturating_add(1);
+            }
+            copies.push(vec![pkt]);
         }
     }
+    let uniq = copies
+        .iter()
+        .filter_map(|g| g.first().cloned())
+        .collect::<Vec<_>>();
     Ok(Collected {
         rep,
         chosen,
         sizes,
         have,
         uniq,
+        copies,
         complete,
+        verified: false,
     })
 }
 
@@ -628,54 +655,43 @@ pub fn gather_fountain_report(dir: &Path) -> Result<(Vec<u8>, FountainReport)> {
         sizes,
         have,
         uniq,
+        copies,
         complete,
+        verified: _,
     } = collect(dir)?;
     if complete >= 2 {
         return Err(mixed_complete_err(complete));
     }
     rep.packets = uniq.len();
-    let mut dec = Decoder::new(ObjectTransmissionInformation::deserialize(&chosen.0));
-    let mut out = None;
-    for pkt in uniq {
-        if let Some(data) = dec.decode(pkt) {
-            out = Some(data);
-            break;
-        }
-    }
     let note = rep.skipped_note();
     let note = if note.is_empty() {
         String::new()
     } else {
         format!("; {note}")
     };
-    let Some(data) = out else {
-        let usable: u32 = have.iter().zip(&sizes).map(|(h, k)| (*h).min(*k)).sum();
-        let more: u32 = have
-            .iter()
-            .zip(&sizes)
-            .map(|(h, k)| k.saturating_sub(*h))
-            .sum();
-        return Err(err(if more > 0 {
-            format!(
-                "{MANA_SHORT}: have {usable} of {} needed, need {more} more (keep raining){note}",
-                rep.needed
-            )
-        } else {
-            format!(
-                "{MANA_SHORT}: have {} for {} needed; RaptorQ sometimes needs 1-2 extra, keep raining{note}",
-                rep.packets, rep.needed
-            )
-        }));
-    };
-    if let Some(want) = chosen.1 {
-        let got: [u8; 32] = Sha256::digest(&data).into();
-        if got != want {
-            return Err(err(
-                "rebuilt bytes do not match the packets' object SHA-256 (forged or mixed packets); nothing written",
-            ));
+    match decode_copy_groups(chosen, &copies) {
+        Ok(data) => Ok((data, rep)),
+        Err(e) if mana_short(&e) => {
+            let usable: u32 = have.iter().zip(&sizes).map(|(h, k)| (*h).min(*k)).sum();
+            let more: u32 = have
+                .iter()
+                .zip(&sizes)
+                .map(|(h, k)| k.saturating_sub(*h))
+                .sum();
+            Err(err(if more > 0 {
+                format!(
+                    "{MANA_SHORT}: have {usable} of {} needed, need {more} more (keep raining){note}",
+                    rep.needed
+                )
+            } else {
+                format!(
+                    "{MANA_SHORT}: have {} for {} needed; RaptorQ sometimes needs 1-2 extra, keep raining{note}",
+                    rep.packets, rep.needed
+                )
+            }))
         }
+        Err(e) => Err(e),
     }
-    Ok((data, rep))
 }
 
 /// Magic word at the start of a receiver report line (`gather --report`).
@@ -705,6 +721,9 @@ pub struct FountainProgress {
     pub duplicates: usize,
     /// The `gather --report` line, when the packets carry an object id.
     pub report: Option<String>,
+    /// True when the counted packets rebuilt and matched the object SHA-256.
+    /// False when the pool is short, unverified, or failed that check.
+    pub verified: bool,
 }
 
 pub fn fountain_progress(dir: &Path) -> FountainProgress {
@@ -736,6 +755,7 @@ pub fn fountain_progress(dir: &Path) -> FountainProgress {
                 stray: c.rep.stray.len(),
                 duplicates: c.rep.duplicates,
                 report,
+                verified: more == 0 && gather_fountain(dir).is_ok(),
             }
         }
         Err(_) => FountainProgress {
@@ -917,6 +937,1416 @@ pub fn is_fountain_dir(dir: &Path) -> bool {
         .flatten()
         .flatten()
         .any(|e| crate::fountain::is_packet_file(&e.path()))
+}
+
+/// True when `path` is a Channel folder or a single `.mana` packet file.
+pub fn is_fountain_path(path: &Path) -> bool {
+    is_packet_file(path) || is_fountain_dir(path)
+}
+
+/// What one source contributed to a Channel pool.
+#[derive(Debug, Clone)]
+pub struct SourceOutcome {
+    /// Path as given.
+    pub path: PathBuf,
+    /// True when this source supplied at least one accepted packet of the rebuilt object.
+    pub used: bool,
+    /// Distinct packets of the chosen object taken from this source.
+    pub packets_accepted: usize,
+    /// Packet files from this source that were damaged, stray, unreadable, or duplicate.
+    pub packets_rejected: usize,
+    /// Why the whole source was skipped, if it was unreachable, empty, or unreadable.
+    pub error_if_skipped: Option<String>,
+}
+
+/// Gather result plus per-source outcomes for a Channel pool.
+#[derive(Debug, Clone)]
+pub struct FountainPool {
+    /// Combined packet report (same fields as a single-folder gather).
+    pub report: FountainReport,
+    /// One entry per source, in the order given.
+    pub sources: Vec<SourceOutcome>,
+}
+
+/// One parsed packet tagged with the source it came from.
+struct PoolPacket {
+    path: PathBuf,
+    parsed: Parsed,
+    source: usize,
+}
+
+fn skip_outcome(path: &Path, why: String) -> SourceOutcome {
+    SourceOutcome {
+        path: path.to_path_buf(),
+        used: false,
+        packets_accepted: 0,
+        packets_rejected: 0,
+        error_if_skipped: Some(why),
+    }
+}
+
+/// Packet files held by one source: every `.mana` in a folder, or the file itself.
+fn packet_files_of(path: &Path) -> std::result::Result<Vec<PathBuf>, String> {
+    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        let mut files: Vec<PathBuf> = fs::read_dir(path)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| is_packet_file(p))
+            .collect();
+        files.sort();
+        Ok(files)
+    } else if meta.is_file() {
+        Ok(vec![path.to_path_buf()])
+    } else {
+        Err("not a file or folder".into())
+    }
+}
+
+fn read_pool_sources(
+    sources: &[&Path],
+) -> Result<(Vec<PoolPacket>, Vec<SourceOutcome>, FountainReport)> {
+    let mut parsed = Vec::new();
+    let mut outcomes = Vec::with_capacity(sources.len());
+    let mut rep = FountainReport::default();
+    for (si, src) in sources.iter().enumerate() {
+        crate::repair_ctl::check()?;
+        let files = match packet_files_of(src) {
+            Ok(f) => f,
+            Err(why) => {
+                outcomes.push(skip_outcome(src, why));
+                continue;
+            }
+        };
+        if files.is_empty() {
+            outcomes.push(skip_outcome(
+                src,
+                "no Channel mana (.mana files) here".into(),
+            ));
+            continue;
+        }
+        let mut outcome = SourceOutcome {
+            path: (*src).to_path_buf(),
+            used: false,
+            packets_accepted: 0,
+            packets_rejected: 0,
+            error_if_skipped: None,
+        };
+        let mut any_parsed = false;
+        for p in files {
+            crate::repair_ctl::check()?;
+            match fs::read(&p) {
+                Ok(b) => match parse_packet(&b) {
+                    Ok(x) => {
+                        any_parsed = true;
+                        parsed.push(PoolPacket {
+                            path: p,
+                            parsed: x,
+                            source: si,
+                        });
+                    }
+                    Err(why) => {
+                        outcome.packets_rejected += 1;
+                        rep.bad.push((p, why));
+                    }
+                },
+                Err(e) => {
+                    outcome.packets_rejected += 1;
+                    rep.bad.push((p, e.to_string()));
+                }
+            }
+        }
+        if !any_parsed {
+            outcome.error_if_skipped = Some("no usable Channel mana here".into());
+        }
+        outcomes.push(outcome);
+    }
+    Ok((parsed, outcomes, rep))
+}
+
+fn object_keys(parsed: &[PoolPacket]) -> Vec<([u8; 12], Option<[u8; 32]>)> {
+    let mut v2: BTreeMap<([u8; 12], [u8; 32]), usize> = BTreeMap::new();
+    let mut v1: BTreeMap<[u8; 12], usize> = BTreeMap::new();
+    for x in parsed {
+        match x.parsed.object {
+            Some(o) => *v2.entry((x.parsed.cfg, o)).or_default() += 1,
+            None => *v1.entry(x.parsed.cfg).or_default() += 1,
+        }
+    }
+    let mut keys: Vec<([u8; 12], Option<[u8; 32]>)> =
+        v2.keys().map(|(c, o)| (*c, Some(*o))).collect();
+    for cfg in v1.keys() {
+        if !v2.keys().any(|(c, _)| c == cfg) {
+            keys.push((*cfg, None));
+        }
+    }
+    keys
+}
+
+fn packets_for_object(
+    parsed: &[PoolPacket],
+    chosen: ([u8; 12], Option<[u8; 32]>),
+    skip_source: Option<usize>,
+) -> Vec<&PoolPacket> {
+    let mut ordered = Vec::new();
+    let mut v1_tail = Vec::new();
+    for x in parsed {
+        if skip_source == Some(x.source) {
+            continue;
+        }
+        if x.parsed.cfg != chosen.0 {
+            continue;
+        }
+        match (x.parsed.object, chosen.1) {
+            (Some(o), Some(c)) if o == c => ordered.push(x),
+            (Some(_), _) => {}
+            (None, _) => v1_tail.push(x),
+        }
+    }
+    ordered.extend(v1_tail);
+    ordered
+}
+
+/// Successful decode of one object from a packet list.
+struct DecodedObject {
+    data: Vec<u8>,
+    needed: u32,
+    packets: usize,
+    duplicates: usize,
+    /// Source index and path of each packet used in the winning decode.
+    used: Vec<(usize, PathBuf)>,
+}
+
+/// Cap on distinct copies kept and tried per `(source_block, ESI)` so a crafted
+/// pool cannot force an unbounded decode search.
+const MAX_ALT_COPIES: usize = 16;
+/// Cap on decode attempts while retrying duplicate copies (uniform index,
+/// per-source copies, then mixed positions).
+const MAX_DECODE_ATTEMPTS: usize = 128;
+/// When a pool has two or more sources, the listed source order uses at most
+/// this many decode attempts so a reversed or rotated order still has budget.
+const PRIMARY_SOURCE_ORDER_ATTEMPTS: usize = MAX_DECODE_ATTEMPTS / 2;
+
+fn sha_mismatch(e: &crate::Error) -> bool {
+    e.to_string()
+        .contains("do not match the packets' object SHA-256")
+}
+
+fn mana_short(e: &crate::Error) -> bool {
+    e.to_string().starts_with(MANA_SHORT)
+}
+
+fn packet_key(pkt: &PoolPacket) -> (u8, u32) {
+    let id = pkt.parsed.pkt.payload_id();
+    (id.source_block_number(), id.encoding_symbol_id())
+}
+
+/// Distinct packet payloads for each `(source_block, ESI)`, first-seen order.
+fn candidate_groups<'a>(ordered: &[&'a PoolPacket]) -> Result<Vec<Vec<&'a PoolPacket>>> {
+    let mut index: HashMap<(u8, u32), usize> = HashMap::new();
+    let mut groups: Vec<Vec<&PoolPacket>> = Vec::new();
+    for pkt in ordered {
+        crate::repair_ctl::check()?;
+        let key = packet_key(pkt);
+        if let Some(&gi) = index.get(&key) {
+            let group = groups
+                .get_mut(gi)
+                .ok_or_else(|| err("internal: candidate group missing"))?;
+            if group.len() < MAX_ALT_COPIES
+                && !group
+                    .iter()
+                    .any(|p| p.parsed.pkt.serialize() == pkt.parsed.pkt.serialize())
+            {
+                group.push(*pkt);
+            }
+        } else {
+            index.insert(key, groups.len());
+            groups.push(vec![*pkt]);
+        }
+    }
+    Ok(groups)
+}
+
+fn pick_alt<'a>(groups: &'a [Vec<&'a PoolPacket>], alt: usize) -> Result<Vec<&'a PoolPacket>> {
+    let mut uniq = Vec::with_capacity(groups.len());
+    for g in groups {
+        let pkt = g
+            .get(alt)
+            .or_else(|| g.last())
+            .copied()
+            .ok_or_else(|| err("internal: empty candidate group"))?;
+        uniq.push(pkt);
+    }
+    Ok(uniq)
+}
+
+fn pick_indices<'a, T>(groups: &'a [Vec<T>], indices: &[usize]) -> Result<Vec<&'a T>> {
+    let mut uniq = Vec::with_capacity(groups.len());
+    for (g, &alt) in groups.iter().zip(indices) {
+        let pkt = g
+            .get(alt)
+            .or_else(|| g.last())
+            .ok_or_else(|| err("internal: empty candidate group"))?;
+        uniq.push(pkt);
+    }
+    if uniq.len() != groups.len() {
+        return Err(err("internal: retry index length mismatch"));
+    }
+    Ok(uniq)
+}
+
+fn next_combination(comb: &mut [usize], n: usize) -> bool {
+    let k = comb.len();
+    if k == 0 || k > n {
+        return false;
+    }
+    let mut i = k;
+    while i > 0 {
+        i -= 1;
+        let Some(slot) = comb.get_mut(i) else {
+            return false;
+        };
+        if *slot != i + n - k {
+            *slot += 1;
+            for j in i + 1..k {
+                let prev = comb.get(j - 1).copied().unwrap_or(0);
+                if let Some(dst) = comb.get_mut(j) {
+                    *dst = prev + 1;
+                }
+            }
+            return true;
+        }
+    }
+    false
+}
+
+fn next_varied(vals: &mut [usize], maxes: &[usize]) -> bool {
+    let mut i = vals.len();
+    while i > 0 {
+        i -= 1;
+        let (Some(v), Some(&max)) = (vals.get_mut(i), maxes.get(i)) else {
+            return false;
+        };
+        if *v < max {
+            *v += 1;
+            for later in vals.iter_mut().skip(i + 1) {
+                *later = 1;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+fn mixed_maxes(lens: &[usize], dup: &[usize], comb: &[usize], radius: usize) -> (Vec<usize>, bool) {
+    let mut maxes = Vec::with_capacity(comb.len());
+    let mut can_reach = false;
+    for &ci in comb {
+        let Some(&dup_i) = dup.get(ci) else {
+            maxes.push(1);
+            continue;
+        };
+        let len = lens.get(dup_i).copied().unwrap_or(1).min(MAX_ALT_COPIES);
+        let hi = len.saturating_sub(1).min(radius).max(1);
+        if hi >= radius {
+            can_reach = true;
+        }
+        maxes.push(hi);
+    }
+    (maxes, can_reach)
+}
+
+fn dist1_choice(lens: &[usize], dup_i: usize, copy_idx: usize) -> Vec<usize> {
+    let mut idx = vec![0usize; lens.len()];
+    if let Some(slot) = idx.get_mut(dup_i) {
+        *slot = copy_idx;
+    }
+    idx
+}
+
+fn mixed_choice_vec(
+    lens: &[usize],
+    dup: &[usize],
+    comb: &[usize],
+    vals: &[usize],
+) -> Option<Vec<usize>> {
+    let dist = comb.len();
+    let uniform = dist == dup.len() && vals.windows(2).all(|w| w[0] == w[1]);
+    if uniform {
+        return None;
+    }
+    let mut idx = vec![0usize; lens.len()];
+    for (k, &ci) in comb.iter().enumerate() {
+        if let (Some(&dup_i), Some(&v)) = (dup.get(ci), vals.get(k)) {
+            if let Some(slot) = idx.get_mut(dup_i) {
+                *slot = v;
+            }
+        }
+    }
+    Some(idx)
+}
+
+/// Stream A: one symbol at a time, walking that symbol's copy indexes.
+struct Dist1SymbolMajor {
+    lens: Vec<usize>,
+    dup: Vec<usize>,
+    ci: usize,
+    copy_idx: usize,
+}
+
+impl Dist1SymbolMajor {
+    fn new(lens: &[usize], dup: &[usize]) -> Self {
+        Self {
+            lens: lens.to_vec(),
+            dup: dup.to_vec(),
+            ci: 0,
+            copy_idx: 1,
+        }
+    }
+
+    fn next_choice(&mut self) -> Option<Vec<usize>> {
+        while self.ci < self.dup.len() {
+            let &dup_i = self.dup.get(self.ci)?;
+            let len = self
+                .lens
+                .get(dup_i)
+                .copied()
+                .unwrap_or(1)
+                .min(MAX_ALT_COPIES);
+            if self.copy_idx < len {
+                let idx = dist1_choice(&self.lens, dup_i, self.copy_idx);
+                self.copy_idx = self.copy_idx.saturating_add(1);
+                return Some(idx);
+            }
+            self.ci = self.ci.saturating_add(1);
+            self.copy_idx = 1;
+        }
+        None
+    }
+}
+
+/// Stream C: one copy index at a time, walking every duplicated symbol.
+struct Dist1RadiusMajor {
+    lens: Vec<usize>,
+    dup: Vec<usize>,
+    max_len: usize,
+    copy_idx: usize,
+    ci: usize,
+}
+
+impl Dist1RadiusMajor {
+    fn new(lens: &[usize], dup: &[usize], max_len: usize) -> Self {
+        Self {
+            lens: lens.to_vec(),
+            dup: dup.to_vec(),
+            max_len,
+            copy_idx: 1,
+            ci: 0,
+        }
+    }
+
+    fn next_choice(&mut self) -> Option<Vec<usize>> {
+        while self.copy_idx < self.max_len {
+            while self.ci < self.dup.len() {
+                let &dup_i = self.dup.get(self.ci)?;
+                self.ci = self.ci.saturating_add(1);
+                let len = self
+                    .lens
+                    .get(dup_i)
+                    .copied()
+                    .unwrap_or(1)
+                    .min(MAX_ALT_COPIES);
+                if self.copy_idx < len {
+                    return Some(dist1_choice(&self.lens, dup_i, self.copy_idx));
+                }
+            }
+            self.copy_idx = self.copy_idx.saturating_add(1);
+            self.ci = 0;
+        }
+        None
+    }
+}
+
+/// Stream B: each pair of duplicated symbols, walking copy-index radius upward.
+struct Dist2PairMajor {
+    lens: Vec<usize>,
+    dup: Vec<usize>,
+    n: usize,
+    max_len: usize,
+    comb: Vec<usize>,
+    radius: usize,
+    vals: Vec<usize>,
+    maxes: Vec<usize>,
+    live: bool,
+    finished: bool,
+}
+
+impl Dist2PairMajor {
+    fn new(lens: &[usize], dup: &[usize], max_len: usize) -> Self {
+        let n = dup.len();
+        let mut walk = Self {
+            lens: lens.to_vec(),
+            dup: dup.to_vec(),
+            n,
+            max_len,
+            comb: vec![0, 1],
+            radius: 1,
+            vals: vec![1, 1],
+            maxes: vec![1, 1],
+            live: false,
+            finished: n < 2,
+        };
+        if !walk.finished {
+            walk.arm_radius();
+        }
+        walk
+    }
+
+    fn arm_radius(&mut self) {
+        loop {
+            if self.finished {
+                return;
+            }
+            if self.radius >= self.max_len {
+                if next_combination(&mut self.comb, self.n) {
+                    self.radius = 1;
+                    continue;
+                }
+                self.finished = true;
+                self.live = false;
+                return;
+            }
+            let (maxes, can_reach) = mixed_maxes(&self.lens, &self.dup, &self.comb, self.radius);
+            if can_reach {
+                self.maxes = maxes;
+                self.vals = vec![1usize; self.comb.len()];
+                self.live = true;
+                return;
+            }
+            self.radius = self.radius.saturating_add(1);
+        }
+    }
+
+    fn next_choice(&mut self) -> Option<Vec<usize>> {
+        loop {
+            if self.finished {
+                return None;
+            }
+            if !self.live {
+                self.arm_radius();
+                if self.finished {
+                    return None;
+                }
+            }
+            let peak = self.vals.iter().copied().max().unwrap_or(0);
+            let at_radius = peak == self.radius;
+            let choice = if at_radius {
+                mixed_choice_vec(&self.lens, &self.dup, &self.comb, &self.vals)
+            } else {
+                None
+            };
+            if next_varied(&mut self.vals, &self.maxes) {
+                if choice.is_some() {
+                    return choice;
+                }
+                continue;
+            }
+            self.live = false;
+            self.radius = self.radius.saturating_add(1);
+            if choice.is_some() {
+                return choice;
+            }
+        }
+    }
+}
+
+fn take_unique_choice(
+    next: &mut dyn FnMut() -> Option<Vec<usize>>,
+    seen: &mut HashSet<Vec<usize>>,
+) -> Option<Vec<usize>> {
+    loop {
+        let idx = next()?;
+        if seen.insert(idx.clone()) {
+            return Some(idx);
+        }
+    }
+}
+
+/// Mixed copy-index vectors for groups with more than one copy. Uniform
+/// all-same-index vectors are left to the earlier uniform pass.
+/// Three streams are interleaved and deduplicated: one symbol walking its copy
+/// indexes, each pair walking copy-index radius upward, and one copy index
+/// walking every duplicated symbol. Generation stops at `limit`.
+fn mixed_copy_choices(lens: &[usize], limit: usize) -> Vec<Vec<usize>> {
+    let dup: Vec<usize> = lens
+        .iter()
+        .enumerate()
+        .filter(|(_, &n)| n > 1)
+        .map(|(i, _)| i)
+        .collect();
+    let n = dup.len();
+    if n < 2 || limit == 0 {
+        return Vec::new();
+    }
+    let max_len = lens
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(1)
+        .clamp(1, MAX_ALT_COPIES);
+    let mut stream_a = Dist1SymbolMajor::new(lens, &dup);
+    let mut stream_b = Dist2PairMajor::new(lens, &dup, max_len);
+    let mut stream_c = Dist1RadiusMajor::new(lens, &dup, max_len);
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    while out.len() < limit {
+        let mut progressed = false;
+        if let Some(idx) = take_unique_choice(&mut || stream_a.next_choice(), &mut seen) {
+            out.push(idx);
+            progressed = true;
+            if out.len() >= limit {
+                break;
+            }
+        }
+        if let Some(idx) = take_unique_choice(&mut || stream_b.next_choice(), &mut seen) {
+            out.push(idx);
+            progressed = true;
+            if out.len() >= limit {
+                break;
+            }
+        }
+        if let Some(idx) = take_unique_choice(&mut || stream_c.next_choice(), &mut seen) {
+            out.push(idx);
+            progressed = true;
+        }
+        if !progressed {
+            break;
+        }
+    }
+    out
+}
+
+fn decode_encoding_set(
+    chosen: ([u8; 12], Option<[u8; 32]>),
+    uniq: &[&EncodingPacket],
+) -> Result<Vec<u8>> {
+    let oti = ObjectTransmissionInformation::deserialize(&chosen.0);
+    let sizes = block_sizes(&oti).ok_or_else(|| err("unusable transmission parameters"))?;
+    let needed: u32 = sizes.iter().sum();
+    let mut have = vec![0u32; sizes.len()];
+    for pkt in uniq {
+        crate::repair_ctl::check()?;
+        let sbn = usize::from(pkt.payload_id().source_block_number());
+        if let Some(slot) = have.get_mut(sbn) {
+            *slot = slot.saturating_add(1);
+        }
+    }
+    let mut dec = Decoder::new(oti);
+    let mut out = None;
+    for pkt in uniq {
+        crate::repair_ctl::check()?;
+        if let Some(data) = dec.decode((*pkt).clone()) {
+            out = Some(data);
+            break;
+        }
+    }
+    let Some(data) = out else {
+        let usable: u32 = have.iter().zip(&sizes).map(|(h, k)| (*h).min(*k)).sum();
+        let more: u32 = have
+            .iter()
+            .zip(&sizes)
+            .map(|(h, k)| k.saturating_sub(*h))
+            .sum();
+        return Err(err(if more > 0 {
+            format!(
+                "{MANA_SHORT}: have {usable} of {needed} needed, need {more} more (keep raining)"
+            )
+        } else {
+            format!(
+                "{MANA_SHORT}: have {} for {needed} needed; RaptorQ sometimes needs 1-2 extra, keep raining",
+                uniq.len()
+            )
+        }));
+    };
+    if let Some(want) = chosen.1 {
+        let got: [u8; 32] = Sha256::digest(&data).into();
+        if got != want {
+            return Err(err(
+                "rebuilt bytes do not match the packets' object SHA-256 (forged or mixed packets); nothing written",
+            ));
+        }
+    }
+    Ok(data)
+}
+
+fn decode_copy_groups(
+    chosen: ([u8; 12], Option<[u8; 32]>),
+    groups: &[Vec<EncodingPacket>],
+) -> Result<Vec<u8>> {
+    let lens: Vec<usize> = groups.iter().map(|g| g.len().min(MAX_ALT_COPIES)).collect();
+    let max_alt = lens.iter().copied().max().unwrap_or(1).max(1);
+    let mut attempts = 0usize;
+    let mut last_sha: Option<crate::Error> = None;
+    for alt in 0..max_alt {
+        if attempts >= MAX_DECODE_ATTEMPTS {
+            break;
+        }
+        crate::repair_ctl::check()?;
+        attempts += 1;
+        let idx = vec![alt; groups.len()];
+        let uniq = pick_indices(groups, &idx)?;
+        match decode_encoding_set(chosen, &uniq) {
+            Ok(data) => return Ok(data),
+            Err(e) if sha_mismatch(&e) => last_sha = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    if last_sha.is_some() {
+        let remain = MAX_DECODE_ATTEMPTS.saturating_sub(attempts);
+        for idx in mixed_copy_choices(&lens, remain) {
+            if attempts >= MAX_DECODE_ATTEMPTS {
+                break;
+            }
+            crate::repair_ctl::check()?;
+            attempts += 1;
+            let uniq = pick_indices(groups, &idx)?;
+            match decode_encoding_set(chosen, &uniq) {
+                Ok(data) => return Ok(data),
+                Err(e) if sha_mismatch(&e) => last_sha = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Err(last_sha.unwrap_or_else(|| {
+        err(format!(
+            "{MANA_SHORT}: pooled sources do not hold enough valid packets"
+        ))
+    }))
+}
+
+/// Prefer `source`'s `alt`-th distinct copy of each symbol, then that source's
+/// last copy, then the pooled copy at the same alternate index.
+fn pick_source_alt<'a>(
+    groups: &'a [Vec<&'a PoolPacket>],
+    source: usize,
+    alt: usize,
+) -> Result<Vec<&'a PoolPacket>> {
+    let mut uniq = Vec::with_capacity(groups.len());
+    for g in groups {
+        let mut seen = 0usize;
+        let mut chosen = None;
+        let mut last_src = None;
+        for pkt in g.iter().copied() {
+            if pkt.source == source {
+                last_src = Some(pkt);
+                if seen == alt {
+                    chosen = Some(pkt);
+                    break;
+                }
+                seen = seen.saturating_add(1);
+            }
+        }
+        let pkt = chosen
+            .or(last_src)
+            .or_else(|| g.get(alt).copied())
+            .or_else(|| g.last().copied())
+            .ok_or_else(|| err("internal: empty candidate group"))?;
+        uniq.push(pkt);
+    }
+    Ok(uniq)
+}
+
+fn decode_packet_set(
+    chosen: ([u8; 12], Option<[u8; 32]>),
+    uniq: &[&PoolPacket],
+    duplicates: usize,
+) -> Result<DecodedObject> {
+    let oti = ObjectTransmissionInformation::deserialize(&chosen.0);
+    let sizes = block_sizes(&oti).ok_or_else(|| err("unusable transmission parameters"))?;
+    let needed: u32 = sizes.iter().sum();
+    let mut have = vec![0u32; sizes.len()];
+    for pkt in uniq {
+        crate::repair_ctl::check()?;
+        let sbn = usize::from(pkt.parsed.pkt.payload_id().source_block_number());
+        if let Some(slot) = have.get_mut(sbn) {
+            *slot = slot.saturating_add(1);
+        }
+    }
+    let mut dec = Decoder::new(oti);
+    let mut out = None;
+    for pkt in uniq {
+        crate::repair_ctl::check()?;
+        if let Some(data) = dec.decode(pkt.parsed.pkt.clone()) {
+            out = Some(data);
+            break;
+        }
+    }
+    let Some(data) = out else {
+        let usable: u32 = have.iter().zip(&sizes).map(|(h, k)| (*h).min(*k)).sum();
+        let more: u32 = have
+            .iter()
+            .zip(&sizes)
+            .map(|(h, k)| k.saturating_sub(*h))
+            .sum();
+        return Err(err(if more > 0 {
+            format!(
+                "{MANA_SHORT}: have {usable} of {needed} needed, need {more} more (keep raining)"
+            )
+        } else {
+            format!(
+                "{MANA_SHORT}: have {} for {needed} needed; RaptorQ sometimes needs 1-2 extra, keep raining",
+                uniq.len()
+            )
+        }));
+    };
+    if let Some(want) = chosen.1 {
+        let got: [u8; 32] = Sha256::digest(&data).into();
+        if got != want {
+            return Err(err(
+                "rebuilt bytes do not match the packets' object SHA-256 (forged or mixed packets); nothing written",
+            ));
+        }
+    }
+    Ok(DecodedObject {
+        data,
+        needed,
+        packets: uniq.len(),
+        duplicates,
+        used: uniq.iter().map(|p| (p.source, p.path.clone())).collect(),
+    })
+}
+
+fn source_appearance_order(ordered: &[&PoolPacket]) -> Vec<usize> {
+    let mut seq = Vec::new();
+    for pkt in ordered {
+        if !seq.contains(&pkt.source) {
+            seq.push(pkt.source);
+        }
+    }
+    seq
+}
+
+fn source_order_candidates(primary: &[usize]) -> Vec<Vec<usize>> {
+    let mut orders = vec![primary.to_vec()];
+    if primary.len() < 2 {
+        return orders;
+    }
+    let mut rev = primary.to_vec();
+    rev.reverse();
+    if !orders.iter().any(|o| o == &rev) {
+        orders.push(rev);
+    }
+    for rot in 1..primary.len() {
+        let mut rotated = Vec::with_capacity(primary.len());
+        rotated.extend_from_slice(primary.get(rot..).unwrap_or(&[]));
+        rotated.extend_from_slice(primary.get(..rot).unwrap_or(&[]));
+        if rotated.len() == primary.len() && !orders.iter().any(|o| o == &rotated) {
+            orders.push(rotated);
+        }
+    }
+    orders
+}
+
+fn packets_in_source_order<'a>(
+    ordered: &[&'a PoolPacket],
+    source_order: &[usize],
+) -> Vec<&'a PoolPacket> {
+    let mut out = Vec::with_capacity(ordered.len());
+    for &src in source_order {
+        for pkt in ordered {
+            if pkt.source == src {
+                out.push(*pkt);
+            }
+        }
+    }
+    out
+}
+
+fn decode_chosen_ordered(
+    chosen: ([u8; 12], Option<[u8; 32]>),
+    ordered: &[&PoolPacket],
+    attempt_cap: usize,
+) -> (Result<DecodedObject>, usize) {
+    let groups = match candidate_groups(ordered) {
+        Ok(g) => g,
+        Err(e) => return (Err(e), 0),
+    };
+    let duplicates = ordered.len().saturating_sub(groups.len());
+    let lens: Vec<usize> = groups.iter().map(|g| g.len().min(MAX_ALT_COPIES)).collect();
+    let max_alt = lens.iter().copied().max().unwrap_or(1).max(1);
+    let mut attempts = 0usize;
+    let mut last_sha: Option<crate::Error> = None;
+    for alt in 0..max_alt {
+        if attempts >= attempt_cap {
+            break;
+        }
+        if let Err(e) = crate::repair_ctl::check() {
+            return (Err(e), attempts);
+        }
+        attempts += 1;
+        let uniq = match pick_alt(&groups, alt) {
+            Ok(u) => u,
+            Err(e) => return (Err(e), attempts),
+        };
+        match decode_packet_set(chosen, &uniq, duplicates) {
+            Ok(decoded) => return (Ok(decoded), attempts),
+            Err(e) if sha_mismatch(&e) => last_sha = Some(e),
+            Err(e) => return (Err(e), attempts),
+        }
+    }
+    let mut sources: Vec<usize> = ordered.iter().map(|p| p.source).collect();
+    sources.sort_unstable();
+    sources.dedup();
+    for src in &sources {
+        for alt in 0..max_alt {
+            if attempts >= attempt_cap {
+                break;
+            }
+            if let Err(e) = crate::repair_ctl::check() {
+                return (Err(e), attempts);
+            }
+            attempts += 1;
+            let uniq = match pick_source_alt(&groups, *src, alt) {
+                Ok(u) => u,
+                Err(e) => return (Err(e), attempts),
+            };
+            match decode_packet_set(chosen, &uniq, duplicates) {
+                Ok(decoded) => return (Ok(decoded), attempts),
+                Err(e) if sha_mismatch(&e) => last_sha = Some(e),
+                Err(e) => return (Err(e), attempts),
+            }
+        }
+    }
+    if last_sha.is_some() {
+        let remain = attempt_cap.saturating_sub(attempts);
+        for idx in mixed_copy_choices(&lens, remain) {
+            if attempts >= attempt_cap {
+                break;
+            }
+            if let Err(e) = crate::repair_ctl::check() {
+                return (Err(e), attempts);
+            }
+            attempts += 1;
+            let uniq = match pick_indices(&groups, &idx) {
+                Ok(u) => u,
+                Err(e) => return (Err(e), attempts),
+            };
+            let uniq: Vec<&PoolPacket> = uniq.into_iter().copied().collect();
+            match decode_packet_set(chosen, &uniq, duplicates) {
+                Ok(decoded) => return (Ok(decoded), attempts),
+                Err(e) if sha_mismatch(&e) => last_sha = Some(e),
+                Err(e) => return (Err(e), attempts),
+            }
+        }
+    }
+    (
+        Err(last_sha.unwrap_or_else(|| {
+            err(format!(
+                "{MANA_SHORT}: pooled sources do not hold enough valid packets"
+            ))
+        })),
+        attempts,
+    )
+}
+
+fn decode_chosen(
+    chosen: ([u8; 12], Option<[u8; 32]>),
+    ordered: &[&PoolPacket],
+) -> Result<DecodedObject> {
+    let primary = source_appearance_order(ordered);
+    let orders = source_order_candidates(&primary);
+    if orders.len() < 2 {
+        return decode_chosen_ordered(chosen, ordered, MAX_DECODE_ATTEMPTS).0;
+    }
+    let mut used = 0usize;
+    let mut last_sha: Option<crate::Error> = None;
+    let n_orders = orders.len();
+    for (i, order) in orders.iter().enumerate() {
+        if used >= MAX_DECODE_ATTEMPTS {
+            break;
+        }
+        let remain = MAX_DECODE_ATTEMPTS.saturating_sub(used);
+        let budget = if i == 0 {
+            PRIMARY_SOURCE_ORDER_ATTEMPTS.min(remain)
+        } else {
+            let left = n_orders.saturating_sub(i).max(1);
+            if left <= 1 {
+                remain
+            } else {
+                remain.saturating_div(left).max(1).min(remain)
+            }
+        };
+        if budget == 0 {
+            break;
+        }
+        let reordered = if i == 0 {
+            ordered.to_vec()
+        } else {
+            packets_in_source_order(ordered, order)
+        };
+        let (result, attempts) = decode_chosen_ordered(chosen, &reordered, budget);
+        used = used.saturating_add(attempts);
+        match result {
+            Ok(decoded) => return Ok(decoded),
+            Err(e) if sha_mismatch(&e) => last_sha = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last_sha.unwrap_or_else(|| {
+        err(format!(
+            "{MANA_SHORT}: pooled sources do not hold enough valid packets"
+        ))
+    }))
+}
+
+fn sources_holding(parsed: &[PoolPacket], chosen: ([u8; 12], Option<[u8; 32]>)) -> usize {
+    let mut seen = HashSet::new();
+    for x in parsed {
+        if x.parsed.cfg != chosen.0 {
+            continue;
+        }
+        let matches = match (x.parsed.object, chosen.1) {
+            (Some(o), Some(c)) => o == c,
+            (None, _) => true,
+            (Some(_), None) => false,
+        };
+        if matches {
+            seen.insert(x.source);
+        }
+    }
+    seen.len()
+}
+
+fn fill_outcomes(
+    parsed: &[PoolPacket],
+    chosen: ([u8; 12], Option<[u8; 32]>),
+    skip_source: Option<usize>,
+    keep_only: Option<usize>,
+    used: &[(usize, PathBuf)],
+    outcomes: &mut [SourceOutcome],
+    stray_rep: &mut FountainReport,
+) {
+    let used_paths: HashSet<&Path> = used.iter().map(|(_, p)| p.as_path()).collect();
+    for x in parsed {
+        if skip_source == Some(x.source) || keep_only.is_some_and(|k| k != x.source) {
+            if let Some(o) = outcomes.get_mut(x.source) {
+                o.packets_rejected += 1;
+            }
+            continue;
+        }
+        let of_object = x.parsed.cfg == chosen.0
+            && match (x.parsed.object, chosen.1) {
+                (Some(obj), Some(c)) => obj == c,
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+        if !of_object {
+            if let Some(o) = outcomes.get_mut(x.source) {
+                o.packets_rejected += 1;
+            }
+            stray_rep.stray.push(x.path.clone());
+            continue;
+        }
+        if used_paths.contains(x.path.as_path()) {
+            if let Some(o) = outcomes.get_mut(x.source) {
+                o.packets_accepted += 1;
+                o.used = true;
+            }
+        } else if let Some(o) = outcomes.get_mut(x.source) {
+            o.packets_rejected += 1;
+        }
+    }
+    for o in outcomes.iter_mut() {
+        if !o.used
+            && o.error_if_skipped.is_none()
+            && o.packets_accepted == 0
+            && o.packets_rejected > 0
+        {
+            o.error_if_skipped = Some("no accepted packets of the rebuilt file".into());
+        }
+    }
+}
+
+fn short_have(e: &crate::Error) -> u32 {
+    let s = e.to_string();
+    s.split("have ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Pool Channel packets from several folders or files and rebuild the `.sg1`.
+///
+/// A missing, empty, unreadable, or junk-only source is skipped; valid packets from
+/// the rest are pooled. Distinct copies of the same `(source_block, ESI)` are kept,
+/// and if the first set fails the object SHA-256 check gather retries alternate
+/// copies, then each source's copies at each alternate index, then mixed copy
+/// positions, within 16 copies per symbol and 128 decode attempts. A pool with
+/// two or more sources also retries reversed and rotated source orders inside
+/// that same budget. Failover can still skip each source in turn.
+/// Nothing is returned unless the rebuilt bytes match the object SHA-256.
+pub fn gather_fountain_pool(sources: &[&Path]) -> Result<(Vec<u8>, FountainPool)> {
+    if sources.is_empty() {
+        return Err(err("no Channel sources given"));
+    }
+    if sources.len() == 1 && sources[0].is_dir() {
+        let (data, report) = gather_fountain_report(sources[0])?;
+        let used = report.packets > 0;
+        return Ok((
+            data,
+            FountainPool {
+                sources: vec![SourceOutcome {
+                    path: sources[0].to_path_buf(),
+                    used,
+                    packets_accepted: report.packets,
+                    packets_rejected: report.bad.len() + report.stray.len() + report.duplicates,
+                    error_if_skipped: None,
+                }],
+                report,
+            },
+        ));
+    }
+    let (parsed, mut outcomes, mut rep) = read_pool_sources(sources)?;
+    if parsed.is_empty() {
+        let skipped: Vec<String> = outcomes
+            .iter()
+            .filter_map(|o| {
+                o.error_if_skipped
+                    .as_ref()
+                    .map(|e| format!("{}: {e}", o.path.display()))
+            })
+            .collect();
+        return Err(err(if skipped.is_empty() {
+            format!("{MANA_SHORT}: no usable Channel mana in any source")
+        } else {
+            format!(
+                "{MANA_SHORT}: no usable Channel mana in any source ({})",
+                skipped.join("; ")
+            )
+        }));
+    }
+    let keys = object_keys(&parsed);
+    let mut wins: Vec<PoolWin> = Vec::new();
+    let mut full_short: Option<crate::Error> = None;
+    let mut full_sha: Option<crate::Error> = None;
+    for chosen in &keys {
+        crate::repair_ctl::check()?;
+        let full: Vec<&PoolPacket> = packets_for_object(&parsed, *chosen, None);
+        match decode_chosen(*chosen, &full) {
+            Ok(decoded) => {
+                wins.push(PoolWin {
+                    data: decoded.data,
+                    chosen: *chosen,
+                    skip: None,
+                    keep: None,
+                    held: sources_holding(&parsed, *chosen).max(1),
+                    packets: decoded.packets,
+                    needed: decoded.needed,
+                    duplicates: decoded.duplicates,
+                    used: decoded.used,
+                });
+                continue;
+            }
+            Err(e) if mana_short(&e) => {
+                if full_short
+                    .as_ref()
+                    .is_none_or(|prev| short_have(&e) >= short_have(prev))
+                {
+                    full_short = Some(e);
+                }
+                continue;
+            }
+            Err(e) => full_sha = Some(e),
+        }
+        let mut attempts: Vec<(Option<usize>, Option<usize>)> = Vec::new();
+        for si in 0..sources.len() {
+            attempts.push((Some(si), None));
+        }
+        for keep in 0..sources.len() {
+            attempts.push((None, Some(keep)));
+        }
+        for (skip, keep) in attempts {
+            crate::repair_ctl::check()?;
+            let ordered: Vec<&PoolPacket> = packets_for_object(&parsed, *chosen, skip)
+                .into_iter()
+                .filter(|p| keep.is_none_or(|k| p.source == k))
+                .collect();
+            if let Ok(decoded) = decode_chosen(*chosen, &ordered) {
+                let held = if keep.is_some() {
+                    1
+                } else {
+                    sources_holding(&parsed, *chosen).saturating_sub(usize::from(skip.is_some()))
+                };
+                wins.push(PoolWin {
+                    data: decoded.data,
+                    chosen: *chosen,
+                    skip,
+                    keep,
+                    held: held.max(1),
+                    packets: decoded.packets,
+                    needed: decoded.needed,
+                    duplicates: decoded.duplicates,
+                    used: decoded.used,
+                });
+                break;
+            }
+        }
+    }
+    if wins.is_empty() {
+        return Err(full_sha.or(full_short).unwrap_or_else(|| {
+            err(format!(
+                "{MANA_SHORT}: pooled sources do not hold enough valid packets"
+            ))
+        }));
+    }
+    wins.sort_by(|a, b| b.held.cmp(&a.held).then(b.packets.cmp(&a.packets)));
+    if wins.len() >= 2 && wins[0].held == wins[1].held && wins[0].chosen != wins[1].chosen {
+        return Err(mixed_complete_err(wins.len()));
+    }
+    let win = wins.remove(0);
+    fill_outcomes(
+        &parsed,
+        win.chosen,
+        win.skip,
+        win.keep,
+        &win.used,
+        &mut outcomes,
+        &mut rep,
+    );
+    rep.packets = win.packets;
+    rep.needed = win.needed;
+    rep.duplicates = win.duplicates;
+    Ok((
+        win.data,
+        FountainPool {
+            report: rep,
+            sources: outcomes,
+        },
+    ))
+}
+
+struct PoolWin {
+    data: Vec<u8>,
+    chosen: ([u8; 12], Option<[u8; 32]>),
+    skip: Option<usize>,
+    keep: Option<usize>,
+    held: usize,
+    packets: usize,
+    needed: u32,
+    duplicates: usize,
+    used: Vec<(usize, PathBuf)>,
+}
+
+fn pool_collected(sources: &[&Path]) -> Result<(Collected, Vec<SourceOutcome>)> {
+    let (parsed, mut outcomes, mut rep) = read_pool_sources(sources)?;
+    if parsed.is_empty() {
+        return Err(err(format!(
+            "{MANA_SHORT}: no usable Channel mana in any source"
+        )));
+    }
+    let keys = object_keys(&parsed);
+    let chosen = keys
+        .iter()
+        .copied()
+        .max_by_key(|k| {
+            (
+                sources_holding(&parsed, *k),
+                packets_for_object(&parsed, *k, None).len(),
+            )
+        })
+        .ok_or_else(|| err("no Channel mana (.mana files) here"))?;
+    let ordered_pkts = packets_for_object(&parsed, chosen, None);
+    let oti = ObjectTransmissionInformation::deserialize(&chosen.0);
+    let sizes = block_sizes(&oti).ok_or_else(|| err("unusable transmission parameters"))?;
+    rep.needed = sizes.iter().sum();
+    let groups = candidate_groups(&ordered_pkts)?;
+    let mut have = vec![0u32; sizes.len()];
+    let mut uniq = Vec::new();
+    for g in &groups {
+        crate::repair_ctl::check()?;
+        let Some(pkt) = g.first() else {
+            continue;
+        };
+        let id = pkt.parsed.pkt.payload_id();
+        if let Some(slot) = have.get_mut(usize::from(id.source_block_number())) {
+            *slot = slot.saturating_add(1);
+        }
+        uniq.push(pkt.parsed.pkt.clone());
+    }
+    rep.duplicates = ordered_pkts.len().saturating_sub(groups.len());
+    for x in &parsed {
+        crate::repair_ctl::check()?;
+        let of_object = x.parsed.cfg == chosen.0
+            && match (x.parsed.object, chosen.1) {
+                (Some(obj), Some(c)) => obj == c,
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+        if !of_object {
+            rep.stray.push(x.path.clone());
+        }
+    }
+    let mut verified = false;
+    match decode_chosen(chosen, &ordered_pkts) {
+        Ok(decoded) => {
+            verified = true;
+            have = vec![0u32; sizes.len()];
+            uniq.clear();
+            for g in &groups {
+                crate::repair_ctl::check()?;
+                if let Some(pkt) = g.iter().find(|p| {
+                    decoded
+                        .used
+                        .iter()
+                        .any(|(s, path)| *s == p.source && path == &p.path)
+                }) {
+                    let id = pkt.parsed.pkt.payload_id();
+                    if let Some(slot) = have.get_mut(usize::from(id.source_block_number())) {
+                        *slot = slot.saturating_add(1);
+                    }
+                    uniq.push(pkt.parsed.pkt.clone());
+                }
+            }
+            fill_outcomes(
+                &parsed,
+                chosen,
+                None,
+                None,
+                &decoded.used,
+                &mut outcomes,
+                &mut rep,
+            );
+        }
+        Err(e) if sha_mismatch(&e) => {
+            have.fill(0);
+            uniq.clear();
+            fill_outcomes(&parsed, chosen, None, None, &[], &mut outcomes, &mut rep);
+        }
+        Err(_) => {
+            let first: Vec<(usize, PathBuf)> = groups
+                .iter()
+                .filter_map(|g| g.first().map(|p| (p.source, p.path.clone())))
+                .collect();
+            fill_outcomes(&parsed, chosen, None, None, &first, &mut outcomes, &mut rep);
+        }
+    }
+    let dummy: Vec<(PathBuf, Parsed)> = parsed
+        .iter()
+        .map(|x| {
+            (
+                x.path.clone(),
+                Parsed {
+                    cfg: x.parsed.cfg,
+                    object: x.parsed.object,
+                    pkt: x.parsed.pkt.clone(),
+                },
+            )
+        })
+        .collect();
+    Ok((
+        Collected {
+            complete: complete_file_count(&dummy),
+            rep,
+            chosen,
+            sizes,
+            have,
+            uniq,
+            copies: Vec::new(),
+            verified,
+        },
+        outcomes,
+    ))
+}
+
+/// Combined `gather --partial` progress across a Channel pool. Unreachable sources
+/// count as skipped, not as progress.
+pub fn fountain_progress_pool(sources: &[&Path]) -> (FountainProgress, Vec<SourceOutcome>) {
+    if sources.len() == 1 {
+        return (
+            fountain_progress(sources[0]),
+            vec![SourceOutcome {
+                path: sources[0].to_path_buf(),
+                used: false,
+                packets_accepted: 0,
+                packets_rejected: 0,
+                error_if_skipped: None,
+            }],
+        );
+    }
+    match pool_collected(sources) {
+        Ok((c, outcomes)) => {
+            let usable: u32 = c.have.iter().zip(&c.sizes).map(|(h, k)| (*h).min(*k)).sum();
+            let mut more: u32 = c
+                .have
+                .iter()
+                .zip(&c.sizes)
+                .map(|(h, k)| k.saturating_sub(*h))
+                .sum();
+            if !c.verified && more == 0 {
+                more = c.rep.needed.max(1);
+            }
+            let report = c.chosen.1.map(|obj| {
+                let need: Vec<u32> = c
+                    .have
+                    .iter()
+                    .zip(&c.sizes)
+                    .map(|(h, k)| k.saturating_sub(*h))
+                    .collect();
+                format_report(&obj, &need, usable, c.rep.needed)
+            });
+            (
+                FountainProgress {
+                    packets_accepted: c.uniq.len(),
+                    usable,
+                    needed: c.rep.needed,
+                    more,
+                    blocks: c.sizes.len(),
+                    damaged: c.rep.bad.len(),
+                    stray: c.rep.stray.len(),
+                    duplicates: c.rep.duplicates,
+                    report,
+                    verified: c.verified,
+                },
+                outcomes,
+            )
+        }
+        Err(_) => (
+            FountainProgress::default(),
+            sources
+                .iter()
+                .map(|p| skip_outcome(p, "unreachable or empty".into()))
+                .collect(),
+        ),
+    }
+}
+
+/// `gather --report` across a Channel pool: one SGNAK1 line for the pooled packets.
+pub fn receiver_report_pool(sources: &[&Path]) -> Result<String> {
+    if sources.len() == 1 {
+        return receiver_report(sources[0]);
+    }
+    let (c, _) = pool_collected(sources)?;
+    let Some(obj) = c.chosen.1 else {
+        return Err(err(
+            "these are old v1 packets (no object id); --report needs mana from a current `deluge --channel`",
+        ));
+    };
+    let need: Vec<u32> = c
+        .have
+        .iter()
+        .zip(&c.sizes)
+        .map(|(h, k)| k.saturating_sub(*h))
+        .collect();
+    let usable: u32 = c.have.iter().zip(&c.sizes).map(|(h, k)| (*h).min(*k)).sum();
+    let needed: u32 = c.sizes.iter().sum();
+    if !c.verified && usable >= needed && needed > 0 {
+        return Err(err(
+            "pooled packets failed the object SHA-256 check (forged or mixed packets); nothing written",
+        ));
+    }
+    Ok(format_report(&obj, &need, usable, needed))
 }
 
 #[cfg(test)]
@@ -1377,5 +2807,496 @@ mod tests {
         for d in [da, db, mix, mix2] {
             let _ = fs::remove_dir_all(&d);
         }
+    }
+
+    #[test]
+    fn pool_partial_sources_and_route_around_a_forged_source() {
+        let m = mark(180_000);
+        let full = scratch("pool-full");
+        deluge_fountain(&m, &full, 2).unwrap();
+        let files = rq_files(&full);
+        let k = files.len() - 2;
+        assert!(k >= 4, "k={k}");
+        let take = k / 2;
+        let a = scratch("pool-a");
+        let b = scratch("pool-b");
+        let poison = scratch("pool-poison");
+        for p in files.iter().take(take) {
+            fs::copy(p, a.join(p.file_name().unwrap())).unwrap();
+        }
+        for p in files.iter().skip(take).take(take) {
+            fs::copy(p, b.join(p.file_name().unwrap())).unwrap();
+        }
+        assert!(gather_fountain(&a).is_err());
+        assert!(gather_fountain(&b).is_err());
+        // Forged packet with a recomputed checksum, plus junk.
+        let victim = files[0].clone();
+        let forged = poison.join("forged.mana");
+        fs::copy(&victim, &forged).unwrap();
+        forge(&forged);
+        fs::write(poison.join("junk.mana"), b"nope").unwrap();
+        let (back, pool) = gather_fountain_pool(&[poison.path(), a.path(), b.path()]).unwrap();
+        assert_eq!(back, m);
+        assert!(pool.sources.iter().any(|s| s.used));
+        assert!(
+            pool.sources
+                .iter()
+                .any(|s| s.path == poison.path() && (s.packets_rejected > 0 || !s.used)),
+            "{:?}",
+            pool.sources
+        );
+        for d in [full, a, b, poison] {
+            let _ = fs::remove_dir_all(&d);
+        }
+    }
+
+    fn copy_named(from: &Path, to: &Path, name: &str) {
+        fs::copy(from, to.join(name)).unwrap();
+    }
+
+    #[test]
+    fn pool_retries_forged_duplicates_that_sort_before_honest_packets() {
+        let m = mark(180_000);
+        let full = scratch("dup-full");
+        deluge_fountain(&m, &full, 2).unwrap();
+        let files = rq_files(&full);
+        let k = files.len() - 2;
+        assert!(k >= 4, "k={k}");
+        let take = k / 2;
+        let a = scratch("dup-a");
+        let b = scratch("dup-b");
+        let mixed = scratch("dup-mixed");
+        for p in files.iter().take(take) {
+            fs::copy(p, a.join(p.file_name().unwrap())).unwrap();
+            fs::copy(p, mixed.join(p.file_name().unwrap())).unwrap();
+        }
+        for p in files.iter().skip(take).take(k - take) {
+            fs::copy(p, b.join(p.file_name().unwrap())).unwrap();
+        }
+        for (i, p) in rq_files(&a).iter().enumerate() {
+            let name = format!("000-{i}.mana");
+            copy_named(p, &mixed, &name);
+            forge(&mixed.join(&name));
+        }
+        let (back, _) = gather_fountain_pool(&[mixed.path(), b.path()]).unwrap();
+        assert_eq!(back, m);
+        for d in [full, a, b, mixed] {
+            let _ = fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn pool_retries_two_forged_folders_plus_honest_partials() {
+        let m = mark(180_000);
+        let full = scratch("tf-full");
+        deluge_fountain(&m, &full, 2).unwrap();
+        let files = rq_files(&full);
+        let k = files.len() - 2;
+        let take = k / 2;
+        let a = scratch("tf-a");
+        let b = scratch("tf-b");
+        let fa = scratch("tf-fa");
+        let fb = scratch("tf-fb");
+        for p in files.iter().take(take) {
+            fs::copy(p, a.join(p.file_name().unwrap())).unwrap();
+        }
+        for p in files.iter().skip(take).take(k - take) {
+            fs::copy(p, b.join(p.file_name().unwrap())).unwrap();
+        }
+        for (i, p) in rq_files(&a).iter().enumerate() {
+            let name = format!("000-{i}.mana");
+            copy_named(p, &fa, &name);
+            forge(&fa.join(&name));
+        }
+        for (i, p) in rq_files(&b).iter().enumerate() {
+            let name = format!("000-{i}.mana");
+            copy_named(p, &fb, &name);
+            forge(&fb.join(&name));
+        }
+        let (back, _) = gather_fountain_pool(&[fa.path(), fb.path(), a.path(), b.path()]).unwrap();
+        assert_eq!(back, m);
+        for d in [full, a, b, fa, fb] {
+            let _ = fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn short_pool_error_uses_the_full_pool_count() {
+        let m = mark(180_000);
+        let full = scratch("short-full");
+        deluge_fountain(&m, &full, 2).unwrap();
+        let files = rq_files(&full);
+        let k = files.len() - 2;
+        let a = scratch("short-a");
+        let c = scratch("short-c");
+        for p in files.iter().take(k / 2) {
+            fs::copy(p, a.join(p.file_name().unwrap())).unwrap();
+        }
+        for p in files.iter().skip(k / 2 + k / 2).take(2) {
+            fs::copy(p, c.join(p.file_name().unwrap())).unwrap();
+        }
+        let gone = PathBuf::from("gone-b-pool-short");
+        let e = gather_fountain_pool(&[a.path(), gone.as_path()])
+            .unwrap_err()
+            .to_string();
+        let have_a = rq_files(&a).len();
+        assert!(
+            e.contains(&format!("have {have_a} of {k} needed")),
+            "full-pool shortfall, not a failed subset: {e}"
+        );
+        let report = receiver_report_pool(&[a.path(), gone.as_path()]).unwrap();
+        assert!(report.contains(&format!("{have_a}/{k}")), "{report}");
+        let e = gather_fountain_pool(&[a.path(), c.path()])
+            .unwrap_err()
+            .to_string();
+        let have_ac = have_a + rq_files(&c).len();
+        assert!(
+            e.contains(&format!("have {have_ac} of {k} needed")),
+            "full-pool shortfall, not a failed subset: {e}"
+        );
+        for d in [full, a, c] {
+            let _ = fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn pool_collected_honors_repair_stop() {
+        let m = mark(80_000);
+        let a = scratch("stop-a");
+        let b = scratch("stop-b");
+        deluge_fountain(&m, &a, 0).unwrap();
+        deluge_fountain(&m, &b, 0).unwrap();
+        crate::repair_ctl::clear_stop();
+        crate::repair_ctl::request_stop();
+        let r = receiver_report_pool(&[a.path(), b.path()]);
+        crate::repair_ctl::clear_stop();
+        let e = r.unwrap_err().to_string();
+        assert!(e.contains(crate::repair_ctl::STOPPED), "{e}");
+        let _ = fs::remove_dir_all(&a);
+        let _ = fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn pool_report_does_not_claim_complete_when_forged_symbols_fail() {
+        let m = mark(120_000);
+        let full = scratch("forge-full");
+        deluge_fountain_opts(&m, &full, 0, true).unwrap();
+        let forged = scratch("forge-only");
+        let empty = scratch("forge-empty");
+        for (i, p) in rq_files(&full).iter().enumerate() {
+            let dst = forged.join(format!("p-{i}.mana"));
+            fs::copy(p, &dst).unwrap();
+            forge(&dst);
+        }
+        let gathered = gather_fountain_pool(&[forged.path(), empty.path()]);
+        assert!(gathered.is_err());
+        if let Ok(line) = receiver_report_pool(&[forged.path(), empty.path()]) {
+            let needed = rq_files(&full).len();
+            assert!(
+                !line.contains(&format!("{needed}/{needed}")),
+                "unverified forged symbols must not report complete: {line}"
+            );
+        }
+        let (progress, _) = fountain_progress_pool(&[forged.path(), empty.path()]);
+        assert!(
+            progress.more > 0,
+            "partial must not claim 0 more needed for unverified symbols: {progress:?}"
+        );
+        for d in [full, forged, empty] {
+            let _ = fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn pool_retries_staggered_forged_copies_in_either_order() {
+        let m = mark(180_000);
+        let full = scratch("stg-full");
+        deluge_fountain(&m, &full, 2).unwrap();
+        let files = rq_files(&full);
+        let k = files.len() - 2;
+        assert!(k >= 4, "k={k}");
+        let take = k / 2;
+        let a = scratch("stg-a");
+        let b = scratch("stg-b");
+        for p in files.iter().take(take) {
+            fs::copy(p, a.join(p.file_name().unwrap())).unwrap();
+        }
+        for p in files.iter().skip(take).take(k - take) {
+            fs::copy(p, b.join(p.file_name().unwrap())).unwrap();
+        }
+        let a_pkts = rq_files(&a);
+        assert!(a_pkts.len() >= 3, "{}", a_pkts.len());
+        let st1 = scratch("stg-1");
+        let st2 = scratch("stg-2");
+        copy_named(&a_pkts[0], &st1, "000-a1.mana");
+        forge(&st1.join("000-a1.mana"));
+        for p in a_pkts.iter().skip(1) {
+            fs::copy(p, st1.join(p.file_name().unwrap())).unwrap();
+        }
+        fs::copy(&a_pkts[0], st2.join(a_pkts[0].file_name().unwrap())).unwrap();
+        copy_named(&a_pkts[1], &st2, "zzz-a2.mana");
+        forge(&st2.join("zzz-a2.mana"));
+        copy_named(&a_pkts[2], &st2, "zzz-a3.mana");
+        forge(&st2.join("zzz-a3.mana"));
+        for p in a_pkts.iter().skip(3) {
+            fs::copy(p, st2.join(p.file_name().unwrap())).unwrap();
+        }
+        let (back, _) = gather_fountain_pool(&[st1.path(), st2.path(), b.path()]).unwrap();
+        assert_eq!(back, m);
+        let (back, _) = gather_fountain_pool(&[st2.path(), st1.path(), b.path()]).unwrap();
+        assert_eq!(back, m);
+        for d in [full, a, b, st1, st2] {
+            let _ = fs::remove_dir_all(&d);
+        }
+    }
+
+    fn forge_variant(p: &Path, salt: u8) {
+        let b = fs::read(p).unwrap();
+        let end = b.len() - 32;
+        let mut body = b[..end].to_vec();
+        body[60] ^= 0xFF;
+        if body.len() > 61 {
+            body[61] ^= salt.wrapping_add(1);
+        }
+        let h: [u8; 32] = Sha256::digest(&body).into();
+        body.extend_from_slice(&h);
+        fs::write(p, body).unwrap();
+    }
+
+    fn write_trailing_dup_folder(pkts: &[PathBuf], dest: &Path) {
+        fs::create_dir_all(dest).unwrap();
+        for p in pkts {
+            fs::copy(p, dest.join(p.file_name().unwrap())).unwrap();
+        }
+        copy_named(&pkts[0], dest, "000-s0.mana");
+        forge_variant(&dest.join("000-s0.mana"), 1);
+        copy_named(&pkts[1], dest, "000-s1a.mana");
+        forge_variant(&dest.join("000-s1a.mana"), 2);
+        copy_named(&pkts[1], dest, "000-s1b.mana");
+        forge_variant(&dest.join("000-s1b.mana"), 3);
+        for (i, p) in pkts.iter().enumerate().skip(2) {
+            for j in 0..15u8 {
+                let name = format!("zzz-{i}-{j:02}.mana");
+                copy_named(p, dest, &name);
+                forge_variant(&dest.join(&name), j);
+            }
+        }
+    }
+
+    #[test]
+    fn trailing_duplicates_do_not_starve_mixed_copy_retry() {
+        let m = fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fountain-v1/mark.sg1"),
+        )
+        .unwrap();
+        let full = scratch("td-full");
+        deluge_fountain(&m, &full, 10).unwrap();
+        let files = rq_files(&full);
+        assert!(files.len() >= 16, "{}", files.len());
+        let folder = scratch("td-single");
+        write_trailing_dup_folder(&files, &folder);
+        let back = gather_fountain(&folder).unwrap();
+        assert_eq!(back, m);
+        let _ = fs::remove_dir_all(&full);
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn trailing_duplicates_pool_rebuilds_in_either_folder_order() {
+        let m = fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fountain-v1/mark.sg1"),
+        )
+        .unwrap();
+        let full = scratch("tdp-full");
+        deluge_fountain(&m, &full, 10).unwrap();
+        let files = rq_files(&full);
+        assert!(files.len() >= 16, "{}", files.len());
+        let p1 = scratch("tdp-1");
+        let p2 = scratch("tdp-2");
+        let poison = |dest: &Path, lead_a: usize, lead_b: usize, ids: std::ops::Range<usize>| {
+            for i in ids.clone() {
+                fs::copy(&files[i], dest.join(files[i].file_name().unwrap())).unwrap();
+            }
+            copy_named(&files[lead_a], dest, &format!("000-s{lead_a}.mana"));
+            forge_variant(&dest.join(format!("000-s{lead_a}.mana")), 1);
+            copy_named(&files[lead_b], dest, &format!("000-s{lead_b}a.mana"));
+            forge_variant(&dest.join(format!("000-s{lead_b}a.mana")), 2);
+            copy_named(&files[lead_b], dest, &format!("000-s{lead_b}b.mana"));
+            forge_variant(&dest.join(format!("000-s{lead_b}b.mana")), 3);
+            for i in ids {
+                if i == lead_a || i == lead_b {
+                    continue;
+                }
+                for j in 0..15u8 {
+                    let name = format!("zzz-{i}-{j:02}.mana");
+                    copy_named(&files[i], dest, &name);
+                    forge_variant(&dest.join(&name), j);
+                }
+            }
+        };
+        poison(&p1, 0, 1, 0..10);
+        poison(&p2, 6, 7, 6..16);
+        let (back, _) = gather_fountain_pool(&[p1.path(), p2.path()]).unwrap();
+        assert_eq!(back, m);
+        let (back, _) = gather_fountain_pool(&[p2.path(), p1.path()]).unwrap();
+        assert_eq!(back, m);
+        for d in [full, p1, p2] {
+            let _ = fs::remove_dir_all(&d);
+        }
+    }
+
+    fn write_split_leading_vs_trailing(files: &[PathBuf], p1: &Path, p2: &Path) {
+        copy_named(&files[0], p1, "000-s0.mana");
+        forge_variant(&p1.join("000-s0.mana"), 1);
+        copy_named(&files[1], p1, "000-s1a.mana");
+        forge_variant(&p1.join("000-s1a.mana"), 2);
+        copy_named(&files[1], p1, "000-s1b.mana");
+        forge_variant(&p1.join("000-s1b.mana"), 3);
+        for p in files.iter().skip(2) {
+            fs::copy(p, p1.join(p.file_name().unwrap())).unwrap();
+        }
+        fs::copy(&files[0], p2.join(files[0].file_name().unwrap())).unwrap();
+        fs::copy(&files[1], p2.join(files[1].file_name().unwrap())).unwrap();
+        for (i, p) in files.iter().enumerate().skip(2) {
+            for j in 0..15u8 {
+                let name = format!("zzz-{i}-{j:02}.mana");
+                copy_named(p, p2, &name);
+                forge_variant(&p2.join(&name), j);
+            }
+        }
+    }
+
+    #[test]
+    fn split_pool_leading_forgeries_rebuild_in_either_folder_order() {
+        let m = fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fountain-v1/mark.sg1"),
+        )
+        .unwrap();
+        for extra in [2u32, 10] {
+            let full = scratch(&format!("sl-full-{extra}"));
+            deluge_fountain(&m, &full, extra).unwrap();
+            let files = rq_files(&full);
+            let want = 6 + extra as usize;
+            assert!(files.len() >= want, "{}", files.len());
+            let p1 = scratch(&format!("sl-1-{extra}"));
+            let p2 = scratch(&format!("sl-2-{extra}"));
+            write_split_leading_vs_trailing(&files, &p1, &p2);
+            let (back, _) = gather_fountain_pool(&[p1.path(), p2.path()]).unwrap();
+            assert_eq!(back, m);
+            let (back, _) = gather_fountain_pool(&[p2.path(), p1.path()]).unwrap();
+            assert_eq!(back, m);
+            for d in [full, p1, p2] {
+                let _ = fs::remove_dir_all(&d);
+            }
+        }
+    }
+
+    fn write_single_leading_honest(files: &[PathBuf], dest: &Path, lead: usize) {
+        for p in files {
+            fs::copy(p, dest.join(p.file_name().unwrap())).unwrap();
+        }
+        for j in 0..lead {
+            let name = format!("000-s0-{j:02}.mana");
+            copy_named(&files[0], dest, &name);
+            forge_variant(&dest.join(&name), j as u8);
+        }
+        for (i, p) in files.iter().enumerate().skip(1) {
+            for j in 0..15u8 {
+                let name = format!("zzz-{i}-{j:02}.mana");
+                copy_named(p, dest, &name);
+                forge_variant(&dest.join(&name), j);
+            }
+        }
+    }
+
+    #[test]
+    fn single_symbol_honest_copy_behind_leading_forgeries_rebuilds() {
+        let m = fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fountain-v1/mark.sg1"),
+        )
+        .unwrap();
+        let full = scratch("slh-full");
+        deluge_fountain(&m, &full, 10).unwrap();
+        let files = rq_files(&full);
+        assert!(files.len() >= 16, "{}", files.len());
+        for lead in [2usize, 5, 15] {
+            let folder = scratch(&format!("slh-{lead}"));
+            write_single_leading_honest(&files, &folder, lead);
+            let back = gather_fountain(&folder).unwrap();
+            assert_eq!(back, m, "L={lead}");
+            let _ = fs::remove_dir_all(&folder);
+        }
+        let _ = fs::remove_dir_all(&full);
+    }
+
+    fn mixed_rank(lens: &[usize], want: &[usize]) -> usize {
+        mixed_copy_choices(lens, MAX_DECODE_ATTEMPTS)
+            .iter()
+            .position(|v| v == want)
+            .unwrap_or(usize::MAX)
+    }
+
+    #[test]
+    fn mixed_copy_choice_ranks_stay_inside_the_attempt_budget() {
+        // Single-folder uniform pass uses 16 attempts, so mixed rank must be < 112.
+        let trail16 = {
+            let mut lens = vec![16usize; 16];
+            lens[0] = 2;
+            lens[1] = 3;
+            lens
+        };
+        let trail36 = {
+            let mut lens = vec![16usize; 36];
+            lens[0] = 2;
+            lens[1] = 3;
+            lens
+        };
+        let mut want_pair = vec![0usize; 16];
+        want_pair[0] = 1;
+        want_pair[1] = 2;
+        let rank_pair16 = mixed_rank(&trail16, &want_pair);
+        let mut want_pair36 = vec![0usize; 36];
+        want_pair36[0] = 1;
+        want_pair36[1] = 2;
+        let rank_pair36 = mixed_rank(&trail36, &want_pair36);
+
+        let mut ranks_lead = Vec::new();
+        for lead in [1usize, 2, 3, 5, 15] {
+            let mut lens = vec![16usize; 16];
+            lens[0] = lead + 1;
+            let mut want = vec![0usize; 16];
+            want[0] = lead;
+            ranks_lead.push((lead, mixed_rank(&lens, &want)));
+        }
+        let mut lens36 = vec![16usize; 36];
+        lens36[0] = 16;
+        let mut want36 = vec![0usize; 36];
+        want36[0] = 15;
+        let rank_lead36 = mixed_rank(&lens36, &want36);
+
+        // Last symbol at copy index 1, 36 duplicated symbols.
+        let lens_last = vec![16usize; 36];
+        let mut want_last = vec![0usize; 36];
+        want_last[35] = 1;
+        let rank_last = mixed_rank(&lens_last, &want_last);
+
+        eprintln!(
+            "mixed ranks: trail16 pair={rank_pair16} trail36 pair={rank_pair36} lead={ranks_lead:?} lead36 L=15 rank={rank_lead36} last-sym idx1={rank_last}"
+        );
+        assert!(rank_pair16 < 112, "trail16 pair rank {rank_pair16}");
+        assert!(rank_pair36 < 112, "trail36 pair rank {rank_pair36}");
+        for (lead, rank) in &ranks_lead {
+            assert!(*rank < 112, "L={lead} rank {rank}");
+        }
+        assert!(rank_lead36 < 112, "36-symbol L=15 rank {rank_lead36}");
+        assert!(rank_last < 112, "last symbol copy index 1 rank {rank_last}");
+        // Stream B reaches (sym 0: 1, sym 1: 2) within a handful of mixed vectors.
+        assert!(rank_pair16 < 12, "trail16 pair rank {rank_pair16}");
+        assert!(rank_pair36 < 12, "trail36 pair rank {rank_pair36}");
+        // Stream A reaches symbol 0 at copy index 15 within ~45 mixed vectors.
+        assert!(
+            ranks_lead.iter().any(|(l, r)| *l == 15 && *r < 50),
+            "L=15 ranks {ranks_lead:?}"
+        );
     }
 }

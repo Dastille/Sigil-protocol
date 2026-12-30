@@ -11,6 +11,13 @@
   (`no_exclude_and_no_sigilignore_packs_as_before`). `**/*.bak` now matches `*.bak` at
   every depth (`double_star_forms`).
 
+- `sigil gather` can pool Channel packets (and pieces) from several folders or files:
+  extra positional paths and `--sources FILE` (newline-separated, `#` comments and blank
+  lines ignored). A missing, empty, unreadable, or junk source is skipped; valid packets
+  from the rest are pooled and the rebuilt `.sg1` is still checked against the object
+  SHA-256. Single-input `sigil gather INPUT -o OUT` is unchanged. `--report` and `--partial`
+  work across the pool.
+
 - Combined repair, the new default for `sigil seal` of a single file of 1 MiB or more: the
   parts carry no repair pieces and the whole pack is wrapped in two Reed–Solomon codes, one
   inside every 512-byte block (fixes scattered bit rot in place) and one long code across the

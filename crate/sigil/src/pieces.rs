@@ -348,6 +348,13 @@ fn read_candidate(path: &Path, file: String) -> Result<Option<Candidate>> {
 fn scan_dirs(dirs: &[&Path]) -> Result<ScanResult> {
     let mut cands: Vec<Candidate> = Vec::new();
     for dir in dirs {
+        crate::repair_ctl::check()?;
+        if dir.is_file() {
+            if let Some(c) = read_candidate(dir, dir.display().to_string())? {
+                cands.push(c);
+            }
+            continue;
+        }
         let rd = match fs::read_dir(dir) {
             Ok(rd) => rd,
             Err(_) => continue,
@@ -1028,7 +1035,103 @@ pub fn gather(dir: &Path) -> Result<Vec<u8>> {
     gather_dirs(&[dir])
 }
 
-/// Rebuild a healthy .sg1 from pieces spread across several folders.
+/// Per-source read outcome for a piece pool.
+///
+/// A missing or unreadable folder is skipped. A readable folder or piece file that
+/// holds at least one `.sgp` file is counted as used.
+pub fn piece_pool_outcomes(dirs: &[&Path]) -> Vec<crate::SourceOutcome> {
+    let mut out = Vec::with_capacity(dirs.len());
+    for dir in dirs {
+        let path = (*dir).to_path_buf();
+        match fs::metadata(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                out.push(crate::SourceOutcome {
+                    path,
+                    used: false,
+                    packets_accepted: 0,
+                    packets_rejected: 0,
+                    error_if_skipped: Some("not found".into()),
+                });
+            }
+            Err(e) => {
+                out.push(crate::SourceOutcome {
+                    path,
+                    used: false,
+                    packets_accepted: 0,
+                    packets_rejected: 0,
+                    error_if_skipped: Some(format!("unreadable ({e})")),
+                });
+            }
+            Ok(meta) if meta.is_file() => {
+                let used = dir
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|x| x == "sgp")
+                    && fs::read(dir).is_ok();
+                out.push(crate::SourceOutcome {
+                    path,
+                    used,
+                    packets_accepted: usize::from(used),
+                    packets_rejected: usize::from(!used),
+                    error_if_skipped: if used {
+                        None
+                    } else {
+                        Some("not a readable piece file".into())
+                    },
+                });
+            }
+            Ok(meta) if meta.is_dir() => match fs::read_dir(dir) {
+                Err(e) => {
+                    out.push(crate::SourceOutcome {
+                        path,
+                        used: false,
+                        packets_accepted: 0,
+                        packets_rejected: 0,
+                        error_if_skipped: Some(format!("unreadable ({e})")),
+                    });
+                }
+                Ok(rd) => {
+                    let mut n = 0usize;
+                    for ent in rd.flatten() {
+                        if ent
+                            .path()
+                            .extension()
+                            .and_then(|x| x.to_str())
+                            .is_some_and(|x| x == "sgp")
+                        {
+                            n += 1;
+                        }
+                    }
+                    let used = n > 0;
+                    out.push(crate::SourceOutcome {
+                        path,
+                        used,
+                        packets_accepted: n,
+                        packets_rejected: 0,
+                        error_if_skipped: if used {
+                            None
+                        } else {
+                            Some("no pieces here".into())
+                        },
+                    });
+                }
+            },
+            Ok(_) => {
+                out.push(crate::SourceOutcome {
+                    path,
+                    used: false,
+                    packets_accepted: 0,
+                    packets_rejected: 0,
+                    error_if_skipped: Some("not a file or folder".into()),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Rebuild a healthy .sg1 from pieces spread across several folders or piece files.
+/// A missing or unreadable folder is skipped; pieces from the rest are pooled.
 pub fn gather_dirs(dirs: &[&Path]) -> Result<Vec<u8>> {
     let (shards, k, n, map, _parts) = scan_dirs(dirs)?;
     let (h, _, _) = locate_header(&map)?;
@@ -1491,5 +1594,37 @@ mod scan_tests {
             crate::unseal(&back, None).unwrap(),
             crate::unseal(&file, None).unwrap()
         );
+    }
+
+    /// An unreadable piece folder is skipped, not treated as a used source.
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_piece_folder_is_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+        let file = mark(5);
+        let ta = tmp("pread-a");
+        let tb = tmp("pread-b");
+        let tu = tmp("pread-u");
+        let (a, b, unread) = (
+            ta.path().to_path_buf(),
+            tb.path().to_path_buf(),
+            tu.path().to_path_buf(),
+        );
+        scatter(&file, &a).unwrap();
+        scatter(&file, &b).unwrap();
+        scatter(&file, &unread).unwrap();
+        fs::set_permissions(&unread, fs::Permissions::from_mode(0o000)).unwrap();
+        let outcomes = piece_pool_outcomes(&[unread.as_path(), a.as_path(), b.as_path()]);
+        let _ = fs::set_permissions(&unread, fs::Permissions::from_mode(0o700));
+        assert_eq!(outcomes.len(), 3);
+        assert!(!outcomes[0].used, "{outcomes:?}");
+        assert!(
+            outcomes[0]
+                .error_if_skipped
+                .as_deref()
+                .is_some_and(|w| w.contains("unreadable") || w.contains("Permission")),
+            "{outcomes:?}"
+        );
+        assert!(outcomes[1].used && outcomes[2].used, "{outcomes:?}");
     }
 }

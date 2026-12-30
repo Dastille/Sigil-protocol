@@ -183,9 +183,11 @@ pub use folder::{
 };
 pub use fountain::{
     deluge_answer_report, deluge_fountain, deluge_fountain_opts, deluge_fountain_report,
-    fountain_progress, gather_fountain, gather_fountain_report, is_fountain_dir,
-    mixed_complete_mana_error, parse_report_for, receiver_report, DelugeReport, FountainProgress,
-    FountainReport, MAX_ESI, NAK_MAGIC,
+    fountain_progress, fountain_progress_pool, gather_fountain, gather_fountain_pool,
+    gather_fountain_report, is_fountain_dir, is_fountain_path, is_packet_file,
+    mixed_complete_mana_error, parse_report_for, receiver_report, receiver_report_pool,
+    DelugeReport, FountainPool, FountainProgress, FountainReport, SourceOutcome, MAX_ESI,
+    NAK_MAGIC,
 };
 pub use header::{
     locate_header, read_header, write_header, Header, HEADER_SIZE, KEYSTONE_SPAN,
@@ -215,7 +217,7 @@ pub use open::{run_open, run_open_keys};
 pub use packhead::HeadSource;
 pub use pieces::{
     deluge as deluge_pieces, deluge_force as deluge_pieces_force, gather as gather_pieces,
-    gather_dirs as gather_piece_dirs, mend_bytes, mend_bytes_ex, mend_copies,
+    gather_dirs as gather_piece_dirs, mend_bytes, mend_bytes_ex, mend_copies, piece_pool_outcomes,
     scatter as scatter_pieces, scatter_force as scatter_pieces_force, tally as tally_pieces,
     vessel_present, write_vessel, CopiesMend, VESSEL,
 };
