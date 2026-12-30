@@ -100,9 +100,15 @@ ESIs 0..K-1 of a block are its source symbols, K and up are repair symbols (sect
   source-priority copies, mixed copy positions, and reversed or rotated source orders, within 16
   copies per symbol and 128 decode attempts. That attempt cap is finite, so not every combination
   inside those 16 copies is tried.
-  When the intended pool is still short, a complete valid Channel set for a different object can
-  be written, the same as a single-folder gather. Two complete different objects are refused.
-  An honest complete pool is kept when a foreign source is also present.
+  Pooled gather counts, across all sources, how many distinct files have at least as many
+  distinct packets as they need. When that count is two or more, pooled gather and pooled
+  `gather --report` refuse with exit 2 and write nothing, the same rule a single folder uses.
+  The count does not depend on decoding, because exactly k symbols can fail to decode; before,
+  pooled gather could then write the other file with exit 0. When only one file reaches its
+  needed count, that file is rebuilt if it decodes. A stray packet of another file, below that
+  file's needed count, is skipped and does not block the rebuild.
+  The pooled refusal names the files found in each source (up to 10 sources), so the
+  unwanted sources can be dropped.
 
 ## Not claimed here
 

@@ -1977,6 +1977,57 @@ fn short_have(e: &crate::Error) -> u32 {
         .unwrap_or(0)
 }
 
+/// Number of distinct files whose packets, pooled across `parsed`, reach that
+/// file's needed count. Counted, not decoded: exactly k symbols can fail to decode.
+fn pool_complete_file_count(parsed: &[PoolPacket]) -> usize {
+    let dummy: Vec<(PathBuf, Parsed)> = parsed
+        .iter()
+        .map(|x| {
+            (
+                x.path.clone(),
+                Parsed {
+                    cfg: x.parsed.cfg,
+                    object: x.parsed.object,
+                    pkt: x.parsed.pkt.clone(),
+                },
+            )
+        })
+        .collect();
+    complete_file_count(&dummy)
+}
+
+/// The mixed-file refusal, naming which sources hold packets of which file, so
+/// the user can drop the unwanted sources and gather the rest.
+fn pool_mixed_err(n: usize, sources: &[&Path], parsed: &[PoolPacket]) -> crate::Error {
+    const MAX_LISTED: usize = 10;
+    let mut by_source: BTreeMap<usize, std::collections::BTreeSet<String>> = BTreeMap::new();
+    for x in parsed {
+        let id = match &x.parsed.object {
+            Some(o) => format!("file {}", obj_prefix(o)),
+            None => "old v1 packets".to_string(),
+        };
+        by_source.entry(x.source).or_default().insert(id);
+    }
+    let mut listed: Vec<String> = by_source
+        .iter()
+        .take(MAX_LISTED)
+        .filter_map(|(i, ids)| {
+            sources.get(*i).map(|src| {
+                let ids = ids.iter().cloned().collect::<Vec<_>>().join(", ");
+                format!("{}: {ids}", src.display())
+            })
+        })
+        .collect();
+    if by_source.len() > MAX_LISTED {
+        listed.push(format!("{} more sources", by_source.len() - MAX_LISTED));
+    }
+    let crate::Error::Msg(base) = mixed_complete_err(n);
+    err(format!(
+        "{base}. Files in each source: {}. Drop the sources of the files you do not want and gather the rest",
+        listed.join("; ")
+    ))
+}
+
 /// Pool Channel packets from several folders or files and rebuild the `.sg1`.
 ///
 /// A missing, empty, unreadable, or junk-only source is skipped; valid packets from
@@ -2026,6 +2077,12 @@ pub fn gather_fountain_pool(sources: &[&Path]) -> Result<(Vec<u8>, FountainPool)
                 skipped.join("; ")
             )
         }));
+    }
+    // Same rule as a single folder: when the pooled packets hold enough for more
+    // than one file, refuse instead of writing whichever file happens to decode.
+    let complete = pool_complete_file_count(&parsed);
+    if complete >= 2 {
+        return Err(pool_mixed_err(complete, sources, &parsed));
     }
     let keys = object_keys(&parsed);
     let mut wins: Vec<PoolWin> = Vec::new();
@@ -2103,7 +2160,7 @@ pub fn gather_fountain_pool(sources: &[&Path]) -> Result<(Vec<u8>, FountainPool)
     }
     wins.sort_by(|a, b| b.held.cmp(&a.held).then(b.packets.cmp(&a.packets)));
     if wins.len() >= 2 && wins[0].held == wins[1].held && wins[0].chosen != wins[1].chosen {
-        return Err(mixed_complete_err(wins.len()));
+        return Err(pool_mixed_err(wins.len(), sources, &parsed));
     }
     let win = wins.remove(0);
     fill_outcomes(
@@ -2328,6 +2385,10 @@ pub fn receiver_report_pool(sources: &[&Path]) -> Result<String> {
         return receiver_report(sources[0]);
     }
     let (c, _) = pool_collected(sources)?;
+    if c.complete >= 2 {
+        let (parsed, _, _) = read_pool_sources(sources)?;
+        return Err(pool_mixed_err(c.complete, sources, &parsed));
+    }
     let Some(obj) = c.chosen.1 else {
         return Err(err(
             "these are old v1 packets (no object id); --report needs mana from a current `deluge --channel`",

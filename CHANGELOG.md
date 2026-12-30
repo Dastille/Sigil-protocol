@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed
+
+- `sigil gather` with several sources no longer writes a different file when the
+  packets of the file held by the honest sources do not decode. When the pooled
+  packets hold enough packets for more than one file, pooled gather and pooled
+  `gather --report` now refuse with exit 2 and write nothing, the same rule a
+  single folder already used. One stray packet of another file is still skipped.
+  The refusal names the files found in each source (up to 10 sources), using the
+  same file id as `gather --report`.
+  No `.sg1` format or default change.
+
 ### Commands
 
 - `sigil seal DIR` (and `inscribe`) accepts repeatable `--exclude PATTERN` and reads
