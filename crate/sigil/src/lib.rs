@@ -241,7 +241,10 @@ pub use vault::{
     commit_signed as vault_commit_signed, format_access as vault_format_access,
     AccessChange as VaultAccessChange, AccessReport as VaultAccessReport,
 };
-pub use vault::{check_limits as vault_check_limits, LimitScope as VaultLimitScope};
+pub use vault::{
+    check_limits as vault_check_limits, check_limits_readonly as vault_check_limits_readonly,
+    LimitScope as VaultLimitScope,
+};
 pub use vault::{
     cold_here as vault_cold_here, commit_ex as vault_commit_ex,
     commit_from_export_ex as vault_commit_from_export_ex, export as vault_export,
@@ -249,8 +252,8 @@ pub use vault::{
     remove_version as vault_remove_version, restore_ex as vault_restore_ex,
     restore_mine as vault_restore_mine, set_recipients as vault_set_recipients,
     track_ex as vault_track_ex, track_shared as vault_track_shared,
-    tree_digest as vault_tree_digest, ChartKind as VaultChartKind,
-    RemoveVersionReport as VaultRemoveVersionReport,
+    track_shared_rights as vault_track_shared_rights, tree_digest as vault_tree_digest,
+    ChartKind as VaultChartKind, RemoveVersionReport as VaultRemoveVersionReport,
 };
 pub use vault::{
     commit as vault_commit, commit_from_export as vault_commit_from_export,
@@ -260,11 +263,12 @@ pub use vault::{
     list_versions as vault_list_versions,
     maybe_prune_after_commit as vault_maybe_prune_after_commit, prune as vault_prune,
     prune_with as vault_prune_with, restore as vault_restore, set_retention as vault_set_retention,
-    status as vault_status, track as vault_track, vault_dir_for, CommitReport as VaultCommitReport,
-    DirtyMeta as VaultDirtyMeta, Drift as VaultDrift, PruneReport as VaultPruneReport,
-    RestoreReport as VaultRestoreReport, RetentionPolicy as VaultRetention,
-    StatusReport as VaultStatusReport, TrackReport as VaultTrackReport, CHART_NAME as VAULT_CHART,
-    DIRTY_NAME as VAULT_DIRTY, VAULT_SUFFIX,
+    status as vault_status, status_keys as vault_status_keys, track as vault_track, vault_dir_for,
+    CommitReport as VaultCommitReport, DirtyMeta as VaultDirtyMeta, Drift as VaultDrift,
+    PruneReport as VaultPruneReport, RestoreReport as VaultRestoreReport,
+    RetentionPolicy as VaultRetention, StatusReport as VaultStatusReport,
+    TrackReport as VaultTrackReport, CHART_NAME as VAULT_CHART, DIRTY_NAME as VAULT_DIRTY,
+    VAULT_SUFFIX,
 };
 pub use work::{
     check_pack_headers, check_pack_label, choose_overture, even_chunk, index_pack, index_pack_keys,

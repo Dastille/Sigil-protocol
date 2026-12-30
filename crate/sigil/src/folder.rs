@@ -1003,7 +1003,7 @@ fn write_v1<W: Write>(
 }
 
 /// Every distinct key in `recipients` and `readers_for` (the folder list's readers).
-fn all_readers(
+pub(crate) fn all_readers(
     recipients: &[PublicIdentity],
     readers_for: &[(String, PublicIdentity)],
 ) -> Vec<PublicIdentity> {
@@ -1025,7 +1025,7 @@ pub(crate) fn covers(path: &str, rel: &str) -> bool {
 
 /// The keys one member is sealed to: every `recipients` key, plus each `readers_for`
 /// key whose path covers it (no key twice).
-fn readers_of(
+pub(crate) fn readers_of(
     rel: &str,
     recipients: &[PublicIdentity],
     readers_for: &[(String, PublicIdentity)],

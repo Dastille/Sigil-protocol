@@ -198,6 +198,9 @@ pub struct Chart {
     /// The vault has write rights (a signed `ACCESS` list beside the CHART), and the
     /// CHART matched it when loaded. See [`crate::access`].
     pub signed: bool,
+    /// Sealed shared-file vault tracked with `--no-write-rights`. False for every other
+    /// vault, so their status and version text is unchanged.
+    pub write_rights_off: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -218,6 +221,8 @@ pub struct StatusReport {
     pub live_digest: Option<[u8; 32]>,
     pub tip_digest: Option<[u8; 32]>,
     pub tip_size: Option<u64>,
+    /// Sealed shared-file vault tracked with `--no-write-rights`.
+    pub write_rights_off: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -795,15 +800,16 @@ fn load_chart_unchecked(vault_dir: &Path) -> Result<Chart> {
         plain_ok: plain_ok && recipients.is_empty(),
         recipients,
         signed: false,
+        write_rights_off: false,
     })
 }
 
 /// CHART token for one recipient: `<x25519 hex>.<ed25519 hex>` (public halves only).
-fn recipient_token(r: &PublicIdentity) -> String {
+pub(crate) fn recipient_token(r: &PublicIdentity) -> String {
     format!("{}.{}", hex::encode(r.x25519_pk), hex::encode(r.ed25519_pk))
 }
 
-fn parse_recipient_token(s: &str) -> Result<PublicIdentity> {
+pub(crate) fn parse_recipient_token(s: &str) -> Result<PublicIdentity> {
     let (x, e) = s.split_once('.').unwrap_or((s, ""));
     let x =
         parse_hex32(x).map_err(|_| crate::Error::Msg(format!("bad CHART to= recipient: {s}")))?;
@@ -1260,9 +1266,38 @@ pub fn check_limits(
     wards: &[(String, String)],
     then: &str,
 ) -> Result<()> {
+    crate::shared::reject_unknown(path)?;
     if crate::shared::detect(path).is_some() {
-        return crate::shared::check_limits(path, scope, then);
+        return crate::shared::check_limits(path, scope, then, identities);
     }
+    check_limits_default(path, scope, pass, identities, wards, then)
+}
+
+/// Like [`check_limits`], but a shared-file vault reports a repairable list and writes
+/// nothing. Used by `vault status` and `vault versions`.
+pub fn check_limits_readonly(
+    path: &Path,
+    scope: LimitScope,
+    pass: Option<&str>,
+    identities: &[Identity],
+    wards: &[(String, String)],
+    then: &str,
+) -> Result<()> {
+    crate::shared::reject_unknown(path)?;
+    if crate::shared::detect(path).is_some() {
+        return crate::shared::check_limits_readonly(path, scope, then, identities);
+    }
+    check_limits_default(path, scope, pass, identities, wards, then)
+}
+
+fn check_limits_default(
+    path: &Path,
+    scope: LimitScope,
+    pass: Option<&str>,
+    identities: &[Identity],
+    wards: &[(String, String)],
+    then: &str,
+) -> Result<()> {
     let (_live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
         return Ok(());
@@ -1314,6 +1349,16 @@ pub fn restore_mine(
     wards: &[(String, String)],
     out: &Path,
 ) -> Result<(u32, u32, Vec<String>)> {
+    crate::shared::reject_unknown(path)?;
+    if shared_is_sealed(path) {
+        if pass.is_some() || !wards.is_empty() {
+            return Err(crate::Error::Msg(
+                "vault restore --mine is not available for a shared-file vault with readers yet"
+                    .into(),
+            ));
+        }
+        return crate::shared::restore_mine(path, version, identities, out);
+    }
     crate::shared::refuse_if_shared(path, "vault restore --mine")?;
     let (_live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
@@ -1430,6 +1475,7 @@ pub fn track_ex(
         recipients: dedup_recipients(recipients),
         plain_ok: false,
         signed: false,
+        write_rights_off: false,
     };
     write_chart(&chart)?;
     Ok(TrackReport {
@@ -1497,6 +1543,7 @@ fn track_dir(
         recipients: dedup_recipients(recipients),
         plain_ok: false,
         signed: false,
+        write_rights_off: false,
     };
     write_chart(&chart)?;
     Ok(TrackReport {
@@ -1694,8 +1741,15 @@ fn seal_version(
 
 /// Drift of live vs tip true-name.
 pub fn status(path: &Path) -> Result<StatusReport> {
+    status_keys(path, &[])
+}
+
+/// Like [`status`]. A sealed shared-file vault opens its tip list with `identities` and
+/// reports only keyed digests. Other vaults ignore `identities`.
+pub fn status_keys(path: &Path, identities: &[Identity]) -> Result<StatusReport> {
+    crate::shared::reject_unknown(path)?;
     if crate::shared::detect(path).is_some() {
-        return crate::shared::status(path);
+        return crate::shared::status_keys(path, identities);
     }
     let (live, vault_dir) = resolve_paths(path)?;
     if !vault_dir.join(CHART_NAME).is_file() {
@@ -1707,6 +1761,7 @@ pub fn status(path: &Path) -> Result<StatusReport> {
             live_digest: None,
             tip_digest: None,
             tip_size: None,
+            write_rights_off: false,
         });
     }
     let chart = load_chart(&vault_dir)?;
@@ -1722,6 +1777,7 @@ pub fn status(path: &Path) -> Result<StatusReport> {
                 live_digest: None,
                 tip_digest: None,
                 tip_size: None,
+                write_rights_off: false,
             });
         }
     };
@@ -1735,6 +1791,7 @@ pub fn status(path: &Path) -> Result<StatusReport> {
             live_digest: None,
             tip_digest: Some(tip_entry.digest),
             tip_size: Some(tip_entry.size),
+            write_rights_off: false,
         });
     }
     let live_present = match chart.kind {
@@ -1750,6 +1807,7 @@ pub fn status(path: &Path) -> Result<StatusReport> {
             live_digest: None,
             tip_digest: Some(tip_entry.digest),
             tip_size: Some(tip_entry.size),
+            write_rights_off: false,
         });
     }
     let live_digest = match chart.kind {
@@ -1769,6 +1827,7 @@ pub fn status(path: &Path) -> Result<StatusReport> {
         live_digest: Some(live_digest),
         tip_digest: Some(tip_entry.digest),
         tip_size: Some(tip_entry.size),
+        write_rights_off: false,
     })
 }
 
@@ -1807,7 +1866,15 @@ pub fn commit_signed(
     wards: &[(String, String)],
     signer: Option<&Identity>,
 ) -> Result<CommitReport> {
+    crate::shared::reject_unknown(path)?;
     if crate::shared::detect(path).is_some() {
+        if shared_is_sealed(path) && (pass.is_some() || !recipients.is_empty() || !wards.is_empty())
+        {
+            return Err(crate::Error::Msg(
+                "--pass, --to and --ward are not available for a shared-file vault with readers yet"
+                    .into(),
+            ));
+        }
         shared_options_ok(mode, pass, recipients, wards)?;
         return crate::shared::commit_signed(path, force, signer);
     }
@@ -2313,6 +2380,7 @@ fn read_export_payload(export_dir: &Path) -> Result<Vec<u8>> {
 
 /// List versions from the chart (full retention).
 pub fn list_versions(path: &Path) -> Result<Chart> {
+    crate::shared::reject_unknown(path)?;
     if crate::shared::detect(path).is_some() {
         return crate::shared::versions(path);
     }
@@ -2357,8 +2425,19 @@ pub fn restore_ex(
     wards: &[(String, String)],
     force: bool,
 ) -> Result<RestoreReport> {
+    crate::shared::reject_unknown(path)?;
     if crate::shared::detect(path).is_some() {
-        shared_options_ok(Mode::Reflection, pass, &[], wards)?;
+        if pass.is_some() || !wards.is_empty() {
+            if shared_is_sealed(path) {
+                return Err(crate::Error::Msg(
+                    "--pass and --ward are not available for a shared-file vault with readers yet"
+                        .into(),
+                ));
+            }
+            return Err(crate::Error::Msg(
+                "a shared-file vault cannot be locked yet (no --pass, --to or --ward); use a vault in the default layout for locked versions".into(),
+            ));
+        }
         return crate::shared::restore_keys(path, version, force, identities);
     }
     let (live, vault_dir) = resolve_paths(path)?;
@@ -2967,8 +3046,13 @@ pub fn maybe_prune_after_commit(
     Ok(Some(prune_with(path, keep, cold, force_drop)?))
 }
 
+fn shared_is_sealed(path: &Path) -> bool {
+    crate::shared::detect(path).is_some_and(|(_, dir)| crate::shared::is_sealed_codex(&dir))
+}
+
 /// Options a shared-file vault cannot take yet: locking (`--pass`, `--to`, `--ward`) and
-/// modes other than Reflection.
+/// modes other than Reflection. `track --shared --to` does not use this: `--to` there
+/// opts into the sealed layout.
 fn shared_options_ok(
     mode: Mode,
     pass: Option<&str>,
@@ -2989,6 +3073,36 @@ fn shared_options_ok(
 }
 
 /// Start a shared-file vault for the folder `live` (opt-in layout; see `docs/SHARED-VAULT.md`).
+fn track_shared_checked(
+    live: &Path,
+    mode: Mode,
+    pass: Option<&str>,
+    recipients: &[PublicIdentity],
+    wards: &[(String, String)],
+) -> Result<()> {
+    crate::shared::reject_unknown(live)?;
+    if pass.is_some() || !wards.is_empty() {
+        let msg = if !recipients.is_empty() {
+            "--pass and --ward are not available for a shared-file vault with readers yet"
+        } else {
+            "a shared-file vault cannot be locked yet (no --pass, --to or --ward); use a vault in the default layout for locked versions"
+        };
+        return Err(crate::Error::Msg(msg.into()));
+    }
+    if mode != Mode::Reflection {
+        return Err(crate::Error::Msg(
+            "a shared-file vault stores Reflection seals only (leave out --mode)".into(),
+        ));
+    }
+    if vault_dir_for(live).join(CHART_NAME).is_file() {
+        return Err(crate::Error::Msg(format!(
+            "already tracked in the default layout ({}); the layout of an existing vault does not change",
+            vault_dir_for(live).display()
+        )));
+    }
+    Ok(())
+}
+
 pub fn track_shared(
     live: &Path,
     mode: Mode,
@@ -2996,14 +3110,22 @@ pub fn track_shared(
     recipients: &[PublicIdentity],
     wards: &[(String, String)],
 ) -> Result<TrackReport> {
-    shared_options_ok(mode, pass, recipients, wards)?;
-    if vault_dir_for(live).join(CHART_NAME).is_file() {
-        return Err(crate::Error::Msg(format!(
-            "already tracked in the default layout ({}); the layout of an existing vault does not change",
-            vault_dir_for(live).display()
-        )));
-    }
-    crate::shared::track(live)
+    track_shared_checked(live, mode, pass, recipients, wards)?;
+    crate::shared::track_with(live, recipients)
+}
+
+/// Like [`track_shared`] for a sealed vault, with `id` the first admin and writer.
+/// Write rights are signed before the Codex is renamed into place.
+pub fn track_shared_rights(
+    live: &Path,
+    mode: Mode,
+    pass: Option<&str>,
+    recipients: &[PublicIdentity],
+    wards: &[(String, String)],
+    id: &crate::keys::Identity,
+) -> Result<TrackReport> {
+    track_shared_checked(live, mode, pass, recipients, wards)?;
+    crate::shared::track_with_rights(live, recipients, id)
 }
 
 /// Write one version (default: tip) as a standalone `.sg1` at `out`, which opens without
@@ -3014,6 +3136,7 @@ pub fn export(
     version: Option<u32>,
     out: &Path,
 ) -> Result<crate::shared::ExportReport> {
+    crate::shared::reject_unknown(path)?;
     if crate::shared::detect(path).is_some() {
         return crate::shared::export(path, version, out);
     }
@@ -3091,6 +3214,8 @@ pub enum AccessChange {
     LimitWriter(String, PublicIdentity),
     /// Take one path limit away (not the last one).
     UnlimitWriter(String, PublicIdentity),
+    /// Retire the sealed vault's name key. The next commit draws a new one.
+    RotateKey,
 }
 
 fn scopes_json(list: &[(String, [u8; 32])]) -> String {
@@ -3107,6 +3232,7 @@ fn scopes_json(list: &[(String, [u8; 32])]) -> String {
 }
 
 fn checked_chart(path: &Path) -> Result<Chart> {
+    crate::shared::reject_unknown(path)?;
     if crate::shared::detect(path).is_some() {
         return crate::shared::access_chart(path);
     }
@@ -3209,7 +3335,7 @@ pub fn access_start(path: &Path, id: &Identity) -> Result<AccessReport> {
     if crate::shared::is_shared_codex(&chart.vault_dir) {
         // Shared-file layout: each version is its list `lists/vN.sg1` (which names every
         // stored item by fingerprint); each list must open and match the chart first.
-        let files = crate::shared::list_files_to_vouch(path)?;
+        let files = crate::shared::list_files_to_vouch(path, std::slice::from_ref(id))?;
         let same = files.len() == chart.versions.len()
             && files
                 .iter()
@@ -3239,6 +3365,11 @@ pub fn access_start(path: &Path, id: &Identity) -> Result<AccessReport> {
     let (a, r) = crate::access::start(id, adopt)?;
     crate::access::check_chart(&r, &chart_versions(&chart), chart.tip)?;
     crate::access::write(&chart.vault_dir, &a)?;
+    if crate::shared::is_shared_codex(&chart.vault_dir) {
+        // ACCESS is written first. A crash after that write leaves both markers;
+        // load treats ACCESS as authoritative until the line is dropped.
+        crate::shared::clear_write_rights_off(&chart.vault_dir)?;
+    }
     Ok(report_of(
         &chart,
         Some(&r),
@@ -3276,6 +3407,7 @@ pub fn access_change(path: &Path, id: &Identity, changes: &[AccessChange]) -> Re
         ));
     };
     let shared = crate::shared::is_shared_codex(&chart.vault_dir);
+    let sealed = crate::shared::is_sealed_codex(&chart.vault_dir);
     let me = crate::access::signer_key(id);
     if !r.admins.contains(&me) {
         return Err(crate::Error::Msg(format!(
@@ -3313,7 +3445,7 @@ pub fn access_change(path: &Path, id: &Identity, changes: &[AccessChange]) -> Re
                 }
                 v
             }
-            AccessChange::AddReader(..) | AccessChange::RemoveReader(..) if shared => {
+            AccessChange::AddReader(..) | AccessChange::RemoveReader(..) if shared && !sealed => {
                 return Err(crate::Error::Msg(
                     "read scopes are not available for a shared-file vault yet; nothing was changed"
                         .into(),
@@ -3389,6 +3521,15 @@ pub fn access_change(path: &Path, id: &Identity, changes: &[AccessChange]) -> Re
             AccessChange::UnlimitWriter(p, k) => {
                 let p = p.trim().trim_start_matches("./").trim_end_matches('/');
                 vec![Op::UnlimitWriter(signing_half(k)?, p.to_string())]
+            }
+            AccessChange::RotateKey => {
+                if !sealed {
+                    return Err(crate::Error::Msg(
+                        "--rotate-key is only for a sealed shared-file vault; nothing was changed"
+                            .into(),
+                    ));
+                }
+                vec![Op::RotateKey]
             }
         };
         for op in ops {
@@ -3502,6 +3643,14 @@ impl AccessReport {
     }
 }
 
+fn write_rights_off_note(off: bool) -> &'static str {
+    if off {
+        "  write-rights=off"
+    } else {
+        ""
+    }
+}
+
 pub fn format_status(s: &StatusReport) -> String {
     let tip_d = s
         .tip_digest
@@ -3512,13 +3661,14 @@ pub fn format_status(s: &StatusReport) -> String {
         .map(|d| hex32(&d)[..12].to_string())
         .unwrap_or_else(|| "-".into());
     format!(
-        "vault {}  tip=v{}  drift={}  live={}  tip_digest={}  live_digest={}",
+        "vault {}  tip=v{}  drift={}  live={}  tip_digest={}  live_digest={}{}",
         s.live.display(),
         s.tip,
         s.drift.label(),
         s.live.display(),
         tip_d,
-        live_d
+        live_d,
+        write_rights_off_note(s.write_rights_off)
     )
 }
 
@@ -3530,7 +3680,12 @@ pub fn format_status_brief(s: &StatusReport) -> String {
         .file_name()
         .unwrap_or_else(|| s.live.as_os_str())
         .to_string_lossy();
-    format!("vault {name}  tip=v{}  drift={}", s.tip, s.drift.label())
+    format!(
+        "vault {name}  tip=v{}  drift={}{}",
+        s.tip,
+        s.drift.label(),
+        write_rights_off_note(s.write_rights_off)
+    )
 }
 
 pub fn format_versions(chart: &Chart) -> String {
@@ -3544,12 +3699,13 @@ pub fn format_versions(chart: &Chart) -> String {
         ""
     };
     let mut out = format!(
-        "vault {}  tip=v{}  versions={}  retention={}{}\n",
+        "vault {}  tip=v{}  versions={}  retention={}{}{}\n",
         chart.live.display(),
         chart.tip,
         chart.versions.len(),
         ret,
-        kind
+        kind,
+        write_rights_off_note(chart.write_rights_off)
     );
     for v in &chart.versions {
         let mark = if v.n == chart.tip { " *" } else { "" };
@@ -3585,6 +3741,7 @@ mod tests {
             live_digest: Some([0xab; 32]),
             tip_digest: Some([0xcd; 32]),
             tip_size: Some(12),
+            write_rights_off: false,
         };
         let brief = format_status_brief(&s);
         assert_eq!(brief, "vault notes.txt  tip=v2  drift=changed");
