@@ -33,19 +33,25 @@ fn rq(d: &Path) -> Vec<PathBuf> {
 }
 
 fn rain(d: &Path, extra: &str) {
+    rain_with(d, extra, false);
+}
+
+/// Rain with sequential symbol IDs: the first K packets are the source symbols,
+/// so exactly K packets always decode. Random symbol IDs sometimes do not decode
+/// from exactly K packets. Other tests keep using random IDs through `rain`.
+fn rain_sequential(d: &Path, extra: &str) {
+    rain_with(d, extra, true);
+}
+
+fn rain_with(d: &Path, extra: &str, sequential: bool) {
     let m = mark();
-    let o = sigil(
-        d,
-        &[
-            "deluge",
-            m.to_str().expect("p"),
-            "--channel",
-            "--extra",
-            extra,
-            "-o",
-            "rain",
-        ],
-    );
+    let m = m.to_str().expect("p");
+    let mut args = vec!["deluge", m, "--channel"];
+    if sequential {
+        args.push("--sequential");
+    }
+    args.extend_from_slice(&["--extra", extra, "-o", "rain"]);
+    let o = sigil(d, &args);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
@@ -72,9 +78,10 @@ fn json_line(o: &Output) -> String {
     line
 }
 
-/// Rain 8 packets (6 needed). Split into three folders of 3, 3 and 2.
+/// Rain 8 sequential packets (6 needed). Split into three folders of 3, 3 and 2.
+/// Folders `a` and `b` together hold exactly the 6 source symbols.
 fn three_partials(d: &Path) -> (PathBuf, PathBuf, PathBuf) {
-    rain(d, "2");
+    rain_sequential(d, "2");
     let rain_dir = d.join("rain");
     let a = d.join("a");
     let b = d.join("b");
@@ -1470,8 +1477,9 @@ fn reverse_order_pool_honest_copies_behind_trailing_forgeries_rebuild() {
 #[test]
 fn exact_needed_mixed_positions_with_trailing_duplicates_rebuild() {
     let d = scratch("trail-nk");
-    let pkts = rain_extra(&d, "0");
-    assert!(pkts.len() >= 6, "{}", pkts.len());
+    rain_sequential(&d, "0");
+    let pkts = rq(&d.join("rain"));
+    assert_eq!(pkts.len(), 6, "exactly the 6 needed packets");
     let folder = d.join("nk");
     fs::create_dir_all(&folder).expect("mkdir");
     for p in &pkts {
