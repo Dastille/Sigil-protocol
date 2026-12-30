@@ -1086,6 +1086,25 @@ enum Cmd {
     /// check, open and repair round trip in every mode and three refusals. Writes nothing.
     /// Exit 0 when every check passes, 1 otherwise.
     Selftest,
+    /// Prove an existing archive can be verified and, with a key, opened into a private
+    /// scratch folder. The archive is never changed. The scratch folder is always deleted.
+    /// Exit 0 on PASS, 1 on FAIL.
+    Drill {
+        /// The Sigil archive to drill (.sg1 seal, work pack, combined-repair file, or Tome)
+        input: PathBuf,
+        /// Read the passphrase from the first line of a file only you can read
+        #[arg(long = "pass-file", value_name = "PATH", conflicts_with = "key", value_parser = parse_pass_file)]
+        pass_file: Option<String>,
+        /// Key file (a Talisman) used instead of --pass-file
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// Write a dated receipt here. Refused if the path already exists
+        #[arg(long, value_name = "PATH")]
+        receipt: Option<PathBuf>,
+        /// Machine-readable result on stdout (one JSON line) on both pass and fail
+        #[arg(long)]
+        json: bool,
+    },
     /// Split a key file into shares: any NEED of them rebuild it, fewer reveal nothing.
     /// Works on any key file (an identity .sgk, a passphrase file, a raw key). Each share is a
     /// small private text file; give each one to a different person or place.
@@ -7233,6 +7252,39 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let wards = parse_wards(&ward, &ward_file, false)?;
             run_open_keys(&input, pass.as_deref(), &wards, &only, keep, &identities)
                 .map_err(|e| open_failure(&input, e.into()))?;
+        }
+        Cmd::Drill {
+            input,
+            pass_file,
+            key,
+            receipt,
+            json,
+        } => {
+            if json {
+                HUMAN_TO_STDERR.store(true, std::sync::atomic::Ordering::Relaxed);
+                sigil::set_human_to_stderr(true);
+            }
+            sigil::drill::install_interrupt_handler();
+            let report = sigil::drill::drill_path(
+                &input,
+                &sigil::drill::DrillOpts {
+                    pass: pass_file,
+                    key_file: key,
+                    receipt,
+                    json,
+                },
+            );
+            if json {
+                println!("{}", report.to_json());
+            } else {
+                print!("{}", report.to_text());
+            }
+            if !report.ok {
+                return Err(report
+                    .error
+                    .unwrap_or_else(|| "recovery drill FAILED".into())
+                    .into());
+            }
         }
         Cmd::Selftest => {
             let r = sigil::selftest::run();

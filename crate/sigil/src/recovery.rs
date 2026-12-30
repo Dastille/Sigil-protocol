@@ -421,6 +421,9 @@ fn assess_pack<S: Src>(src: &mut S, mode: MendMode, budget: &mut ProbeBudget) ->
         )));
     }
     for i in 0..l.stars.len() {
+        if crate::repair_ctl::should_stop() {
+            return worst;
+        }
         crate::tty_progress::check(u32::try_from(i + 1).unwrap_or(u32::MAX), total);
         let Ok(part) = l.read_star(src, i) else {
             return Condition::Unrecoverable(format!("part {} is cut off", i + 1));
