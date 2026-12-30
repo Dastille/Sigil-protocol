@@ -405,6 +405,7 @@ fn json_ctx(cmd: &Cmd) -> Option<(&'static str, Option<PathBuf>)> {
         Cmd::Mend {
             json: true, output, ..
         } => Some(("mend", output.clone())),
+        Cmd::Upgrade { json: true, .. } => Some(("upgrade", None)),
         Cmd::Scatter {
             json: true, output, ..
         } => Some(("scatter", Some(output.clone()))),
@@ -983,6 +984,42 @@ enum Cmd {
         /// One single Sigil file or large-file Sigil at a time
         #[arg(long, value_name = "MAPFILE", conflicts_with_all = ["scan", "hard_only", "more"])]
         bad_map: Option<PathBuf>,
+    },
+    /// Wrap an existing large-file work pack (`SGWK`) in combined repair (`SGDRWRAP`)
+    /// without a key or passphrase. Default output: `INPUT.upgraded.sg1`, placed
+    /// without replacing a file that is already there. Without `--repair`, prints a
+    /// no-op and writes nothing. Classic single `SGIL` seals are refused (they need
+    /// a reader change first).
+    Upgrade {
+        /// The existing `.sg1` work pack (plain or encrypted)
+        input: PathBuf,
+        /// Where to write the upgraded file. Default: `INPUT.upgraded.sg1`. Never
+        /// replaces an existing file. Conflicts with `--in-place`
+        #[arg(short, long, conflicts_with = "in_place")]
+        output: Option<PathBuf>,
+        /// Replace INPUT. With keep-old (the default), INPUT is moved to
+        /// `INPUT.prev-<short-id>` and the new file is then placed at INPUT; a
+        /// crash between those steps leaves the previous copy at the backup path.
+        /// `--no-keep-old` replaces INPUT with one rename. A symbolic-link INPUT
+        /// is replaced itself; the target is left untouched
+        #[arg(long, conflicts_with = "output")]
+        in_place: bool,
+        /// Repair layout to add. `combined` wraps the pack in `SGDRWRAP`. Without
+        /// this flag, upgrade is a no-op and writes nothing
+        #[arg(long, value_name = "LAYOUT")]
+        repair: Option<UpgradeRepairArg>,
+        /// With `--in-place`, keep the previous file as `INPUT.prev-<short-id>` (default)
+        #[arg(long, conflicts_with = "no_keep_old")]
+        keep_old: bool,
+        /// With `--in-place`, do not keep the previous file
+        #[arg(long = "no-keep-old", conflicts_with = "keep_old")]
+        no_keep_old: bool,
+        /// Verify the input and report what would change; write nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// Machine-readable result on stdout (one JSON line); human lines go to stderr
+        #[arg(long)]
+        json: bool,
     },
     /// Copy an existing Sigil with rsync, rclone, and/or wormhole.
     #[command(visible_alias = "send")]
@@ -2912,6 +2949,13 @@ enum SkyCmd {
     },
 }
 
+/// `--repair` layout for `sigil upgrade`.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum UpgradeRepairArg {
+    /// Wrap the work pack in combined repair (`SGDRWRAP`).
+    Combined,
+}
+
 #[derive(Copy, Clone, ValueEnum)]
 enum ModeArg {
     Glyph,
@@ -4358,7 +4402,8 @@ fn early_input(cmd: &Cmd) -> Option<Box<dyn std::error::Error>> {
         | Cmd::Dispatch { input, .. }
         | Cmd::Overture { input, .. }
         | Cmd::Sign { input, .. }
-        | Cmd::SealFolderNames { input, .. } => (vec![input], true),
+        | Cmd::SealFolderNames { input, .. }
+        | Cmd::Upgrade { input, .. } => (vec![input], true),
         Cmd::Mend { input, more, .. } => (std::iter::once(input).chain(more).collect(), true),
         _ => return None,
     };
@@ -4391,7 +4436,8 @@ fn read_input(cmd: &Cmd) -> Option<(PathBuf, bool)> {
         | Cmd::Dispatch { input, .. }
         | Cmd::Overture { input, .. }
         | Cmd::Sign { input, .. }
-        | Cmd::SealFolderNames { input, .. } => Some((input.clone(), true)),
+        | Cmd::SealFolderNames { input, .. }
+        | Cmd::Upgrade { input, .. } => Some((input.clone(), true)),
         Cmd::Mend { input, more, .. } => Some((input.clone(), more.is_empty())),
         _ => None,
     }
@@ -4511,6 +4557,10 @@ fn cli_command() -> clap::Command {
         ),
         ("scry", "Check a .sg1 or a vault Codex folder"),
         ("mend", "Repair a damaged Sigil into a new healthy copy"),
+        (
+            "upgrade",
+            "Wrap an existing work pack in combined repair (no key)",
+        ),
         (
             "open",
             "De-scribe to a temporary place, open it, delete it on Enter",
@@ -7368,6 +7418,74 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 soft_note = if used_soft { ", soft salvage" } else { "" }
             );
             mend_guidance(&output, used_soft, auto_soft, h.encrypted());
+        }
+        Cmd::Upgrade {
+            input,
+            output,
+            in_place,
+            repair,
+            keep_old: _,
+            no_keep_old,
+            dry_run,
+            json: _,
+        } => {
+            let opts = sigil::upgrade::UpgradeOpts {
+                output,
+                in_place,
+                repair: repair.map(|r| match r {
+                    UpgradeRepairArg::Combined => sigil::upgrade::Repair::Combined,
+                }),
+                keep_old: !no_keep_old,
+                dry_run,
+            };
+            let rep = sigil::upgrade::upgrade_path(&input, &opts)?;
+            json_extra(&format!(
+                ",\"class\":{},\"key_needed\":{},\"input_layout\":{},\"target_layout\":{},\"wrote\":{},\"noop\":{},\"dry_run\":{},\"detached_sig\":{}",
+                jq(rep.class),
+                rep.key_needed,
+                jq(&rep.input_layout),
+                jq(&rep.target_layout),
+                rep.wrote,
+                rep.noop,
+                rep.dry_run,
+                rep.detached_sig
+            ));
+            if let Some(out) = &rep.output {
+                json_extra(&format!(",\"output\":{}", jq(&out.to_string_lossy())));
+                if let Ok(m) = fs::metadata(out) {
+                    if m.is_file() {
+                        json_extra(&format!(",\"output_bytes\":{}", m.len()));
+                    }
+                }
+                json_extra(&format!(
+                    ",\"planned_output\":{}",
+                    jq(&out.to_string_lossy())
+                ));
+            } else {
+                json_extra(",\"output\":null");
+            }
+            if let Some(sha) = rep.payload_sha256 {
+                json_extra(&format!(",\"payload_sha256\":{}", jq(&hex32(&sha))));
+            }
+            if let Some(b) = &rep.backup {
+                json_extra(&format!(",\"backup\":{}", jq(&b.to_string_lossy())));
+            }
+            if let Some(w) = &rep.warning {
+                json_extra(&format!(",\"warning\":{}", jq(w)));
+            }
+            if !rep.warnings.is_empty() {
+                let listed = rep
+                    .warnings
+                    .iter()
+                    .map(|w| jq(w))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                json_extra(&format!(",\"warnings\":[{listed}]"));
+                for w in &rep.warnings {
+                    eprintln!("warning: {}", sigil::shown::line(w));
+                }
+            }
+            say!("{}", rep.message);
         }
         Cmd::Dispatch {
             input,

@@ -131,6 +131,8 @@ mod showing_tmp;
 mod soft_ratchet;
 mod staging;
 mod tome_guard;
+/// Class (i) key-free upgrade of an `SGWK` work pack to combined repair.
+pub mod upgrade;
 mod vault;
 mod work;
 

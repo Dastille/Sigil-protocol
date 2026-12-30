@@ -48,6 +48,33 @@
   `--ward` are not available on the sealed layout yet (test
   `sealed_export_mount_and_pass_are_refused`). See `docs/SHARED-VAULT.md`.
 
+- `sigil upgrade INPUT --repair combined` wraps an existing large-file `SGWK` work pack
+  (plain or encrypted) in combined repair (`SGDRWRAP`) without a key or passphrase. The
+  input is verified first, the combined file is written beside the output, checked, synced,
+  and placed by hard link so an existing output is never overwritten; the parent directory
+  is then synced. Default output is `INPUT.upgraded.sg1`. The input stays byte-identical
+  unless `--in-place` is set. `--in-place` with keep-old (the default) moves `INPUT` to
+  `INPUT.prev-<short-id>` and then places the new file at `INPUT`; a crash between those
+  steps leaves the previous copy at the backup path. `--in-place --no-keep-old` replaces
+  `INPUT` with one rename. `--in-place` on a symbolic link replaces the link itself and
+  leaves the target untouched. Without `--repair`, upgrade is a no-op and writes nothing.
+  `--dry-run` reports class (i) and `key_needed: false` and writes nothing. Classic single
+  `SGIL` seals are refused (Gap 2). An already-combined file is a no-op. Tests:
+  `cli_upgrade::plain_sgwk_upgrades_to_combined_with_matching_payload`,
+  `cli_upgrade::encrypted_sgwk_upgrades_without_a_key`,
+  `cli_upgrade::without_repair_is_a_clear_noop`,
+  `cli_upgrade::dry_run_reports_class_i_and_writes_nothing`,
+  `cli_upgrade::classic_single_sgil_seals_are_refused`,
+  `cli_upgrade::already_combined_is_a_noop`,
+  `cli_upgrade::hostile_and_broken_inputs_fail_closed`,
+  `cli_upgrade::repairable_damaged_pack_is_mended_then_wrapped`,
+  `cli_upgrade::in_place_keeps_or_drops_the_previous_copy`,
+  `cli_upgrade::detached_sig_is_warned_and_fails_against_upgraded_file`,
+  `cli_upgrade::existing_output_is_refused`,
+  `cli_upgrade::already_combined_json_does_not_claim_unwritten_output`,
+  `cli_upgrade::in_place_backup_refuses_existing_name_without_overwrite`,
+  `cli_upgrade::new_output_placement_refuses_existing_target_without_overwrite`.
+
 - Combined repair, the new default for `sigil seal` of a single file of 1 MiB or more: the
   parts carry no repair pieces and the whole pack is wrapped in two Reed–Solomon codes, one
   inside every 512-byte block (fixes scattered bit rot in place) and one long code across the
