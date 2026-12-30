@@ -1699,3 +1699,107 @@ fn pooled_gather_refuses_when_another_file_is_complete_and_honest_packets_do_not
     let o = sigil(&d, &["gather", "--report", "poison", "a", "b"]);
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
 }
+
+/// The old poisoned setup: a complete set of another file's packets in the poison
+/// folder, plus honest partials that do decode. Both files are complete, so pooled
+/// gather, `--report` and `--partial` refuse and write nothing, and the error says
+/// which sources hold which file. Gathering only the chosen files' sources rebuilds.
+#[test]
+fn pooled_gather_refuses_complete_foreign_set_even_when_honest_partials_decode() {
+    let d = scratch("poison-complete");
+    let m = mark();
+    let o = sigil(
+        &d,
+        &[
+            "deluge",
+            m.to_str().expect("p"),
+            "--channel",
+            "--sequential",
+            "--extra",
+            "2",
+            "-o",
+            "rain",
+        ],
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let a = d.join("a");
+    let b = d.join("b");
+    copy_take(&d.join("rain"), &a, 0, 3);
+    copy_take(&d.join("rain"), &b, 3, 3);
+
+    let poison = d.join("poison");
+    fs::create_dir_all(&poison).expect("mkdir");
+    fs::write(poison.join("junk.mana"), b"not a packet").expect("w");
+    fs::write(poison.join("cut.mana"), b"SGFT").expect("w");
+    fs::write(d.join("other.bin"), vec![9u8; 4000]).expect("w");
+    assert!(sigil(&d, &["seal", "other.bin", "-o", "other.sg1"])
+        .status
+        .success());
+    assert!(sigil(&d, &["deluge", "other.sg1", "--channel", "-o", "of"])
+        .status
+        .success());
+    for (i, p) in rq(&d.join("of")).iter().enumerate() {
+        fs::copy(p, poison.join(format!("zz-foreign-{i}.mana"))).expect("cp");
+    }
+
+    // Both parts decode on their own: the refusal is about mixing, not decoding.
+    let o = sigil(&d, &["gather", "a", "b", "-o", "honest.sg1"]);
+    assert!(o.status.success(), "{}", text(&o));
+    rebuilt_matches(&d, "honest.sg1");
+    let o = sigil(&d, &["gather", "poison", "-o", "foreign.sg1"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(
+        fs::read(d.join("foreign.sg1")).expect("r"),
+        fs::read(d.join("other.sg1")).expect("r")
+    );
+
+    let id = |path: &Path| -> String {
+        sigil::sha256(&fs::read(path).expect("r"))[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let other_id = id(&d.join("other.sg1"));
+    let mark_id = id(&mark());
+    let expected = format!("poison: file {other_id}; a: file {mark_id}; b: file {mark_id}");
+
+    let runs: [&[&str]; 5] = [
+        &["gather", "poison", "a", "b", "-o", "pooled.sg1"],
+        &["gather", "poison", "a", "b", "-o", "pooled.sg1", "--json"],
+        &[
+            "gather",
+            "poison",
+            "a",
+            "b",
+            "-o",
+            "pooled.sg1",
+            "--partial",
+        ],
+        &[
+            "gather",
+            "poison",
+            "a",
+            "b",
+            "-o",
+            "pooled.sg1",
+            "--partial",
+            "--json",
+        ],
+        &["gather", "--report", "poison", "a", "b"],
+    ];
+    for args in runs {
+        let o = sigil(&d, args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", text(&o));
+        let out = text(&o);
+        assert!(
+            out.contains("complete Channel mana for more than one file"),
+            "{args:?}: {out}"
+        );
+        assert!(out.contains(&expected), "{args:?}: want {expected}: {out}");
+        assert!(!d.join("pooled.sg1").exists(), "{args:?}: wrote output");
+        assert!(
+            !d.join("pooled.sg1.partial.json").exists(),
+            "{args:?}: wrote a partial receipt"
+        );
+    }
+}

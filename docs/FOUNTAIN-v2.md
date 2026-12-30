@@ -107,6 +107,8 @@ ESIs 0..K-1 of a block are its source symbols, K and up are repair symbols (sect
   pooled gather could then write the other file with exit 0. When only one file reaches its
   needed count, that file is rebuilt if it decodes. A stray packet of another file, below that
   file's needed count, is skipped and does not block the rebuild.
+  The pooled refusal names the files found in each source (up to 10 sources), so the
+  unwanted sources can be dropped.
 
 ## Not claimed here
 
