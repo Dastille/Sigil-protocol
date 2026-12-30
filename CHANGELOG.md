@@ -18,6 +18,15 @@
   SHA-256. Single-input `sigil gather INPUT -o OUT` is unchanged. `--report` and `--partial`
   work across the pool.
 
+- **Format change, combined repair for folders:** `sigil seal` of a folder now wraps the folder
+  body in combined repair by default when the body is 1 MiB or more (Tome versions 2 to 5,
+  encrypted and unencrypted), so a cut-off end can be repaired from parity spread across the
+  whole body. Smaller bodies, `--mode glyph` and `--old-tome-layout` keep the previous layout;
+  `--standard-repair` opts out and `--combined-repair` wraps a smaller body too. New large folder
+  bodies store the fixed inner name `folder.sgdr` instead of a scratch-file name. Earlier folders
+  are still read and mended. Older builds refuse the new folders with an error and write nothing.
+  See `docs/COMBINED-REPAIR.md`.
+
 - Combined repair, the new default for `sigil seal` of a single file of 1 MiB or more: the
   parts carry no repair pieces and the whole pack is wrapped in two Reed–Solomon codes, one
   inside every 512-byte block (fixes scattered bit rot in place) and one long code across the
@@ -25,8 +34,8 @@
   standard layout for the same file and options (never larger, and within 512 bytes of it;
   the one exception is data that compresses to a few KB, which pays the fixed 32 KiB of head
   copies). `unseal`, `verify` and `mend` repair it on their own, cheapest method first, and a
-  failed mend says what could not be rebuilt and which parts were lost. Smaller files and
-  folders keep the standard layout. `--standard-repair` keeps the standard layout (for example
+  failed mend says what could not be rebuilt and which parts were lost. Smaller files keep
+  the standard layout. `--standard-repair` keeps the standard layout (for example
   for a build that predates this); `--combined-repair` asks for it on a smaller file. New file
   layout (marker `SGDRWRAP`: the Tome magic and reserved Tome version 87). The v0.9.0 release
   writes nothing for these files and says they were made by a newer sigil (`unknown Tome

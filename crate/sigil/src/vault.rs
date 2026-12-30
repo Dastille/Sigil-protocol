@@ -4021,7 +4021,10 @@ mod tests {
         let small = b"small-classic-member-0123456789abcdef".to_vec();
         write_tree(&live, &[("big.bin", &big), ("notes/small.txt", &small)]);
         let id = Identity::generate().unwrap();
-        track_ex(&live, Mode::Reflection, None, &[id.public()], &[]).unwrap();
+        crate::folder::with_folder_repair(crate::folder::FolderRepair::Standard, || {
+            track_ex(&live, Mode::Reflection, None, &[id.public()], &[])
+        })
+        .unwrap();
         let v1 = version_seal_path(&live, 1).unwrap();
         let clean = fs::read(&v1).unwrap();
         // Encrypted folder versions are sealed directories (SGDR v2): one encrypted
@@ -4067,6 +4070,78 @@ mod tests {
         for (a, b) in work_star_spans(&healed, b0, b1) {
             assert!(!crate::work::star_torn(&healed[a..b]));
         }
+        assert!(!PathBuf::from(format!(
+            "{}.mend-part",
+            version_seal_path(&live, 1).unwrap().display()
+        ))
+        .exists());
+        // Second restore is clean (no mend), and the healed pack opens directly.
+        fs::remove_dir_all(&live).unwrap();
+        let r2 = restore(&live, Some(1), None, &ids).unwrap();
+        assert!(!r2.mended);
+        let open = dir.join("open");
+        unseal_dir_only_keys(&v1, &open, None, &[], &[], &[], &ids).unwrap();
+        assert_eq!(fs::read(open.join("big.bin")).unwrap(), big);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folder_restore_mends_combined_folder_body() {
+        let dir = tmpdir("fold-work-mend");
+        let live = dir.join("media");
+        // > DEFAULT_CHUNK (4 MiB) → WORK/SGWK member with 2 chunk stars.
+        let big = pseudo(DEFAULT_CHUNK as usize + 300 * 1024, 7);
+        let small = b"small-classic-member-0123456789abcdef".to_vec();
+        write_tree(&live, &[("big.bin", &big), ("notes/small.txt", &small)]);
+        let id = Identity::generate().unwrap();
+        track_ex(&live, Mode::Reflection, None, &[id.public()], &[]).unwrap();
+        let v1 = version_seal_path(&live, 1).unwrap();
+        let clean = fs::read(&v1).unwrap();
+        // Encrypted folder versions are sealed directories (SGDR v2): one encrypted
+        // body (here a WORK pack, the folder is > 4 MiB) carries the repair data.
+        assert_eq!(
+            &clean[0..5],
+            b"SGDR\x05",
+            "encrypt-to folder pack hides names"
+        );
+        assert!(!clean.windows(9).any(|w| w == b"small.txt"), "name leaked");
+        assert!(crate::combined::is_combined_prefix(&clean[17..]));
+        let mut torn = clean.clone();
+        // Two damaged blocks in different places.
+        let first = 17 + 16 * 1024 + 512 * 3;
+        let second = 17 + 16 * 1024 + 512 * 2000;
+        torn[first + 20] ^= 0x40;
+        torn[second..second + 512].fill(0xff);
+        fs::write(&v1, &torn).unwrap();
+
+        fs::remove_dir_all(&live).unwrap();
+        let ids = [id.clone()];
+        assert!(
+            restore(&live, Some(1), None, &[]).is_err(),
+            "encrypt-to needs the identity"
+        );
+        assert_eq!(
+            fs::read(&v1).unwrap(),
+            torn,
+            "failed restore must not rewrite the seal"
+        );
+        let r = restore(&live, Some(1), None, &ids).unwrap();
+        assert!(r.mended, "WORK chunk mend should report mended");
+        assert_eq!(
+            tree_map(&live),
+            vec![
+                ("big.bin".into(), big.clone()),
+                ("notes/small.txt".into(), small.clone())
+            ]
+        );
+        // Version seal healed in place and still combined.
+        let healed = fs::read(&v1).unwrap();
+        assert_eq!(healed.len(), clean.len());
+        assert_eq!(&healed[..17], &clean[..17]);
+        assert!(crate::combined::is_combined_prefix(&healed[17..]));
+        let src = crate::packhead::FileSrc::open(&v1).unwrap();
+        assert!(src.group_findings().unwrap().is_none());
+        src.check_combined_folder().unwrap();
         assert!(!PathBuf::from(format!(
             "{}.mend-part",
             version_seal_path(&live, 1).unwrap().display()

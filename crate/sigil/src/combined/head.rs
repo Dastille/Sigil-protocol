@@ -189,7 +189,7 @@ impl Head {
 }
 
 /// Read up to `buf.len()` bytes at `off`; returns how many were read (short at the end).
-pub(crate) fn read_some_at(f: &mut File, off: u64, buf: &mut [u8]) -> usize {
+pub(crate) fn read_some_at(f: &mut (impl Read + Seek), off: u64, buf: &mut [u8]) -> usize {
     if f.seek(SeekFrom::Start(off)).is_err() {
         return 0;
     }
@@ -233,7 +233,7 @@ struct Collect {
 }
 
 impl Collect {
-    fn scan(&mut self, f: &mut File, offs: &[u64]) -> Result<()> {
+    fn scan(&mut self, f: &mut (impl Read + Seek), offs: &[u64]) -> Result<()> {
         let mut slot = vec![0u8; SLOT];
         for &off in offs {
             let got = read_some_at(f, off, &mut slot);
@@ -270,8 +270,18 @@ impl Collect {
 /// Find the head of the combined-repair file `f` (`len` bytes). `Ok(None)` when no copy
 /// is a combined-repair head at all; an error when copies disagree or name a newer layout.
 pub(crate) fn locate(f: &mut File, len: u64) -> Result<Option<(Head, HeadFound)>> {
+    locate_at(f, 0, len)
+}
+
+/// Like locate, for a combined-repair body of len bytes starting at base.
+pub(crate) fn locate_at(
+    f: &mut (impl Read + Seek),
+    base: u64,
+    len: u64,
+) -> Result<Option<(Head, HeadFound)>> {
     let mut c = Collect::default();
-    let offs = slot_offsets(len, None);
+    let at = |o: u64| base.saturating_add(o);
+    let offs: Vec<u64> = slot_offsets(len, None).into_iter().map(at).collect();
     c.scan(f, &offs)?;
     let mut by_vote = false;
     if c.found.is_none() {
@@ -293,6 +303,7 @@ pub(crate) fn locate(f: &mut File, len: u64) -> Result<Option<(Head, HeadFound)>
     let stored = head.shape.stored();
     let extra: Vec<u64> = slot_offsets(len, Some(stored))
         .into_iter()
+        .map(at)
         .filter(|o| !offs.contains(o))
         .collect();
     if !by_vote {

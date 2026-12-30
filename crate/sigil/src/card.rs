@@ -475,13 +475,15 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
             let line = repair_text(l);
             let line = match (a.what, a.cross_chunk, a.combined) {
                 (What::LargeFile, Some(cc), _) => cross_chunk_text(cc),
-                (What::LargeFile, None, Some(cf)) => combined_text(cf),
+                (What::LargeFile | What::Tome, None, Some(cf)) => combined_text(cf),
                 _ => line,
             };
             let line = match a.what {
                 What::LargeFile if a.cross_chunk.is_some() || a.combined.is_some() => line,
                 What::LargeFile => format!("each part {line}"),
-                What::Tome if a.large.is_some() => format!("each part {line}"),
+                What::Tome if a.large.is_some() && a.combined.is_none() => {
+                    format!("each part {line}")
+                }
                 What::Tome if a.tome_version == Some(1) => format!("each file {line}"),
                 _ => line,
             };

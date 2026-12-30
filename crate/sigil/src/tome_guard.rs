@@ -344,6 +344,9 @@ pub fn damaged_tome_head(path: &std::path::Path) -> Option<String> {
     }
     let mut src = packhead::FileSrc::open(path).ok()?;
     let size = src.size();
+    if src.is_combined_folder() && !crate::is_dir_pack(path) {
+        return Some(LOST_HEAD.into());
+    }
     let mut head = [0u8; 21];
     if size < head.len() as u64 || src.read_at(0, &mut head).is_err() {
         return None;
@@ -471,7 +474,10 @@ pub(crate) fn lost_body_offset(
     src: &mut packhead::FileSrc,
     size: u64,
 ) -> Option<u64> {
-    if lost_head_body(src, size) || lost_head_pack(path, src) {
+    if (src.is_combined_folder() && !crate::is_dir_pack(path))
+        || lost_head_body(src, size)
+        || lost_head_pack(path, src)
+    {
         Some(SEALED_HEAD_LEN)
     } else if lost_head_recovered_body(src, size)
         || lost_head_recovered_pack(src)
@@ -623,7 +629,7 @@ fn lost_head_recovered_pack(src: &mut packhead::FileSrc) -> bool {
     let Ok(Some(l)) = packhead::recover_src(src) else {
         return false;
     };
-    if is_body_scratch_name(&l.head.name) {
+    if is_body_pack_name(&l.head.name) {
         return true;
     }
     if !l.head.name.is_empty() {
@@ -812,13 +818,19 @@ fn pack_fills_window(l: &packhead::PackLayout, size: u64) -> bool {
 /// its name; an ordinary nameless pack recovered from this window is shifted and
 /// its guards do not land).
 fn is_tome_body_pack<S: packhead::Src>(src: &mut S, l: &packhead::PackLayout, window: u64) -> bool {
-    if is_body_scratch_name(&l.head.name) {
+    if is_body_pack_name(&l.head.name) {
         return true;
     }
     l.head.name.is_empty() && pack_fills_window(l, window) && packhead::layout_guards_agree(src, l)
 }
 
-/// True for the name a Tome writer gives its body pack:
+/// A large Tome body's name: the fixed name written now, or the scratch-file name older
+/// builds wrote.
+pub(crate) fn is_body_pack_name(name: &str) -> bool {
+    name == BODY_SEAL_NAME || is_body_scratch_name(name)
+}
+
+/// True for the name an older Tome writer gave its body pack:
 /// `.<output>.sgdr-inner-<decimal pid>-<16 hex digits>`.
 pub(crate) fn is_body_scratch_name(name: &str) -> bool {
     const TAG: &str = ".sgdr-inner-";

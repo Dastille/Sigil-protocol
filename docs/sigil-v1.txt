@@ -318,6 +318,21 @@ TOME LAYOUTS (SGDR)
   rest of the file, and an inner pack whose count differs from the outer one.
   Mend MAY rebuild body_len from the file size and, for ver=3, the count from
   the healed inner pack.
+  FORMAT CHANGE: combined-repair Tome body (ver=2, 3, 4 and 5).
+         "SGDR" | ver | file count u32 LE | body_len u64 LE | combined-repair file
+         The combined-repair file starts at byte 17 ("SGDRWRAP"); all of its offsets
+         are relative to byte 17. body_len is the stored length of that whole
+         combined-repair file. Its payload is an SGWK work pack whose content is the
+         folder list. Default when the inner folder list is 1 MiB (1,048,576 bytes) or
+         more; --standard-repair writes the standard body above.
+         Readers refuse a body_len that differs from the stored length recorded by the
+         combined-repair head, and bytes after the body. A cut-off body MAY be read when
+         its repair data rebuilds it. Readers MUST check the decoded payload against the
+         combined-repair SHA-256 and refuse it when a block cannot be rebuilt.
+         The pack head of a new SGWK Tome body names it "folder.sgdr"; earlier ones
+         carried the writer's scratch-file name. Readers accept both.
+         Readers MUST still accept every earlier Tome layout. Builds from before this
+         change refuse a combined-repair Tome body and write nothing.
 
 THREAT MODEL
 This section states what a .sg1 protects, against whom, and what it does not.

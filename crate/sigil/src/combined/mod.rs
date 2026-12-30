@@ -60,6 +60,16 @@ static VIEWS: Mutex<Cache> = Mutex::new(Vec::new());
 /// The repairing view of `path` (opened as `f`), reused when this process already has one
 /// for the same unchanged file; `None` when the file is not a combined-repair file.
 pub(crate) fn shared_view(path: &Path, f: &File) -> Result<Option<SharedView>> {
+    // A combined-repair Tome body behind a destroyed Tome head is not a top-level
+    // combined file, even though the end of the file holds its head copies.
+    {
+        let mut probe = f.try_clone().map_err(io)?;
+        let mut p = [0u8; 22];
+        let got = head::read_some_at(&mut probe, 0, &mut p);
+        if got == p.len() && !is_combined_prefix(&p) && is_combined_prefix(&p[17..]) {
+            return Ok(None);
+        }
+    }
     let key = crate::group_repair::view_key(path, f)?;
     if let Some((_, v)) = VIEWS
         .lock()
@@ -81,6 +91,115 @@ pub(crate) fn shared_view(path: &Path, f: &File) -> Result<Option<SharedView>> {
     }
     cache.push((key, v.clone()));
     Ok(Some(v))
+}
+
+static FOLDER_VIEWS: Mutex<Cache> = Mutex::new(Vec::new());
+
+/// The 17 bytes of a Tome head and the repairing view of the combined-repair body behind it.
+pub(crate) type FolderView = ([u8; 17], SharedView);
+
+/// The combined-repair body of a Tome, when the file is one. Older Tomes (a classic seal
+/// or an SGWK pack as the body) give Ok(None). When damage changed the body's first
+/// bytes, the combined head copies still decide.
+pub(crate) fn folder_view(path: &Path, f: &File) -> Result<Option<FolderView>> {
+    let mut f = f.try_clone().map_err(io)?;
+    let mut prefix = [0u8; 25];
+    let got = head::read_some_at(&mut f, 0, &mut prefix);
+    if got < 17 {
+        return Ok(None);
+    }
+    let body = &prefix[17..got];
+    let marked = is_combined_prefix(body);
+    let tome_head = prefix[..4] == crate::folder::DIR_MAGIC && crate::folder::has_body(prefix[4]);
+    // The outer head may be destroyed while the combined body right behind it remains:
+    // lost-head recovery can then still prove and restore the folder.
+    let lost_head = !tome_head
+        && marked
+        && prefix[..4] != crate::work::WORK_MAGIC
+        && !is_combined_prefix(&prefix[..17]);
+    if !tome_head && !lost_head {
+        return Ok(None);
+    }
+    if !marked && (body.starts_with(&crate::work::WORK_MAGIC) || body.starts_with(b"SGIL")) {
+        return Ok(None);
+    }
+    let mut tome = [0u8; 17];
+    tome.copy_from_slice(&prefix[..17]);
+    let key = crate::group_repair::view_key(path, &f)?;
+    if let Some((_, v)) = FOLDER_VIEWS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(k, _)| *k == key)
+    {
+        return Ok(Some((tome, v.clone())));
+    }
+    let Some(v) = CombinedView::open_at(path, crate::folder::SEALED_HEAD_LEN as u64)? else {
+        if marked {
+            return Err(Error::Msg(
+                "combined repair head of this Tome cannot be read (damaged); refusing".into(),
+            ));
+        }
+        return Ok(None);
+    };
+    let v = Arc::new(Mutex::new(v));
+    let mut cache = FOLDER_VIEWS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= VIEW_CACHE {
+        cache.remove(0);
+    }
+    cache.push((key, v.clone()));
+    Ok(Some((tome, v)))
+}
+
+/// The repaired combined-repair body of a Tome, with the length of the stored wrapper as
+/// written. None for an older Tome.
+pub(crate) fn folder_stored_len(path: &Path) -> Result<Option<(u64, u64)>> {
+    let f = File::open(path).map_err(io)?;
+    let Some((_, v)) = folder_view(path, &f)? else {
+        return Ok(None);
+    };
+    let v = v
+        .lock()
+        .map_err(|_| Error::Msg("combined repair: view unavailable".into()))?;
+    Ok(Some((v.shape().stored(), v.payload_len())))
+}
+
+/// Refuse a combined-repair Tome body whose decoded bytes do not match the SHA-256
+/// recorded in its combined head.
+pub(crate) fn check_folder_sha(path: &Path) -> Result<()> {
+    let f = File::open(path).map_err(io)?;
+    let Some((_, v)) = folder_view(path, &f)? else {
+        return Err(Error::Msg(
+            "combined repair head of this Tome cannot be read (damaged); refusing".into(),
+        ));
+    };
+    let mut v = v
+        .lock()
+        .map_err(|_| Error::Msg("combined repair: view unavailable".into()))?;
+    if v.payload_matches()? {
+        Ok(())
+    } else {
+        Err(Error::Msg(
+            "combined repair: the Tome body does not match its checksum; refusing".into(),
+        ))
+    }
+}
+
+/// Combined-repair facts for a Tome whose body is wrapped in combined repair.
+pub(crate) fn folder_peek(path: &Path) -> Option<CombinedFacts> {
+    let f = File::open(path).ok()?;
+    let (_, v) = folder_view(path, &f).ok()??;
+    let v = v.lock().ok()?;
+    let s = v.shape();
+    Some(CombinedFacts {
+        inner_t: s.t,
+        words: s.groups,
+        data: s.orig,
+        parity: s.rec,
+        mode: v.mode(),
+    })
 }
 
 /// Whether `path` is a combined-repair file whose payload is a large-file pack (found
@@ -160,6 +279,20 @@ impl CombinedFacts {
 pub(crate) fn peek(path: &Path) -> Option<CombinedFacts> {
     let mut f = File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
+    let mut first = [0u8; 5];
+    if head::read_some_at(&mut f, 0, &mut first) == first.len()
+        && first[..4] == crate::folder::DIR_MAGIC
+        && (1..=5).contains(&first[4])
+    {
+        return None;
+    }
+    let mut body = [0u8; 5];
+    if !is_combined_prefix(&first)
+        && head::read_some_at(&mut f, 17, &mut body) == body.len()
+        && is_combined_prefix(&body)
+    {
+        return None;
+    }
     let (h, _) = head::locate(&mut f, len).ok()??;
     Some(CombinedFacts {
         inner_t: h.shape.t,
@@ -206,6 +339,39 @@ pub(crate) fn wrap_with(
     shape: Shape,
     mode: Option<crate::Mode>,
 ) -> Result<()> {
+    wrap_selected(input, output, shape, mode, false)
+}
+
+/// Write a folder body as a combined-repair file with bounded memory.
+pub(crate) fn wrap_folder_with(
+    input: &Path,
+    output: &Path,
+    shape: Shape,
+    mode: Option<crate::Mode>,
+) -> Result<()> {
+    wrap_selected(input, output, shape, mode, true)
+}
+
+/// Fit and write a folder body as a combined-repair file with bounded memory.
+pub(crate) fn wrap_folder_file(
+    input: &Path,
+    output: &Path,
+    t: u8,
+    target: u64,
+    mode: Option<crate::Mode>,
+) -> Result<()> {
+    let len = std::fs::metadata(input).map_err(io)?.len();
+    let shape = shape::fit(len, t, target)?;
+    wrap_folder_with(input, output, shape, mode)
+}
+
+fn wrap_selected(
+    input: &Path,
+    output: &Path,
+    shape: Shape,
+    mode: Option<crate::Mode>,
+    bounded: bool,
+) -> Result<()> {
     let mut src = File::open(input).map_err(io)?;
     drop(crate::staging::create_private(output)?);
     let mut out = std::fs::OpenOptions::new()
@@ -213,7 +379,11 @@ pub(crate) fn wrap_with(
         .write(true)
         .open(output)
         .map_err(io)?;
-    wrap::wrap(&mut src, &mut out, shape, mode).map(|_| ())
+    if bounded {
+        wrap::wrap_bounded(&mut src, &mut out, shape, mode).map(|_| ())
+    } else {
+        wrap::wrap(&mut src, &mut out, shape, mode).map(|_| ())
+    }
 }
 
 fn io(e: std::io::Error) -> Error {

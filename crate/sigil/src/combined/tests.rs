@@ -468,3 +468,63 @@ fn combined_prefix_is_not_a_tome() {
         assert!(!is_combined_prefix(bytes), "{name}");
     }
 }
+
+#[test]
+fn bounded_folder_writer_matches_normal_writer() {
+    let d = crate::test_tmp::scratch("bounded-wrap");
+    let mut rng = Rng(0x158);
+    for (n, t) in [(1usize, 4u8), (490, 16), (3_000_001, 4), (3_100_000, 1)] {
+        let payload = rng.bytes(n);
+        let input = d.join("input");
+        std::fs::write(&input, &payload).unwrap();
+        let shape = Shape::new(t, n as u64, if n > 1_000_000 { 64 } else { 2 }).unwrap();
+        let sh = shape.shard();
+        let mut decoded = Vec::new();
+        for bounded in [false, true] {
+            let out = d.join(if bounded { "bounded" } else { "normal" });
+            let mut src = File::open(&input).unwrap();
+            let mut dst = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&out)
+                .unwrap();
+            let head = if bounded {
+                wrap::wrap_bounded(&mut src, &mut dst, shape, None).unwrap()
+            } else {
+                wrap::wrap(&mut src, &mut dst, shape, None).unwrap()
+            };
+            drop(dst);
+            let bytes = std::fs::read(&out).unwrap();
+            assert_eq!(bytes.len() as u64, shape.stored());
+            let count = shape.body_blocks() as usize;
+            let from = END as usize;
+            let inner = inner::Inner::new(t, head.file_id).unwrap();
+            let mut shards = vec![0u8; count * sh];
+            let mut states = vec![BlockState::Lost; count];
+            inner.decode(
+                |i| i as u64,
+                &bytes[from..from + count * BLOCK],
+                &mut shards,
+                &mut states,
+            );
+            assert!(states.iter().all(|s| *s == BlockState::Clean));
+            decoded.push(shards);
+
+            // The damaged bodies must also rebuild through the bounded reader.
+            edit(&out, |b| {
+                for block in [0, shape.data_blocks() - 1] {
+                    let at = Shape::block_pos(block) as usize;
+                    b[at..at + BLOCK].fill(0xff);
+                }
+            });
+            let mut v = CombinedView::open(&out).unwrap().unwrap();
+            v.limit_memory();
+            let mut got = vec![0u8; n];
+            v.read_at(0, &mut got).unwrap();
+            assert!(got == payload, "n={n}, t={t}, bounded={bounded}");
+        }
+        assert!(decoded[0] == decoded[1], "parity differs: n={n}, t={t}");
+    }
+}

@@ -51,6 +51,27 @@ pub(crate) fn wrap(
     shape: Shape,
     mode: Option<crate::Mode>,
 ) -> Result<Head> {
+    wrap_impl(src, out, shape, mode, false)
+}
+
+/// Like the normal writer, with parity computed in column stripes so a folder seal uses
+/// bounded memory. The stored bytes follow the same format.
+pub(crate) fn wrap_bounded(
+    src: &mut File,
+    out: &mut File,
+    shape: Shape,
+    mode: Option<crate::Mode>,
+) -> Result<Head> {
+    wrap_impl(src, out, shape, mode, true)
+}
+
+fn wrap_impl(
+    src: &mut File,
+    out: &mut File,
+    shape: Shape,
+    mode: Option<crate::Mode>,
+    bounded: bool,
+) -> Result<Head> {
     let len = src.metadata().map_err(io)?.len();
     if len != shape.payload_len {
         return Err(Error::Msg(
@@ -85,40 +106,44 @@ pub(crate) fn wrap(
     w.flush().map_err(io)?;
     drop(w);
 
-    // Pass 2: parity, a batch of words at a time. Row `i` of the payload holds shard `i`
-    // of every word, so a batch reads one contiguous run per row.
-    let word_bytes = shape.orig as usize * sh;
-    let batch = (BATCH_BYTES / (3 * word_bytes + 1)).clamp(1, shape.groups as usize);
-    let mut g0 = 0u32;
-    while g0 < shape.groups {
-        crate::repair_ctl::check()?;
-        let g1 = (g0 as usize + batch).min(shape.groups as usize) as u32;
-        let bw = (g1 - g0) as usize;
-        let mut data = vec![vec![0u8; word_bytes]; bw];
-        let mut row = vec![0u8; bw * sh];
-        for i in 0..shape.orig {
-            let first = shape.block_of(g0, i);
-            read_padded(src, len, first * sh as u64, &mut row)?;
-            for (k, d) in data.iter_mut().enumerate() {
-                let at = i as usize * sh;
-                d[at..at + sh].copy_from_slice(&row[k * sh..(k + 1) * sh]);
+    if bounded {
+        bounded_parity(src, out, shape, &inner)?;
+    } else {
+        // Pass 2: parity, a batch of words at a time. Row `i` of the payload holds shard `i`
+        // of every word, so a batch reads one contiguous run per row.
+        let word_bytes = shape.orig as usize * sh;
+        let batch = (BATCH_BYTES / (3 * word_bytes + 1)).clamp(1, shape.groups as usize);
+        let mut g0 = 0u32;
+        while g0 < shape.groups {
+            crate::repair_ctl::check()?;
+            let g1 = (g0 as usize + batch).min(shape.groups as usize) as u32;
+            let bw = (g1 - g0) as usize;
+            let mut data = vec![vec![0u8; word_bytes]; bw];
+            let mut row = vec![0u8; bw * sh];
+            for i in 0..shape.orig {
+                let first = shape.block_of(g0, i);
+                read_padded(src, len, first * sh as u64, &mut row)?;
+                for (k, d) in data.iter_mut().enumerate() {
+                    let at = i as usize * sh;
+                    d[at..at + sh].copy_from_slice(&row[k * sh..(k + 1) * sh]);
+                }
             }
-        }
-        let parity = parity_parallel(&data, shape.rec as usize, sh)?;
-        drop(data);
-        // Parity shard j of words g0..g1 are consecutive body blocks.
-        let mut run = vec![0u8; bw * sh];
-        let mut enc = vec![0u8; bw * BLOCK];
-        for j in 0..shape.rec {
-            for (k, p) in parity.iter().enumerate() {
-                let at = j as usize * sh;
-                run[k * sh..(k + 1) * sh].copy_from_slice(&p[at..at + sh]);
+            let parity = parity_parallel(&data, shape.rec as usize, sh)?;
+            drop(data);
+            // Parity shard j of words g0..g1 are consecutive body blocks.
+            let mut run = vec![0u8; bw * sh];
+            let mut enc = vec![0u8; bw * BLOCK];
+            for j in 0..shape.rec {
+                for (k, p) in parity.iter().enumerate() {
+                    let at = j as usize * sh;
+                    run[k * sh..(k + 1) * sh].copy_from_slice(&p[at..at + sh]);
+                }
+                let first = shape.block_of(g0, shape.orig + j);
+                inner.encode(first, &run, &mut enc);
+                write_at(out, Shape::block_pos(first), &enc)?;
             }
-            let first = shape.block_of(g0, shape.orig + j);
-            inner.encode(first, &run, &mut enc);
-            write_at(out, Shape::block_pos(first), &enc)?;
+            g0 = g1;
         }
-        g0 = g1;
     }
 
     let head = Head {
@@ -178,4 +203,97 @@ fn parity_parallel(data: &[Vec<u8>], rec: usize, sh: usize) -> Result<Vec<Vec<u8
         out.extend(res);
     }
     out.into_iter().collect()
+}
+
+/// Data and parity bytes of one column stripe (the encoder keeps its own copies).
+const STRIPE_BYTES: usize = 2 << 20;
+/// Source bytes read at once when gathering a stripe.
+const WINDOW_BYTES: usize = 256 << 10;
+
+/// Window over the source, filled with zeros past its end.
+struct Window<'a> {
+    src: &'a mut File,
+    len: u64,
+    start: u64,
+    filled: bool,
+    buf: Vec<u8>,
+}
+
+impl Window<'_> {
+    fn copy(&mut self, off: u64, out: &mut [u8]) -> Result<()> {
+        let end = self.start + self.buf.len() as u64;
+        if !self.filled || off < self.start || off + out.len() as u64 > end {
+            self.start = off;
+            read_padded(self.src, self.len, off, &mut self.buf)?;
+            self.filled = true;
+        }
+        let at = (off - self.start) as usize;
+        out.copy_from_slice(&self.buf[at..at + out.len()]);
+        Ok(())
+    }
+}
+
+/// Reed-Solomon over GF(2^16) codes independent 64-byte chunks, so encoding whole chunks
+/// separately gives the same parity as encoding whole shards.
+fn bounded_parity(src: &mut File, out: &mut File, shape: Shape, inner: &Inner) -> Result<()> {
+    let len = src.metadata().map_err(io)?.len();
+    let sh = shape.shard();
+    let orig = shape.orig as usize;
+    let rec = shape.rec as usize;
+    // The codec stores the last partial 64-byte chunk separately: every stripe before
+    // the end is a whole number of 64-byte chunks, and the tail stays its own stripe.
+    let chunks = (STRIPE_BYTES / (orig + rec).max(1) / 64).max(1);
+    let width = chunks * 64;
+
+    // With many interleaved words, a large window would reread mostly other words.
+    let window_len = if shape.groups <= 4 { WINDOW_BYTES } else { sh };
+    let mut window = Window {
+        src,
+        len,
+        start: 0,
+        filled: false,
+        buf: vec![0u8; window_len],
+    };
+
+    for g in 0..shape.groups {
+        let mut col = 0usize;
+        while col < sh {
+            crate::repair_ctl::check()?;
+            let full = sh / 64 * 64;
+            let n = if col < full {
+                width.min(full - col)
+            } else {
+                sh - col
+            };
+            let mut data = vec![0u8; orig * n];
+            for (i, d) in data.chunks_mut(n).enumerate() {
+                let block = shape.block_of(g, i as u32);
+                window.copy(block * sh as u64 + col as u64, d)?;
+            }
+            let parity = {
+                let refs: Vec<&[u8]> = data.chunks(n).collect();
+                outer::encode(&refs, rec, n)?
+            };
+            drop(data);
+            for (j, p) in parity.chunks(n).enumerate() {
+                let block = shape.block_of(g, (orig + j) as u32);
+                write_at(out, Shape::block_pos(block) + col as u64, p)?;
+            }
+            col += n;
+        }
+
+        // The parity blocks hold only their payload until every column is written.
+        let mut shard = vec![0u8; sh];
+        let mut block = vec![0u8; BLOCK];
+        for j in 0..rec {
+            crate::repair_ctl::check()?;
+            let index = shape.block_of(g, (orig + j) as u32);
+            out.seek(SeekFrom::Start(Shape::block_pos(index)))
+                .map_err(io)?;
+            out.read_exact(&mut shard).map_err(io)?;
+            inner.encode(index, &shard, &mut block);
+            write_at(out, Shape::block_pos(index), &block)?;
+        }
+    }
+    Ok(())
 }
