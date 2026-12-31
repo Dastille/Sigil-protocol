@@ -12,6 +12,14 @@
   readable only by its owner and needs free disk space for the whole output, including
   when writing to stdout. Tests:
   `cli_seglog_read_stream`. No `.sg1` format or default change.
+- The streaming read used by `sigil log read` and mount export now accepts a
+  passphrase-locked or encrypt-to star that was adopted without a key, when it is
+  opened with the right key. For such a segment the INDEX stores only the keyed
+  fingerprint and size 0, so the old buffered read checked it by the star's own
+  authentication and private label; the streaming read compared the plaintext size
+  and SHA-256 with those placeholders and refused it. The streaming read now uses
+  the same rule. A swapped star is still refused by the private-label check, and a
+  wrong key still fails. Test: `adopted_locked_star_reads_but_a_swapped_copy_is_refused`.
 - A named pipe (FIFO), socket or device node given where a Sigil Archive is
   expected is now refused by its file type before anything opens it, with
   `X is not a regular file` and exit 1, the message `drill` already used. Before,

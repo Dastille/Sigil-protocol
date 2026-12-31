@@ -3123,7 +3123,12 @@ pub(crate) fn stream_segment_to<W: std::io::Write>(
                 crate::unseal_file_classic_verified(&seg_path, &mut sha_w, pass, &[], ids, beside)?
             {
                 let digest: [u8; 32] = sha2::Digest::finalize(sha_w.hasher).into();
-                if len != e.size || sha_w.written != e.size || digest != e.sha {
+                // Same rule as the buffered `read_holder`: a segment adopted without a key
+                // (`label_only`: `sha` is the keyed fingerprint and `size` is 0) is checked by
+                // the star's own AEAD and private label, not by size and SHA-256.
+                let plain_ok =
+                    e.label_only() || (len == e.size && sha_w.written == e.size && digest == e.sha);
+                if !plain_ok {
                     return Err(err(format!(
                         "segment {seq} does not match the index (substituted or altered)"
                     )));
