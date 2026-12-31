@@ -3128,8 +3128,8 @@ fn read_mark_header(input: &Path) -> std::io::Result<crate::header::Header> {
         .map_err(|e| std::io::Error::other(e.to_string()))
 }
 
-/// \`Ok(true)\` when the file has an encrypt-to key-wrap block with at least one recipient
-/// record, \`Ok(false)\` when it does not, and \`Err\` when the file could not be read.
+/// `Ok(true)` when the file has an encrypt-to key-wrap block with at least one recipient
+/// record, `Ok(false)` when it does not, and `Err` when the file could not be read.
 /// Reads only the front of the file and its tail, where the block and its spare copy sit.
 fn has_recipient_list(input: &Path, h: &crate::header::Header) -> std::io::Result<bool> {
     use std::io::{Read, Seek, SeekFrom};
