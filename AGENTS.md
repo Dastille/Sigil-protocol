@@ -125,3 +125,12 @@ End the pull request description with:
 4. "Changed checks: none" or the list.
 5. "No format change and no default change", or what changed and why.
 6. Anything you did not run, and why.
+
+## Gate exceptions
+
+A gate may be relaxed only through an entry in `docs/EXCEPTIONS.md` with the
+gate, the reason, approved by `owner`, and an expiry date. An expired entry
+fails the check (`exceptions_file_is_current` in
+`crate/sigil/tests/privacy_check.rs`). Crypto, key-handling, tamper, and
+privacy gates can never be relaxed (`exceptions_never_relaxed_gates_fail`).
+Every `#[allow]` and `#[ignore]` carries a reason.
