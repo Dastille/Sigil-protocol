@@ -319,6 +319,9 @@ fn json_ctx(cmd: &Cmd) -> Option<(&'static str, Option<PathBuf>)> {
         Cmd::IdentityTool {
             cmd: IdentityCmd::Info { json: true, .. },
         } => Some(("identity info", None)),
+        Cmd::IdentityTool {
+            cmd: IdentityCmd::ExportPublic { json: true, .. },
+        } => Some(("identity export-public", None)),
         Cmd::Boot {
             cmd: BootCmd::Prepare { json: true, .. },
         } => Some(("boot prepare", None)),
@@ -1588,6 +1591,18 @@ enum IdentityCmd {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
         json: bool,
+    },
+    /// Write only the public half of an identity (.sgk) or public key (.pub) to a new file.
+    #[command(name = "export-public")]
+    ExportPublic {
+        /// Machine-readable result on stdout (one JSON line); human lines go to stderr
+        #[arg(long)]
+        json: bool,
+        /// Identity or public key to read
+        input: PathBuf,
+        /// New file for the public key; an existing file is never overwritten
+        #[arg(short, long)]
+        output: PathBuf,
     },
 }
 
@@ -8770,6 +8785,38 @@ fn run_identity(cmd: IdentityCmd) -> Result<(), Box<dyn std::error::Error>> {
                 output.display()
             );
         }
+        IdentityCmd::ExportPublic {
+            input,
+            output,
+            json: _,
+        } => {
+            let public = sigil::export_public_identity(&input)?;
+            let bytes = public.to_bytes();
+            use std::io::Write;
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&output)
+                .map_err(|e| format!("{}: {e} (nothing written)", output.display()))?;
+            let written = f.write_all(&bytes).and_then(|()| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    f.set_permissions(fs::Permissions::from_mode(0o644))?;
+                }
+                Ok(())
+            });
+            if let Err(e) = written {
+                drop(f);
+                let _ = fs::remove_file(&output);
+                return Err(format!("{}: {e}", output.display()).into());
+            }
+            json_extra(&format!(
+                ",\"public\":{}",
+                jq(&output.display().to_string())
+            ));
+            say!("public → {}", output.display());
+        }
         IdentityCmd::Info { input, json: _ } => {
             let raw = fs::read(&input)?;
             if is_wrapped(&raw) {
@@ -11624,6 +11671,9 @@ fn run_boot(cmd: BootCmd) -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 match inject_initrd(&root, &exe) {
                     Ok(p) => say!("initrd injected → {} (backup next to it as .bak)", p.display()),
+                    Err(sigil::Error::BootAttest { message, exit_code }) => {
+                        return Err(signer_exit(message, exit_code));
+                    }
                     Err(e) => eprintln!(
                         "initrd not injected ({e}). The stick still has live/sigil. Put the hook in the initrd, or: sigil boot install && rebuild the live initrd."
                     ),

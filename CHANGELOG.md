@@ -13,6 +13,20 @@ commands. For boot hooks, copy the trusted public `.pub` file to `/etc/sigil/boo
 run `sigil boot install` and rebuild the initrd (or run `sigil boot prepare` again).
 Unsigned files are unchanged unless you pass `--signer`.
 
+Building an initrd with the Sigil boot hooks fails if `/etc/sigil/boot-signer.pub` is missing.
+Pin the signer before rebuilding:
+
+```sh
+sudo mkdir -p /etc/sigil
+sudo sigil identity export-public ./me.sgk -o /etc/sigil/boot-signer.pub
+sudo update-initramfs -u        # or: sudo dracut --force
+```
+
+`sigil identity export-public` accepts the signing `.sgk` or its `.pub` file and writes only the public key.
+To build without a pinned signer, set `SIGIL_BOOT_ALLOW_UNPINNED=1` for that build, for example
+`sudo env SIGIL_BOOT_ALLOW_UNPINNED=1 update-initramfs -u`. This prints a warning; a signed
+boot image still stops at boot without a pinned signer.
+
 ### Changed
 
 - `sigil path --pretty` now says when a file has an identity-key recipient list that

@@ -199,8 +199,8 @@ pub use header::{
     KEYSTONE_TRAILER_SIZE, VERSION,
 };
 pub use keys::{
-    keygen_ecc, keygen_ecc_with_pass, keygen_legacy, resolve_recipient, write_secret_file,
-    Identity, PublicIdentity, ID_MAGIC, PUB_MAGIC, SGTO_MAGIC, WRONG_KEY,
+    export_public_identity, keygen_ecc, keygen_ecc_with_pass, keygen_legacy, resolve_recipient,
+    write_secret_file, Identity, PublicIdentity, ID_MAGIC, PUB_MAGIC, SGTO_MAGIC, WRONG_KEY,
 };
 pub use kit::{
     is_kit_dir, mend as mend_kit, place as place_kit, PlaceReport, DEFAULT_DRIVES, KIT_MANIFEST,

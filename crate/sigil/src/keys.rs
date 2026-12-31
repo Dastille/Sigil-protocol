@@ -218,6 +218,12 @@ impl Identity {
 
 impl PublicIdentity {
     pub fn write(&self, path: &Path) -> Result<()> {
+        let buf = self.to_bytes();
+        std::fs::write(path, &buf).map_err(|e| Error::Msg(e.to_string()))
+    }
+
+    /// The encoded public key, as written to a .pub file.
+    pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::with_capacity(PUB_SIZE);
         buf.extend_from_slice(&PUB_MAGIC);
         buf.push(ID_VERSION);
@@ -226,8 +232,7 @@ impl PublicIdentity {
         buf.push(0);
         buf.extend_from_slice(&self.x25519_pk);
         buf.extend_from_slice(&self.ed25519_pk);
-        std::fs::write(path, &buf).map_err(|e| Error::Msg(e.to_string()))?;
-        Ok(())
+        buf
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -367,6 +372,25 @@ fn parse_public(b: &[u8]) -> Result<PublicIdentity> {
     Err(Error::Msg(
         "not a recipient public key (.pub / .sgk / OpenPGP cv25519 / 32-byte / hex)".into(),
     ))
+}
+
+/// Read the public half of a Sigil identity or public key file, wiping the bytes read.
+/// Only Sigil identity and public key files are accepted.
+pub fn export_public_identity(path: &Path) -> Result<PublicIdentity> {
+    let b = zeroize::Zeroizing::new(
+        std::fs::read(path).map_err(|e| Error::Msg(format!("{}: {e}", path.display())))?,
+    );
+    let known = b.starts_with(&PUB_MAGIC)
+        || b.starts_with(&ID_MAGIC)
+        || crate::passkey::is_wrapped(&b)
+        || crate::passid::is_pass_protected(&b);
+    if !known {
+        return Err(Error::Msg(format!(
+            "{} is not a Sigil identity (.sgk) or public key (.pub)",
+            path.display()
+        )));
+    }
+    parse_public(&b)
 }
 
 /// Resolve --to argument: path to .pub/.sgk, or hex X25519 pk.
