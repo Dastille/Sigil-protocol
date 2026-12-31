@@ -143,3 +143,38 @@ fn log_read_of_a_damaged_segment_fails_closed_and_leaves_no_output() {
     assert!(!o.status.success());
     assert_eq!(fs::read(dir.join("keep.bin")).unwrap(), b"keep");
 }
+
+#[test]
+fn log_read_keeps_existing_output_permissions_and_special_destinations() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = log_with_segment("log-read-permissions", 1 << 16);
+    let dir = d.path();
+    let private = dir.join("private.bin");
+    fs::write(&private, b"old").unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o600)).unwrap();
+    ok(
+        dir,
+        &["log", "read", "ev", "--seq", "1", "-o", "private.bin"],
+    );
+    assert_eq!(
+        fs::metadata(&private).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(same(&private, &dir.join("big.bin")));
+
+    std::os::unix::fs::symlink("private.bin", dir.join("link.bin")).unwrap();
+    fs::write(&private, b"old").unwrap();
+    ok(dir, &["log", "read", "ev", "--seq", "1", "-o", "link.bin"]);
+    assert!(fs::symlink_metadata(dir.join("link.bin"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(same(&private, &dir.join("big.bin")));
+
+    ok(dir, &["log", "read", "ev", "--seq", "1", "-o", "/dev/null"]);
+
+    let o = sigil(dir, &["log", "read", "ev", "--seq", "1"]);
+    assert!(o.status.success());
+    assert_eq!(o.stdout, fs::read(dir.join("big.bin")).unwrap());
+    assert!(part_files(dir).is_empty());
+}
