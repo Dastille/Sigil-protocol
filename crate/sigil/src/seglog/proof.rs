@@ -441,11 +441,9 @@ impl ProofCheck {
                 if *shred { "crypto-shred" } else { "tombstone" },
                 fmt_ranges(del)
             ),
-            Op::Signer { from, to, .. } => format!(
-                "signer handover {}… → {}…",
-                &hex32(from)[..16],
-                &hex32(to)[..16]
-            ),
+            Op::Signer { from, to, .. } => {
+                format!("signer handover {} → {}", hex32(from), hex32(to))
+            }
             Op::Epoch(l) => format!(
                 "epoch link to old log {} at {}:{}",
                 l.prev_log,
@@ -478,7 +476,7 @@ impl ProofCheck {
                 if self.signer_chain.len() > 1 {
                     s.push_str(&format!(
                         "  signer handed over: {} (each handover signed by the outgoing key)\n",
-                        self.signer_chain.iter().map(|k| format!("{}…", &hex32(k)[..16])).collect::<Vec<_>>().join(" → ")
+                        self.signer_chain.iter().map(hex32).collect::<Vec<_>>().join(" → ")
                     ));
                 }
             }

@@ -673,7 +673,10 @@ fn detached_sig_is_warned_and_fails_against_upgraded_file() {
     // Work-pack `verify` does not print the attestation line (classic seals do);
     // the detached-signature check itself is `verify_attestation`.
     let good = sigil::verify_attestation(&d.join("pack.sg1")).unwrap();
-    assert!(good.contains("attestation: good"), "{good}");
+    assert!(
+        good.contains("signature valid for an embedded key that is NOT trusted"),
+        "{good}"
+    );
     let bad = sigil::verify_attestation(&d.join("pack.sg1.upgraded.sg1")).unwrap();
     assert!(
         bad.contains("FAILED"),

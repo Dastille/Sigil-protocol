@@ -146,8 +146,10 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 
 pub use attest::{
-    attest, attest_unlocking, attest_unlocking_force, keygen as attest_keygen, talisman_pass,
-    verify_attestation,
+    attest, attest_unlocking, attest_unlocking_force, check_attestation, keygen as attest_keygen,
+    set_trusted_signer, talisman_pass, trusted_signer, verify_attestation, Attestation,
+    EXIT_BOOT_SIGNATURE_FAILED, EXIT_SIGNATURE_MISSING, EXIT_SIGNER_MISMATCH,
+    EXIT_SIGNER_UNTRUSTED,
 };
 pub use boot::{
     copy_sigil_binary, find_boot_mark, inject_initrd, install_hooks, mend_boot, mend_scan,
@@ -197,8 +199,8 @@ pub use header::{
     KEYSTONE_TRAILER_SIZE, VERSION,
 };
 pub use keys::{
-    keygen_ecc, keygen_ecc_with_pass, keygen_legacy, resolve_recipient, write_secret_file,
-    Identity, PublicIdentity, ID_MAGIC, PUB_MAGIC, SGTO_MAGIC, WRONG_KEY,
+    export_public_identity, keygen_ecc, keygen_ecc_with_pass, keygen_legacy, resolve_recipient,
+    write_secret_file, Identity, PublicIdentity, ID_MAGIC, PUB_MAGIC, SGTO_MAGIC, WRONG_KEY,
 };
 pub use kit::{
     is_kit_dir, mend as mend_kit, place as place_kit, PlaceReport, DEFAULT_DRIVES, KIT_MANIFEST,
@@ -413,6 +415,14 @@ impl Mode {
 pub enum Error {
     #[error("{0}")]
     Msg(String),
+    /// Boot refused a detached signature; carries the exit code for the boot hooks.
+    #[error("{message}")]
+    BootAttest {
+        /// The error shown to the user.
+        message: String,
+        /// 8, 9, 10 or 11; see the exit code table.
+        exit_code: i32,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -2248,7 +2258,7 @@ mod tests {
         crate::attest_keygen(&key).unwrap();
         crate::attest(&mark, &key).unwrap();
         let v = crate::verify_attestation(&mark).unwrap();
-        assert!(v.contains("good"), "{v}");
+        assert!(v.contains("NOT trusted"), "{v}");
         std::fs::remove_file(format!("{}.sig", mark.display())).unwrap();
         let none = crate::verify_attestation(&mark).unwrap();
         assert!(none.contains("none"), "{none}");
@@ -2613,7 +2623,7 @@ mod tests {
         std::fs::write(&mark, &bytes).unwrap();
         crate::attest(&mark, &key).unwrap();
         let v = crate::verify_attestation(&mark).unwrap();
-        assert!(v.contains("good"), "{v}");
+        assert!(v.contains("NOT trusted"), "{v}");
         assert_eq!(pk.len(), 32);
         let _ = std::fs::remove_dir_all(&dir);
     }

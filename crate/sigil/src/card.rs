@@ -397,10 +397,7 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
             c.integrity.push(match x.signer {
                 Some(pk) => row(
                     "Signed",
-                    format!(
-                        "every write must be signed by key {}",
-                        crate::identify::short_key(&pk)
-                    ),
+                    format!("every write must be signed by key {}", hex::encode(pk)),
                 ),
                 None => row("Signed", "unsigned log (writes carry no signature)"),
             });
@@ -509,13 +506,9 @@ pub fn card(a: &About, file: Option<&str>) -> Card {
     }
     match &a.signed {
         Signed::None => c.integrity.push(row("Signed", "not signed")),
-        Signed::Valid(pk) => c.integrity.push(row(
-            "Signed",
-            format!(
-                "signature matches this file (key {})",
-                crate::identify::short_key(pk)
-            ),
-        )),
+        Signed::Valid(pk) => c
+            .integrity
+            .push(row("Signed", crate::attest::checked_signer(pk).summary())),
         Signed::Invalid(why) => c.integrity.push(toned(
             "Signed",
             format!("signature does NOT match this file: {why}"),
@@ -2234,10 +2227,7 @@ fn minimal_at(
         if full.integrity.iter().any(|r| r.key == "Signed") {
             // The fact and the key; whether to trust the key is for the reader.
             let (code, text) = match &a.signed {
-                Signed::Valid(pk) => (
-                    "",
-                    format!("matches {} key {}", y.dot, crate::identify::short_key(pk)),
-                ),
+                Signed::Valid(pk) => ("", crate::attest::checked_signer(pk).summary()),
                 _ => (health_code(Tone::Bad), "does not match".to_string()),
             };
             let mut ln = Ln::new();
@@ -2359,11 +2349,7 @@ fn minimal_at(
                             &mut out,
                             st,
                             "signed",
-                            &format!(
-                                "every entry {} key {}",
-                                y.dot,
-                                crate::identify::short_key(&pk)
-                            ),
+                            &format!("every entry {} key {}", y.dot, hex::encode(pk)),
                         );
                     }
                     let opts: Vec<&str> = c.features.iter().map(|f| log_option(f)).collect();

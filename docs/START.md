@@ -16,6 +16,31 @@ Workshop names still work: `seal` / `unseal` / `scry` mean the same as inscribe 
 
 ---
 
+## Upgrading: signed files now need --signer
+
+Checking a signed file with `sigil verify` or `sigil scry` now exits 8 unless you pass `--signer`.
+Use a public key you already trust, for example `sigil verify file.sg1 --signer me.sgk.pub`.
+Do not take that key from the file being checked. Exit 8 means the signature is intact but
+the signer is not pinned; 9 means a different signer; 10 means `--signer` was given and
+the `.sig` is missing; 1 includes a changed file or signature. Update scripts that run these
+commands. For boot hooks, copy the trusted public `.pub` file to `/etc/sigil/boot-signer.pub`,
+run `sigil boot install` and rebuild the initrd (or run `sigil boot prepare` again).
+Unsigned files are unchanged unless you pass `--signer`.
+
+Building an initrd with the Sigil boot hooks fails if `/etc/sigil/boot-signer.pub` is missing.
+Pin the signer before rebuilding:
+
+```sh
+sudo mkdir -p /etc/sigil
+sudo sigil identity export-public ./me.sgk -o /etc/sigil/boot-signer.pub
+sudo update-initramfs -u        # or: sudo dracut --force
+```
+
+`sigil identity export-public` accepts the signing `.sgk` or its `.pub` file and writes only the public key.
+To build without a pinned signer, set `SIGIL_BOOT_ALLOW_UNPINNED=1` for that build, for example
+`sudo env SIGIL_BOOT_ALLOW_UNPINNED=1 update-initramfs -u`. This prints a warning; a signed
+boot image still stops at boot without a pinned signer.
+
 ## What do I want to do?
 
 ### Wrap a file, check it, get it back
@@ -100,9 +125,9 @@ check whether it heals: if so, they report `damaged — run sigil mend` (exit 5)
 `NOT recoverable`; if the check cannot finish in time they say so (exit 6). Each failure
 prints a short `What you can try:` list of commands that work for that archive.
 
-Exit codes: 0 done, 1 error or key problem (also: the output already exists, nothing written; or detect warnings), 2 not recoverable / too damaged (nothing written), and also a mistyped command or option,
+Exit codes: 0 done, 1 error or key problem, or a detached .sig that is malformed or does not match its file, (also: the output already exists, nothing written; or detect warnings), 2 not recoverable / too damaged (nothing written), and also a mistyped command or option,
 3 nothing checked, 4 repair skipped, 5 damaged but `sigil mend` repairs it, 6 damaged, repair
-not checked (time limit `SIGIL_SCRY_PROBE_SECS`, default 3 s; `SIGIL_SCRY_PROBE_SECS=0`; or the seal is over 32 MiB — run `sigil mend`), 7 `unseal --salvage` saved only part (see its report file), 130 stopped with Ctrl-C (SIGINT); 143 SIGTERM; 129 SIGHUP (`sigil show` also deletes its temp plaintext on those three; SIGKILL cannot be caught). Changes: [CHANGELOG.md](../CHANGELOG.md). Guides: [MEND-SCAN.md](MEND-SCAN.md),
+not checked (time limit `SIGIL_SCRY_PROBE_SECS`, default 3 s; `SIGIL_SCRY_PROBE_SECS=0`; or the seal is over 32 MiB — run `sigil mend`), 7 `unseal --salvage` saved only part (see its report file), 8 `verify` or `scry`: the detached .sig checks out, but no trusted signer was given with `--signer`, so the signer is NOT trusted, 9 `verify` or `scry`: the detached .sig checks out but was made by a key other than `--signer`, 10 `verify` or `scry`: `--signer` was given but the .sig is missing, 11 `boot mend`: the .sig is invalid or unreadable, or the --signer value cannot be read (`boot mend` also uses 8, 9 and 10), 130 stopped with Ctrl-C (SIGINT); 143 SIGTERM; 129 SIGHUP (`sigil show` also deletes its temp plaintext on those three; SIGKILL cannot be caught). Changes: [CHANGELOG.md](../CHANGELOG.md). Guides: [MEND-SCAN.md](MEND-SCAN.md),
 [SOFT-RS.md](SOFT-RS.md); walk-through: [wiki/Repairing-a-damaged-file.md](wiki/Repairing-a-damaged-file.md).
 
 On a large-file pack, `mend` also rebuilds damaged length prefixes in front of each chunk star

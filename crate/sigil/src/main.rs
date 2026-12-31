@@ -319,6 +319,9 @@ fn json_ctx(cmd: &Cmd) -> Option<(&'static str, Option<PathBuf>)> {
         Cmd::IdentityTool {
             cmd: IdentityCmd::Info { json: true, .. },
         } => Some(("identity info", None)),
+        Cmd::IdentityTool {
+            cmd: IdentityCmd::ExportPublic { json: true, .. },
+        } => Some(("identity export-public", None)),
         Cmd::Boot {
             cmd: BootCmd::Prepare { json: true, .. },
         } => Some(("boot prepare", None)),
@@ -735,6 +738,12 @@ enum Cmd {
         /// (repeatable; first line, owner-only permissions). There is no literal --ward here
         #[arg(long = "ward-file", value_name = "PATH=PWFILE")]
         ward_file: Vec<String>,
+        /// Trusted signer of the detached .sig: 64-hex Ed25519 public key, or a .pub / .sgk file.
+        /// Without it, an intact signature is reported as NOT trusted and the exit code is 8
+        /// With it: exit 9 if another key signed, exit 1 if the file or .sig was changed,
+        /// exit 10 if the .sig is missing
+        #[arg(long)]
+        signer: Option<String>,
     },
     /// Check a .sg1 Sigil file, or a vault or segment-log Codex folder, without unpacking it or needing a key: how many pieces are intact
     /// and how many are needed, the hash tree, the header copies.
@@ -771,6 +780,12 @@ enum Cmd {
         /// Identity file (.sgk) that opens a Sigil sealed to it with --to (repeatable)
         #[arg(long = "identity")]
         identity: Vec<PathBuf>,
+        /// Trusted signer of the detached .sig: 64-hex Ed25519 public key, or a .pub / .sgk file.
+        /// Without it, an intact signature is reported as NOT trusted and the exit code is 8
+        /// With it: exit 9 if another key signed, exit 1 if the file or .sig was changed,
+        /// exit 10 if the .sig is missing
+        #[arg(long)]
+        signer: Option<String>,
     },
     /// Seal the member names of an old Tome (SGDR v1, names in the clear) into a new
     /// sealed-directory pack (v2). Members are copied as they are; INPUT is never changed.
@@ -1577,6 +1592,18 @@ enum IdentityCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Write only the public half of an identity (.sgk) or public key (.pub) to a new file.
+    #[command(name = "export-public")]
+    ExportPublic {
+        /// Machine-readable result on stdout (one JSON line); human lines go to stderr
+        #[arg(long)]
+        json: bool,
+        /// Identity or public key to read
+        input: PathBuf,
+        /// New file for the public key; an existing file is never overwritten
+        #[arg(short, long)]
+        output: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1954,7 +1981,8 @@ enum BootCmd {
         #[arg(long)]
         no_inject: bool,
     },
-    /// Scry the Sigil; De-scribe the squashfs if it was chewed. Exit 2 = too damaged, 3 = no Sigil.
+    /// Scry the Sigil; De-scribe the squashfs if it was chewed. Exit 2 = too damaged, 3 = no Sigil,
+    /// 8 = signer not pinned, 9 = different signer, 10 = pinned but .sig missing, 11 = invalid .sig or --signer
     Mend {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
@@ -1976,6 +2004,10 @@ enum BootCmd {
         /// Scan known live-boot mounts and block devices.
         #[arg(long)]
         scan: bool,
+        /// Trusted signer of the detached .sig: 64-hex Ed25519 public key, or a .pub / .sgk file.
+        /// Without it, a Sigil whose .sig checks out for an embedded key is refused, like a FAILED one
+        #[arg(long)]
+        signer: Option<String>,
     },
     /// Write Debian live-boot + dracut hooks under a prefix (default /usr). Then rebuild the initrd.
     Install {
@@ -6685,7 +6717,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             talisman,
             identity,
             ward_file,
+            signer,
         } => {
+            pin_signer(signer.as_deref())?;
             let subset = if read_data {
                 Some(100.0)
             } else {
@@ -6698,6 +6732,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         .into(),
                 );
             }
+            let checked = input.clone();
             verify_cmd(
                 input,
                 pass.or(pass_file),
@@ -6707,6 +6742,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 subset_offset,
                 &wards,
             )?;
+            signer_verdict(&checked)?;
         }
         Cmd::Scry {
             input,
@@ -6716,7 +6752,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             pass_file,
             talisman,
             identity,
+            signer,
         } => {
+            pin_signer(signer.as_deref())?;
             if let Some(w) = sigil::weak_random_warning(&input) {
                 eprintln!("warning: {w}");
             }
@@ -6725,6 +6763,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 use std::io::IsTerminal;
                 sigil::tty_progress::enable_if(details && !json && std::io::stderr().is_terminal())
             };
+            let checked = input.clone();
             verify_cmd(
                 input,
                 pass.or(pass_file),
@@ -6734,6 +6773,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 None,
                 &[],
             )?;
+            signer_verdict(&checked)?;
         }
         Cmd::SealFolderNames {
             input,
@@ -8745,6 +8785,38 @@ fn run_identity(cmd: IdentityCmd) -> Result<(), Box<dyn std::error::Error>> {
                 output.display()
             );
         }
+        IdentityCmd::ExportPublic {
+            input,
+            output,
+            json: _,
+        } => {
+            let public = sigil::export_public_identity(&input)?;
+            let bytes = public.to_bytes();
+            use std::io::Write;
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&output)
+                .map_err(|e| format!("{}: {e} (nothing written)", output.display()))?;
+            let written = f.write_all(&bytes).and_then(|()| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    f.set_permissions(fs::Permissions::from_mode(0o644))?;
+                }
+                Ok(())
+            });
+            if let Err(e) = written {
+                drop(f);
+                let _ = fs::remove_file(&output);
+                return Err(format!("{}: {e}", output.display()).into());
+            }
+            json_extra(&format!(
+                ",\"public\":{}",
+                jq(&output.display().to_string())
+            ));
+            say!("public → {}", output.display());
+        }
         IdentityCmd::Info { input, json: _ } => {
             let raw = fs::read(&input)?;
             if is_wrapped(&raw) {
@@ -9000,7 +9072,7 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             if let (Some(by), Some(head)) = (report.signed_by, report.head) {
-                say!("signed by {}  head {}", &hex32(&by)[..16], hex32(&head));
+                say!("signed by {}  head {}", hex32(&by), hex32(&head));
             }
             if report.skipped {
                 say!(
@@ -9491,17 +9563,92 @@ fn warn_if_unlocked_pieces(data: &[u8], who: &str) {
     eprintln!("warning: {msg}");
 }
 
+/// Pin the trusted signer named by `--signer` for the attestation checks that follow.
+fn pin_signer(spec: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    let pk = spec.map(parse_signer).transpose()?;
+    sigil::set_trusted_signer(pk);
+    Ok(())
+}
+
+fn signer_exit(msg: String, exit_code: i32) -> Box<dyn std::error::Error> {
+    Box::new(HintedError {
+        msg,
+        hints: Vec::new(),
+        exit_code,
+    })
+}
+
+/// After `verify` or `scry` succeeded: a detached .sig that does not check out fails (exit 1).
+/// A signature by a key other than `--signer` exits 9. `--signer` without a .sig exits 10.
+/// A signature that checks out with no trusted key given is NOT trusted and exits 8.
+/// The JSON result gets `signer` and `signer_trusted` whenever a signature checks out.
+fn signer_verdict(input: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let trusted = sigil::trusted_signer();
+    if !input.is_file() && trusted.is_none() {
+        return Ok(());
+    }
+    let a = if input.is_file() {
+        sigil::check_attestation(input, trusted.as_ref())?
+    } else {
+        // A directory has no detached signature of its own: a pinned check fails closed.
+        match trusted {
+            Some(expected) => sigil::Attestation::Missing { expected },
+            None => return Ok(()),
+        }
+    };
+    match &a {
+        sigil::Attestation::None => Ok(()),
+        sigil::Attestation::Failed(_) => Err(signer_exit(a.line(), 1)),
+        sigil::Attestation::Missing { .. } => {
+            Err(signer_exit(a.line(), sigil::EXIT_SIGNATURE_MISSING))
+        }
+        sigil::Attestation::Mismatch { signer, .. } => {
+            json_extra(&format!(
+                ",\"signer\":{},\"signer_trusted\":false",
+                jq(&hex::encode(signer))
+            ));
+            Err(signer_exit(a.line(), sigil::EXIT_SIGNER_MISMATCH))
+        }
+        sigil::Attestation::Valid { signer, trusted } => {
+            json_extra(&format!(
+                ",\"signer\":{},\"signer_trusted\":{}",
+                jq(&hex::encode(signer)),
+                trusted == &Some(true)
+            ));
+            if a.untrusted() {
+                return Err(Box::new(HintedError {
+                    msg: a.line(),
+                    hints: vec!["pin the signer: --signer <64-hex public key, .pub or .sgk>".into()],
+                    exit_code: sigil::EXIT_SIGNER_UNTRUSTED,
+                }));
+            }
+            Ok(())
+        }
+    }
+}
+
 /// `--signer`: 64-hex Ed25519 public key, or a .pub / .sgk file.
 fn parse_signer(spec: &str) -> Result<[u8; 32], Box<dyn std::error::Error>> {
     let p = Path::new(spec);
     if p.is_file() {
-        if let Ok(pk) = sigil::PublicIdentity::load(p) {
-            return Ok(pk.ed25519_pk);
+        // A secret identity is never read through the public-key reader, which does not
+        // wipe its buffer. Only the derived public half is kept; the identity is wiped on drop.
+        let mut magic = [0u8; 4];
+        let is_public = {
+            use std::io::Read;
+            let mut f = fs::File::open(p)?;
+            f.read_exact(&mut magic).is_ok() && magic == sigil::PUB_MAGIC
+        };
+        if is_public {
+            return Ok(sigil::PublicIdentity::load(p)?.ed25519_pk);
         }
-        return Ok(load_identity(p)?.public().ed25519_pk);
+        let id = load_identity(p)?;
+        let public = id.public().ed25519_pk;
+        drop(id);
+        return Ok(public);
     }
-    let b = hex::decode(spec.trim())
-        .map_err(|_| format!("--signer: not a file and not hex: {spec}"))?;
+    // Do not echo the value: someone may have pasted secret key material here.
+    let b = hex::decode(spec.trim()).map_err(|_| "--signer: not a file and not hex")?;
     b.try_into()
         .map_err(|_| "--signer hex must be 32 bytes (64 hex chars)".into())
 }
@@ -10551,10 +10698,61 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                         verified: c.verified,
                         fixed: Vec::new(),
                     };
-                    if json {
-                        print!("{}", r.to_json());
+                    // Report where the trusted key came from without changing the exit code
+                    // or the status: automated log checks depend on both.
+                    let key = c.head_signer.or(c.manifest_signer);
+                    let trust = if c.signed || c.manifest_signer.is_some() || signer.is_some() {
+                        let shown = key.map(hex::encode).unwrap_or_else(|| "none".to_string());
+                        Some(match signer {
+                            Some(external) => {
+                                let trust = if r.exit_code() >= 2
+                                    || r.findings.iter().any(|f| {
+                                        f.code == "head-signer"
+                                            || f.code == "head-signature"
+                                            || f.code == "head-unsigned"
+                                    }) {
+                                    format!("not confirmed by --signer {}", hex::encode(external))
+                                } else {
+                                    "trusted: checked against --signer".to_string()
+                                };
+                                ("external", format!("signer {shown}: {trust}"), trust)
+                            }
+                            None => {
+                                let trust =
+                                    "pinned by the log's own manifest (not externally trusted)"
+                                        .to_string();
+                                ("manifest", format!("signer {shown}: {trust}"), trust)
+                            }
+                        })
                     } else {
-                        print!("{}", r.render_as("log verify"));
+                        None
+                    };
+                    if json {
+                        let mut out = r.to_json();
+                        if let Some((source, _, trust)) = &trust {
+                            let end = out.trim_end().len();
+                            if end > 0 && out[..end].ends_with('}') {
+                                let signer_json = key
+                                    .map(|k| jq(&hex::encode(k)))
+                                    .unwrap_or_else(|| "null".to_string());
+                                out.insert_str(
+                                    end - 1,
+                                    &format!(
+                                        ",\"signer\":{signer_json},\"signer_source\":{},\"signer_trust\":{}",
+                                        jq(source),
+                                        jq(trust)
+                                    ),
+                                );
+                            }
+                        }
+                        print!("{out}");
+                    } else {
+                        let mut out = r.render_as("log verify");
+                        if let Some((_, line, _)) = &trust {
+                            out.push_str(line);
+                            out.push('\n');
+                        }
+                        print!("{out}");
                     }
                     std::process::exit(r.exit_code());
                 }
@@ -10876,8 +11074,8 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             println!(
-                "signer added: {}…  head {}:{}  (signed by the new key; {} earlier entr{} written unsigned)",
-                &hex::encode(r.signer)[..16],
+                "signer added: {}  head {}:{}  (signed by the new key; {} earlier entr{} written unsigned)",
+                hex::encode(r.signer),
                 r.covered,
                 hex::encode(r.root),
                 r.covered,
@@ -10912,10 +11110,10 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             println!(
-                "signer handover {}: {}… → {}…  head {}:{}  (signed by the outgoing key)",
+                "signer handover {}: {} → {}  head {}:{}  (signed by the outgoing key)",
                 r.entry,
-                &hex::encode(r.from)[..16],
-                &hex::encode(r.to)[..16],
+                hex::encode(r.from),
+                hex::encode(r.to),
                 r.entry,
                 hex::encode(r.root)
             );
@@ -11473,6 +11671,9 @@ fn run_boot(cmd: BootCmd) -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 match inject_initrd(&root, &exe) {
                     Ok(p) => say!("initrd injected → {} (backup next to it as .bak)", p.display()),
+                    Err(sigil::Error::BootAttest { message, exit_code }) => {
+                        return Err(signer_exit(message, exit_code));
+                    }
                     Err(e) => eprintln!(
                         "initrd not injected ({e}). The stick still has live/sigil. Put the hook in the initrd, or: sigil boot install && rebuild the live initrd."
                     ),
@@ -11487,16 +11688,27 @@ fn run_boot(cmd: BootCmd) -> Result<(), Box<dyn std::error::Error>> {
             talisman,
             stage,
             scan,
+            signer,
             json: _,
         } => {
+            pin_signer(signer.as_deref())
+                .map_err(|e| signer_exit(e.to_string(), sigil::EXIT_BOOT_SIGNATURE_FAILED))?;
             let pass = pass.or(pass_file);
             let pass = boot_pass(pass, talisman)?;
             let out = if scan {
-                mend_scan(&stage, pass.as_deref())?
+                mend_scan(&stage, pass.as_deref())
             } else {
                 let root = root.ok_or("boot mend needs a mounted USB path, or --scan")?;
-                mend_boot(&root, pass.as_deref(), &stage)?
-            };
+                mend_boot(&root, pass.as_deref(), &stage)
+            }
+            .map_err(|e| -> Box<dyn std::error::Error> {
+                match e {
+                    sigil::Error::BootAttest { message, exit_code } => {
+                        signer_exit(message, exit_code)
+                    }
+                    e => e.into(),
+                }
+            })?;
             match out {
                 BootOutcome::Intact { find } => {
                     say!("boot intact: {} is itself", find.payload.display());

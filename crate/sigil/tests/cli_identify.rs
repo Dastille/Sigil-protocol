@@ -210,22 +210,21 @@ fn older_encrypted_archive_says_its_name_is_readable() {
 }
 
 #[test]
-fn signature_is_checked_and_shown_short() {
+fn signature_is_checked_and_shown_in_full() {
     let d = common::scratch("identify-signed");
     photo(&d, "photo.jpg");
     ok(&d, &["keygen", "-o", "id.sgk"]);
     ok(&d, &["inscribe", "-o", "a.sg1", "photo.jpg"]);
     ok(&d, &["sign", "--key", "id.sgk", "a.sg1"]);
-    let o = scry(&d, "a.sg1", 0, &[]);
+    // No --signer: an intact signature is NOT trusted, exit 8.
+    let o = scry(&d, "a.sg1", 8, &[]);
     let s = row(&o, "Signed");
+    let key = hex::encode(&fs::read(d.join("a.sg1.sig")).expect("sig")[4..36]);
     assert!(
-        s.starts_with("yes, the signature matches this file; key "),
+        s.starts_with("signature valid for an embedded key that is NOT trusted"),
         "{s}"
     );
-    assert!(
-        s.contains('…') && s.contains("check that it is a key you trust"),
-        "{s}"
-    );
+    assert!(s.contains(&key) && !s.contains('…'), "{s}");
     let j = out(&sigil(&d, &["scry", "--json", "a.sg1"]));
     assert!(j.contains("\"signed\":\"valid\",\"signer\":\""), "{j}");
     // A changed signature is reported, not trusted.
@@ -233,7 +232,8 @@ fn signature_is_checked_and_shown_short() {
     let last = sig.len() - 1;
     sig[last] ^= 1;
     fs::write(d.join("a.sg1.sig"), sig).expect("write");
-    let o = scry(&d, "a.sg1", 0, &[]);
+    // A .sig that does not check out now fails the command (exit 1).
+    let o = scry(&d, "a.sg1", 1, &[]);
     assert!(
         row(&o, "Signed").starts_with("signature does NOT match"),
         "{}",

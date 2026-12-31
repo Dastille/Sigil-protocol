@@ -5,7 +5,6 @@
 //! squashfs is, initrd runs `sigil boot mend`. Intact → continue. Chewed → De-scribe.
 //! Too damaged → stop. Sigil will not guess.
 
-use crate::attest::verify_attestation;
 use crate::header::locate_header;
 use crate::work::{index_pack, inscribe_path, is_work_pack, read_facet_digests, unseal_path};
 use crate::{sha256, sha256_path, verify, Mode, Result, DEFAULT_CHUNK};
@@ -171,12 +170,42 @@ pub fn mend_find(find: &BootFind, pass: Option<&str>, stage: &Path) -> Result<Bo
 }
 
 fn refuse_if_attest_forged(mark: &Path) -> Result<()> {
-    match verify_attestation(mark) {
-        Ok(s) if s.contains("FAILED") => Err(crate::Error::Msg(format!(
-            "Attest refused this Sigil — {s}. Will not boot it."
-        ))),
-        _ => Ok(()),
-    }
+    // A .sig carries its own public key, so an intact signature with no trusted key
+    // (--signer) does not show who signed it. Refuse it like a FAILED one.
+    use crate::attest::{self, Attestation};
+    let a = match attest::check_attestation(mark, attest::trusted_signer().as_ref()) {
+        Ok(a) => a,
+        Err(e) => {
+            return Err(crate::Error::BootAttest {
+                message: format!(
+                    "Attest refused this Sigil — could not read the .sig: {e}. Will not boot it."
+                ),
+                exit_code: attest::EXIT_BOOT_SIGNATURE_FAILED,
+            })
+        }
+    };
+    let exit_code = match &a {
+        Attestation::None
+        | Attestation::Valid {
+            trusted: Some(true),
+            ..
+        } => return Ok(()),
+        Attestation::Valid { trusted: None, .. } => attest::EXIT_SIGNER_UNTRUSTED,
+        Attestation::Mismatch { .. }
+        | Attestation::Valid {
+            trusted: Some(false),
+            ..
+        } => attest::EXIT_SIGNER_MISMATCH,
+        Attestation::Missing { .. } => attest::EXIT_SIGNATURE_MISSING,
+        Attestation::Failed(_) => attest::EXIT_BOOT_SIGNATURE_FAILED,
+    };
+    Err(crate::Error::BootAttest {
+        message: format!(
+            "Attest refused this Sigil — {}. Will not boot it.",
+            a.line()
+        ),
+        exit_code,
+    })
 }
 
 fn scry_or_refuse(mark: &Path) -> Result<()> {
@@ -345,7 +374,13 @@ pub fn mend_scan(stage: &Path, pass: Option<&str>) -> Result<BootOutcome> {
         match mend_boot(&mp, pass, stage) {
             Ok(o) => return Ok(o),
             Err(e) => {
-                last = e;
+                // Keep a signature refusal so the boot hooks stop instead of continuing
+                // after a later disk fails for another reason.
+                if !matches!(last, crate::Error::BootAttest { .. })
+                    || matches!(e, crate::Error::BootAttest { .. })
+                {
+                    last = e;
+                }
                 let _ = Command::new("umount").arg(&mp).status();
             }
         }
@@ -581,6 +616,50 @@ fn repack_initrd(inner: &Path, dest: &Path, kind: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuse to write an initrd for a signed boot image when no boot signer is pinned.
+/// Returns a warning when the explicit override allows it.
+fn check_injected_boot_signer(
+    root: &Path,
+    host_signer: &Path,
+    inner: &Path,
+    allow_unpinned: bool,
+) -> Result<Option<String>> {
+    let Some(find) = find_boot_mark(root) else {
+        return Ok(None);
+    };
+    let mut sig = find.mark.clone().into_os_string();
+    sig.push(".sig");
+    if fs::symlink_metadata(PathBuf::from(sig)).is_err()
+        || fs::symlink_metadata(host_signer).is_ok()
+    {
+        return Ok(None);
+    }
+    // An initrd may already carry the pinned key from an earlier build.
+    if inner.join("etc/sigil/boot-signer.pub").is_file() {
+        return Ok(None);
+    }
+    let message = "Sigil: no pinned boot signer at /etc/sigil/boot-signer.pub. An initrd built without it will refuse to boot a signed Sigil boot image and stop in an emergency shell.\n\
+To pin the signer you trust (use your signing .sgk or its .pub file; only the public key is written):\n  \
+sudo mkdir -p /etc/sigil\n  \
+sudo sigil identity export-public ./me.sgk -o /etc/sigil/boot-signer.pub\n  \
+sigil boot install\n  \
+sudo update-initramfs -u\n\
+(or sudo dracut --force on a dracut system). To inject into the USB initrd anyway:\n  \
+rerun sigil with SIGIL_BOOT_ALLOW_UNPINNED=1";
+    if allow_unpinned {
+        Ok(Some(format!(
+            "{message}\nSigil: warning: SIGIL_BOOT_ALLOW_UNPINNED=1 is set; building the initrd without a pinned boot signer."
+        )))
+    } else {
+        Err(crate::Error::BootAttest {
+            message: format!(
+                "{message}\nSigil: refusing to rebuild the initrd; the existing initrd was not changed."
+            ),
+            exit_code: crate::attest::EXIT_SIGNER_UNTRUSTED,
+        })
+    }
+}
+
 /// Unpack the USB's initrd, drop `sigil` + live-premount hook in, repack. Backs up to `*.bak` once.
 pub fn inject_initrd(root: &Path, sigil_bin: &Path) -> Result<PathBuf> {
     let initrd = find_initrd(root).ok_or_else(|| {
@@ -621,6 +700,32 @@ pub fn inject_initrd(root: &Path, sigil_bin: &Path) -> Result<PathBuf> {
         }
         fs::write(&dest, body).map_err(|e| crate::Error::Msg(e.to_string()))?;
         unix_exec(&dest)?;
+    }
+
+    let host_signer = Path::new("/etc/sigil/boot-signer.pub");
+    let allow_unpinned = std::env::var_os("SIGIL_BOOT_ALLOW_UNPINNED").is_some_and(|v| v == "1");
+    if let Some(warning) = check_injected_boot_signer(root, host_signer, &inner, allow_unpinned)? {
+        eprintln!("{warning}");
+    }
+    if fs::symlink_metadata(host_signer).is_ok() {
+        let public = crate::PublicIdentity::load(host_signer).map_err(|_| {
+            crate::Error::Msg(
+                "/etc/sigil/boot-signer.pub must be a public .pub file created by sigil keygen"
+                    .into(),
+            )
+        })?;
+        let dir = inner.join("etc/sigil");
+        let dest = dir.join("boot-signer.pub");
+        for p in [inner.join("etc"), dir.clone(), dest.clone()] {
+            if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(crate::Error::Msg(format!(
+                    "initrd path {} is a symbolic link; not writing the boot signer",
+                    p.strip_prefix(&inner).unwrap_or(&p).display()
+                )));
+            }
+        }
+        fs::create_dir_all(&dir).map_err(|e| crate::Error::Msg(e.to_string()))?;
+        public.write(&dest)?;
     }
 
     let kind = detect_compress(&initrd);
@@ -685,6 +790,45 @@ mod tests {
         let squash = dir.join("live/filesystem.squashfs");
         fs::write(&squash, payload).unwrap();
         squash
+    }
+
+    #[test]
+    fn injected_initrd_refuses_a_signed_boot_image_without_a_pin() {
+        let dir = boot_tmp("inject-pin");
+        let inner = dir.join("inner");
+        fs::create_dir_all(&inner).unwrap();
+        let host = dir.join("boot-signer.pub");
+        let mark = dir.join(format!("{}.sg1", SQUASH_NAMES[0]));
+        fs::write(&mark, b"boot image").unwrap();
+
+        // Unsigned images do not need a pin.
+        assert!(check_injected_boot_signer(&dir, &host, &inner, false)
+            .unwrap()
+            .is_none());
+
+        fs::write(dir.join(format!("{}.sg1.sig", SQUASH_NAMES[0])), b"sig").unwrap();
+        let err = check_injected_boot_signer(&dir, &host, &inner, false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("emergency shell"), "{err}");
+        assert!(err.contains("sigil identity export-public"), "{err}");
+
+        let warning = check_injected_boot_signer(&dir, &host, &inner, true)
+            .unwrap()
+            .unwrap();
+        assert!(warning.contains("SIGIL_BOOT_ALLOW_UNPINNED=1"), "{warning}");
+
+        fs::write(&host, b"pin").unwrap();
+        assert!(check_injected_boot_signer(&dir, &host, &inner, false)
+            .unwrap()
+            .is_none());
+        fs::remove_file(&host).unwrap();
+
+        fs::create_dir_all(inner.join("etc/sigil")).unwrap();
+        fs::write(inner.join("etc/sigil/boot-signer.pub"), b"pin").unwrap();
+        assert!(check_injected_boot_signer(&dir, &host, &inner, false)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
