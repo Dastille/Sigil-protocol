@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Upgrading: signed files now need --signer
+
+Checking a signed file with `sigil verify` or `sigil scry` now exits 8 unless you pass `--signer`.
+Use a public key you already trust, for example `sigil verify file.sg1 --signer me.sgk.pub`.
+Do not take that key from the file being checked. Exit 8 means the signature is intact but
+the signer is not pinned; 9 means a different signer; 10 means `--signer` was given and
+the `.sig` is missing; 1 includes a changed file or signature. Update scripts that run these
+commands. For boot hooks, copy the trusted public `.pub` file to `/etc/sigil/boot-signer.pub`,
+run `sigil boot install` and rebuild the initrd (or run `sigil boot prepare` again).
+Unsigned files are unchanged unless you pass `--signer`.
+
 ### Changed
 
 - `sigil path --pretty` now says when a file has an identity-key recipient list that
@@ -15,7 +26,7 @@
 - When the recipient-list check cannot read the file, the caveat is now shown instead of
   left out.
 
-- A detached `.sig` carries the signer's public key, so `verify` and `scry` and their summaries no longer describe an intact signature without saying whether its signer is trusted. Without `--signer` they print `signature valid for an embedded key that is NOT trusted` and exit with the new code 8. With `--signer <64-hex public key, .pub or .sgk>` a match prints `signature valid, signer … trusted` and exits 0. A signature by another key exits 9; a changed file or `.sig` exits 1; `--signer` with no `.sig` exits 10. `--json` adds `signer` and `signer_trusted`, and `recipients_authenticated` is unchanged. Signers are always shown as full 64-hex public keys. `boot mend` refuses an untrusted signer like a FAILED one unless `--signer` matches, and refuses a missing `.sig` when `--signer` is given. `log verify` keeps its exit code and status, and now says the signer is `pinned by the log's own manifest (not externally trusted)` unless `--signer` is given; its JSON adds `signer_source` (`manifest` or `external`).
+- A detached `.sig` carries the signer's public key, so `verify` and `scry` and their summaries no longer describe an intact signature without saying whether its signer is trusted. Without `--signer` they print `signature valid for an embedded key that is NOT trusted` and exit with the new code 8. With `--signer <64-hex public key, .pub or .sgk>` a match prints `signature valid, signer … trusted` and exits 0. A signature by another key exits 9; a changed file or `.sig` exits 1; `--signer` with no `.sig` exits 10. `--json` adds `signer` and `signer_trusted`, and `recipients_authenticated` is unchanged. Signers are always shown as full 64-hex public keys. `boot mend` refuses an untrusted signer like a FAILED one unless `--signer` matches, and refuses a missing `.sig` when `--signer` is given. It exits 8, 9, 10, or 11 for an invalid signature or signer key. The boot hooks pass `/etc/sigil/boot-signer.pub` when it is present and stop on these codes. `scripts/make-recovery-kit.sh --check` warns and continues on exit 8, refuses 9 and 10, and accepts `--signer`. `log verify` keeps its exit code and status, and now says the signer is `pinned by the log's own manifest (not externally trusted)` unless `--signer` is given; its JSON adds `signer_source` (`manifest` or `external`).
 
 - `verify` and `scry` on a file sealed to identity keys (`--to`) now add the line
   `recipient list: not authenticated (a removed or changed recipient is not detected by this check)`.

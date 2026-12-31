@@ -212,6 +212,10 @@ pub const EXIT_SIGNER_MISMATCH: i32 = 9;
 /// Exit code of `verify` and `scry` when `--signer` was given but there is no `.sig`.
 pub const EXIT_SIGNATURE_MISSING: i32 = 10;
 
+/// Exit code of `boot mend` when the detached `.sig` is invalid or cannot be read, or when
+/// the `--signer` value cannot be read.
+pub const EXIT_BOOT_SIGNATURE_FAILED: i32 = 11;
+
 /// What a detached `.sig` says about its file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Attestation {

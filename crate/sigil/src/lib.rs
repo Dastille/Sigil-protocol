@@ -148,7 +148,8 @@ use std::io::{Read, Write};
 pub use attest::{
     attest, attest_unlocking, attest_unlocking_force, check_attestation, keygen as attest_keygen,
     set_trusted_signer, talisman_pass, trusted_signer, verify_attestation, Attestation,
-    EXIT_SIGNATURE_MISSING, EXIT_SIGNER_MISMATCH, EXIT_SIGNER_UNTRUSTED,
+    EXIT_BOOT_SIGNATURE_FAILED, EXIT_SIGNATURE_MISSING, EXIT_SIGNER_MISMATCH,
+    EXIT_SIGNER_UNTRUSTED,
 };
 pub use boot::{
     copy_sigil_binary, find_boot_mark, inject_initrd, install_hooks, mend_boot, mend_scan,
@@ -414,6 +415,14 @@ impl Mode {
 pub enum Error {
     #[error("{0}")]
     Msg(String),
+    /// Boot refused a detached signature; carries the exit code for the boot hooks.
+    #[error("{message}")]
+    BootAttest {
+        /// The error shown to the user.
+        message: String,
+        /// 8, 9, 10 or 11; see the exit code table.
+        exit_code: i32,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

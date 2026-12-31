@@ -332,3 +332,49 @@ fn copies_supplied_release_minisig() {
         fs::read(release_pubkey()).unwrap()
     );
 }
+
+#[test]
+fn check_warns_on_unpinned_signer_and_passes_through_signer() {
+    let d = setup("kit-signer");
+    let sig = Path::new(env!("CARGO_BIN_EXE_sigil"));
+    run(sig, &d, &["sign", "note.sg1", "--key", "me.sgk"]);
+    run(sig, &d, &["keygen", "-o", "other.sgk"]);
+
+    let (c, o) = kit(&d, &["note.sg1", "--check", "--dry-run"]);
+    assert_eq!(c, 0, "{o}");
+    assert!(o.contains("intact, signer not pinned"), "{o}");
+    assert!(!o.contains("repair it first"), "{o}");
+
+    let (c, o) = kit(
+        &d,
+        &["note.sg1", "--check", "--dry-run", "--signer", "me.sgk.pub"],
+    );
+    assert_eq!(c, 0, "{o}");
+    assert!(!o.contains("intact, signer not pinned"), "{o}");
+
+    let (c, o) = kit(
+        &d,
+        &[
+            "note.sg1",
+            "--check",
+            "--dry-run",
+            "--signer",
+            "other.sgk.pub",
+        ],
+    );
+    assert_eq!(c, 2, "{o}");
+    assert!(o.contains("exit 9"), "{o}");
+    assert!(!o.contains("repair it first"), "{o}");
+
+    fs::remove_file(d.join("note.sg1.sig")).unwrap();
+    let (c, o) = kit(
+        &d,
+        &["note.sg1", "--check", "--dry-run", "--signer", "me.sgk.pub"],
+    );
+    assert_eq!(c, 2, "{o}");
+    assert!(o.contains("exit 10"), "{o}");
+
+    let (c, o) = kit(&d, &["note.sg1", "--dry-run", "--signer", "me.sgk.pub"]);
+    assert_eq!(c, 2, "{o}");
+    assert!(o.contains("--signer needs --check"), "{o}");
+}

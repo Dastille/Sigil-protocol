@@ -493,6 +493,10 @@ detect reports in `scrub.rs` / `doctor.rs`):
 | 5 | Damaged, will not open as-is, and `sigil mend` repairs it (checked: the repair ran in memory and passed the full check) | `scry` / `verify` / `unseal` / `open` when `live < need` (e.g. scattered bit rot) |
 | 6 | Damaged, will not open as-is; whether `sigil mend` can repair it was not found out (the repair check ran out of time, was turned off, or the seal is over 32 MiB) | same commands; run `sigil mend` to find out |
 | 7 | Partly saved: some files were written, but at least one was lost, written under another name, or not tried because a limit stopped the run; or, with `--mine`, at least one file is locked to other keys | `unseal --salvage` (see its report file), `unseal --mine` (locked files listed on stderr) |
+| 8 | Intact signature, signer not pinned | `verify`, `scry` or `boot mend` without `--signer` |
+| 9 | Signed by a different key | `verify`, `scry` or `boot mend`: the signature does not match `--signer` |
+| 10 | Required signature missing | `verify`, `scry` or `boot mend`: `--signer` was given but there is no `.sig` |
+| 11 | Boot signature or signer key invalid | `boot mend`: the `.sig` is invalid or unreadable, or the `--signer` value cannot be read |
 | 130 | Stopped with Ctrl-C, nothing written (`unseal --salvage`: files already saved stay, each one checked) | `mend` stopped safely |
 
 A failed `mend` leaves the damaged file exactly as it was and writes no output file.

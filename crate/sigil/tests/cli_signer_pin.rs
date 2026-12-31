@@ -485,3 +485,138 @@ fn signer_sgk_uses_only_the_public_half_and_never_prints_secrets() {
     assert!(!text(&o).contains(&raw_master));
     assert!(!text(&o).contains(&hex::encode(id.ed25519_seed)));
 }
+
+#[test]
+fn boot_signer_refusals_have_distinct_exit_codes() {
+    let d = fixture("pin-boot-codes");
+    let dir = d.path();
+    let alice = pubkey(dir, "alice.sgk");
+    let mallory = pubkey(dir, "mallory.sgk");
+    fs::create_dir_all(dir.join("usb/live")).unwrap();
+    fs::copy(
+        dir.join("a.sg1"),
+        dir.join("usb/live/filesystem.squashfs.sg1"),
+    )
+    .unwrap();
+    fs::copy(
+        dir.join("a.sg1.sig"),
+        dir.join("usb/live/filesystem.squashfs.sg1.sig"),
+    )
+    .unwrap();
+    let boot = |pin: Option<&str>| {
+        let mut args = vec!["boot", "mend", "usb", "--stage", "stage"];
+        if let Some(p) = pin {
+            args.extend(["--signer", p]);
+        }
+        sigil(dir, &args)
+    };
+    assert_eq!(boot(None).status.code(), Some(8));
+    assert_eq!(boot(Some(&mallory)).status.code(), Some(9));
+    let good = boot(Some(&alice));
+    assert!(good.status.success(), "{}", text(&good));
+
+    let mut b = fs::read(dir.join("usb/live/filesystem.squashfs.sg1.sig")).unwrap();
+    let n = b.len();
+    b[n - 1] ^= 1;
+    fs::write(dir.join("usb/live/filesystem.squashfs.sg1.sig"), b).unwrap();
+    let o = boot(Some(&alice));
+    assert_eq!(o.status.code(), Some(11), "{}", text(&o));
+
+    fs::remove_file(dir.join("usb/live/filesystem.squashfs.sg1.sig")).unwrap();
+    let o = boot(None);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    let o = boot(Some(&alice));
+    assert_eq!(o.status.code(), Some(10), "{}", text(&o));
+}
+
+#[cfg(unix)]
+#[test]
+fn boot_hooks_pass_configured_signer_and_report_untrusted_signer() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = common::scratch("pin-boot-hooks");
+    let dir = d.path();
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let write_exec = |p: &Path, body: &str| {
+        fs::write(p, body).unwrap();
+        fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    write_exec(
+        &bin.join("sigil"),
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOOK_ARGS\"\nexit \"$HOOK_EXIT\"\n",
+    );
+    write_exec(
+        &bin.join("stop"),
+        "#!/bin/sh\necho \"stopped: $*\"\nexit 77\n",
+    );
+    let config = dir.join("boot-signer.pub");
+    let args_file = dir.join("args");
+    for hook in ["dracut-mend.sh", "init-premount.sh", "live-premount.sh"] {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("boot")
+            .join(hook);
+        let mut body = fs::read_to_string(src).unwrap();
+        let root = dir.display().to_string();
+        body = body
+            .replace("/etc/sigil/boot-signer.pub", &config.display().to_string())
+            .replace("/run/sigil", &format!("{root}/run"))
+            .replace("/scripts/functions", &format!("{root}/no-functions"))
+            .replace("exec /bin/sh", "exec stop");
+        // Do not look at media mounted on the machine running the tests.
+        for medium in [
+            "/lib/live/mount/medium",
+            "/run/live/medium",
+            "/run/initramfs/live",
+            "/cdrom",
+        ] {
+            body = body.replace(medium, &format!("{root}/absent-medium"));
+        }
+        body = format!(
+            "emergency_shell() {{ echo emergency; exit 77; }}\npanic() {{ echo \"panic: $*\"; }}\n{}",
+            body.lines().skip(1).collect::<Vec<_>>().join("\n")
+        );
+        let copy = dir.join(hook);
+        fs::write(&copy, body).unwrap();
+        let run = |code: i32| {
+            let _ = fs::remove_file(&args_file);
+            Command::new("/bin/sh")
+                .arg(&copy)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env_remove("SIGIL_MEDIUM")
+                .env("HOOK_ARGS", &args_file)
+                .env("HOOK_EXIT", code.to_string())
+                .output()
+                .unwrap()
+        };
+        let _ = fs::remove_file(&config);
+        let o = run(0);
+        assert!(o.status.success(), "{hook}: {}", text(&o));
+        let args = fs::read_to_string(&args_file).unwrap();
+        assert!(!args.contains("--signer"), "{hook}: {args}");
+
+        fs::write(&config, "configured").unwrap();
+        let o = run(0);
+        assert!(o.status.success(), "{hook}: {}", text(&o));
+        let args = fs::read_to_string(&args_file).unwrap();
+        assert!(
+            args.contains(&format!("--signer\n{}\n", config.display())),
+            "{hook}: {args}"
+        );
+
+        for code in [8, 9, 10, 11] {
+            let o = run(code);
+            let t = text(&o);
+            assert_eq!(o.status.code(), Some(77), "{hook} exit {code}: {t}");
+            assert!(t.contains("not trusted"), "{hook} exit {code}: {t}");
+            assert!(
+                t.contains(&config.display().to_string()),
+                "{hook} exit {code}: {t}"
+            );
+            assert!(!t.contains("too damaged"), "{hook} exit {code}: {t}");
+        }
+        let o = run(2);
+        let t = text(&o);
+        assert_eq!(o.status.code(), Some(77), "{hook}: {t}");
+        assert!(t.contains("too damaged"), "{hook}: {t}");
+    }
+}

@@ -1966,7 +1966,8 @@ enum BootCmd {
         #[arg(long)]
         no_inject: bool,
     },
-    /// Scry the Sigil; De-scribe the squashfs if it was chewed. Exit 2 = too damaged, 3 = no Sigil.
+    /// Scry the Sigil; De-scribe the squashfs if it was chewed. Exit 2 = too damaged, 3 = no Sigil,
+    /// 8 = signer not pinned, 9 = different signer, 10 = pinned but .sig missing, 11 = invalid .sig or --signer
     Mend {
         /// Machine-readable result on stdout (one JSON line); human lines go to stderr
         #[arg(long)]
@@ -11640,15 +11641,24 @@ fn run_boot(cmd: BootCmd) -> Result<(), Box<dyn std::error::Error>> {
             signer,
             json: _,
         } => {
-            pin_signer(signer.as_deref())?;
+            pin_signer(signer.as_deref())
+                .map_err(|e| signer_exit(e.to_string(), sigil::EXIT_BOOT_SIGNATURE_FAILED))?;
             let pass = pass.or(pass_file);
             let pass = boot_pass(pass, talisman)?;
             let out = if scan {
-                mend_scan(&stage, pass.as_deref())?
+                mend_scan(&stage, pass.as_deref())
             } else {
                 let root = root.ok_or("boot mend needs a mounted USB path, or --scan")?;
-                mend_boot(&root, pass.as_deref(), &stage)?
-            };
+                mend_boot(&root, pass.as_deref(), &stage)
+            }
+            .map_err(|e| -> Box<dyn std::error::Error> {
+                match e {
+                    sigil::Error::BootAttest { message, exit_code } => {
+                        signer_exit(message, exit_code)
+                    }
+                    e => e.into(),
+                }
+            })?;
             match out {
                 BootOutcome::Intact { find } => {
                     say!("boot intact: {} is itself", find.payload.display());

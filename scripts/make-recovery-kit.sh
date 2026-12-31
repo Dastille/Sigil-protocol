@@ -3,12 +3,12 @@
 # given archives later, without assuming anything is installed. Writes DEST/sigil-recovery/.
 #
 #   scripts/make-recovery-kit.sh [--dest DIR] [--bin FILE]... [--spec FILE] [--minisig FILE]
-#                                [--check] [--dry-run] [--force] ARCHIVE...
+#                                [--check [--signer KEY]] [--dry-run] [--force] ARCHIVE...
 #
 # ARCHIVE  .sg1 files or segment log folders (NAME.sigil). Hashed into ARCHIVES.sha256 (every
 #          file of a log folder), never copied.
 # --check  first run `sigil scry` (.sg1) / `sigil log verify` (log folder) on each ARCHIVE with
-#          a binary in the recovery folder; refuse to write the folder if one is damaged or unreadable (no keys used).
+#          a binary in the recovery folder; refuse to write the folder if one is damaged or unreadable (no keys used). Exit 8 (intact, signer not pinned) warns and continues; --signer KEY (64-hex public key, .pub or .sgk) is passed to the check.
 # --dest   where to create sigil-recovery/ (default: the folder of the first ARCHIVE)
 # --bin    a sigil binary to include (repeatable; e.g. release builds for other platforms).
 #          Default: the one being run ($SIGIL or `sigil` on PATH), named for this platform.
@@ -47,7 +47,7 @@ refuse_secret() {
 }
 pubkey="$here/../keys/sigil-release.pub"
 dest=""; spec="$here/../docs/sigil-v1.txt"; bins=(); archives=(); dry=0; force=0; check=0
-minisig=""
+minisig=""; signer=""; have_signer=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dest) [ $# -ge 2 ] || usage; dest="$2"; shift 2 ;;
@@ -56,6 +56,7 @@ while [ $# -gt 0 ]; do
     --minisig) [ $# -ge 2 ] || usage; minisig="$2"; shift 2 ;;
     --dry-run) dry=1; shift ;;
     --check) check=1; shift ;;
+    --signer) [ $# -ge 2 ] && [ -n "$2" ] || die "--signer needs a public key or key file"; signer="$2"; have_signer=1; shift 2 ;;
     --force) force=1; shift ;;
     -h|--help) usage ;;
     --pass|--pass-file|--identity|--ward|--ward-file) die "$1: a recovery folder never holds secrets" ;;
@@ -63,6 +64,7 @@ while [ $# -gt 0 ]; do
     *) archives+=("$1"); shift ;;
   esac
 done
+if [ "$have_signer" -eq 1 ] && [ "$check" -ne 1 ]; then die "--signer needs --check"; fi
 [ ${#archives[@]} -ge 1 ] || die "no ARCHIVE given (a .sg1 file or a NAME.sigil log folder)"
 for a in "${archives[@]}"; do
   [ -e "$a" ] || die "archive not found: $a"
@@ -129,11 +131,18 @@ else die "need sha256sum or shasum" 3; fi
 version="$("${bins[0]}" --version 2>/dev/null | head -1)"; [ -n "$version" ] || version="sigil (version unknown)"
 
 if [ $check -eq 1 ]; then
+  pin=()
+  if [ "$have_signer" -eq 1 ]; then pin=(--signer "$signer"); fi
   for a in "${archives[@]}"; do
-    if [ -d "$a" ]; then out="$("${bins[0]}" log verify "$a" 2>&1)"; rc=$?
-    else out="$("${bins[0]}" scry "$a" 2>&1)"; rc=$?; fi
+    if [ -d "$a" ]; then out="$("${bins[0]}" log verify "$a" ${pin[@]+"${pin[@]}"} 2>&1)"; rc=$?
+    else out="$("${bins[0]}" scry "$a" ${pin[@]+"${pin[@]}"} 2>&1)"; rc=$?; fi
+    if [ ! -d "$a" ] && [ $rc -eq 8 ] && [ "$have_signer" -eq 0 ]; then
+      echo "make-recovery-kit: warning: $a: intact, signer not pinned. Continuing; pass --signer KEY to confirm who signed it." >&2
+    elif [ $rc -eq 8 ] || [ $rc -eq 9 ] || [ $rc -eq 10 ]; then
+      printf '%s\n' "$out" >&2
+      die "check failed for $a (exit $rc): the signer could not be confirmed; check the signature and --signer"
     # log verify: 1 = warnings only (still readable); anything else non-zero is damage
-    if [ $rc -ne 0 ] && { [ ! -d "$a" ] || [ $rc -ne 1 ]; }; then
+    elif [ $rc -ne 0 ] && { [ ! -d "$a" ] || [ $rc -ne 1 ]; }; then
       printf '%s\n' "$out" >&2
       die "check failed for $a (exit $rc): repair it first (sigil mend / sigil log mend), then write the recovery folder"
     fi

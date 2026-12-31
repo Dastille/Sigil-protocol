@@ -2021,7 +2021,7 @@ fn pool_mixed_err(n: usize, sources: &[&Path], parsed: &[PoolPacket]) -> crate::
     if by_source.len() > MAX_LISTED {
         listed.push(format!("{} more sources", by_source.len() - MAX_LISTED));
     }
-    let crate::Error::Msg(base) = mixed_complete_err(n);
+    let base = mixed_complete_err(n).to_string();
     err(format!(
         "{base}. Files in each source: {}. Drop the sources of the files you do not want and gather the rest",
         listed.join("; ")

@@ -172,14 +172,40 @@ pub fn mend_find(find: &BootFind, pass: Option<&str>, stage: &Path) -> Result<Bo
 fn refuse_if_attest_forged(mark: &Path) -> Result<()> {
     // A .sig carries its own public key, so an intact signature with no trusted key
     // (--signer) does not show who signed it. Refuse it like a FAILED one.
-    match crate::attest::check_attestation(mark, crate::attest::trusted_signer().as_ref()) {
-        Ok(a) if a.refused() || a.untrusted() => Err(crate::Error::Msg(format!(
+    use crate::attest::{self, Attestation};
+    let a = match attest::check_attestation(mark, attest::trusted_signer().as_ref()) {
+        Ok(a) => a,
+        Err(e) => {
+            return Err(crate::Error::BootAttest {
+                message: format!(
+                    "Attest refused this Sigil — could not read the .sig: {e}. Will not boot it."
+                ),
+                exit_code: attest::EXIT_BOOT_SIGNATURE_FAILED,
+            })
+        }
+    };
+    let exit_code = match &a {
+        Attestation::None
+        | Attestation::Valid {
+            trusted: Some(true),
+            ..
+        } => return Ok(()),
+        Attestation::Valid { trusted: None, .. } => attest::EXIT_SIGNER_UNTRUSTED,
+        Attestation::Mismatch { .. }
+        | Attestation::Valid {
+            trusted: Some(false),
+            ..
+        } => attest::EXIT_SIGNER_MISMATCH,
+        Attestation::Missing { .. } => attest::EXIT_SIGNATURE_MISSING,
+        Attestation::Failed(_) => attest::EXIT_BOOT_SIGNATURE_FAILED,
+    };
+    Err(crate::Error::BootAttest {
+        message: format!(
             "Attest refused this Sigil — {}. Will not boot it.",
             a.line()
-        ))),
-        Ok(_) => Ok(()),
-        Err(e) => Err(e),
-    }
+        ),
+        exit_code,
+    })
 }
 
 fn scry_or_refuse(mark: &Path) -> Result<()> {
@@ -348,7 +374,13 @@ pub fn mend_scan(stage: &Path, pass: Option<&str>) -> Result<BootOutcome> {
         match mend_boot(&mp, pass, stage) {
             Ok(o) => return Ok(o),
             Err(e) => {
-                last = e;
+                // Keep a signature refusal so the boot hooks stop instead of continuing
+                // after a later disk fails for another reason.
+                if !matches!(last, crate::Error::BootAttest { .. })
+                    || matches!(e, crate::Error::BootAttest { .. })
+                {
+                    last = e;
+                }
                 let _ = Command::new("umount").arg(&mp).status();
             }
         }
@@ -624,6 +656,28 @@ pub fn inject_initrd(root: &Path, sigil_bin: &Path) -> Result<PathBuf> {
         }
         fs::write(&dest, body).map_err(|e| crate::Error::Msg(e.to_string()))?;
         unix_exec(&dest)?;
+    }
+
+    let host_signer = Path::new("/etc/sigil/boot-signer.pub");
+    if fs::symlink_metadata(host_signer).is_ok() {
+        let public = crate::PublicIdentity::load(host_signer).map_err(|_| {
+            crate::Error::Msg(
+                "/etc/sigil/boot-signer.pub must be a public .pub file created by sigil keygen"
+                    .into(),
+            )
+        })?;
+        let dir = inner.join("etc/sigil");
+        let dest = dir.join("boot-signer.pub");
+        for p in [inner.join("etc"), dir.clone(), dest.clone()] {
+            if fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(crate::Error::Msg(format!(
+                    "initrd path {} is a symbolic link; not writing the boot signer",
+                    p.strip_prefix(&inner).unwrap_or(&p).display()
+                )));
+            }
+        }
+        fs::create_dir_all(&dir).map_err(|e| crate::Error::Msg(e.to_string()))?;
+        public.write(&dest)?;
     }
 
     let kind = detect_compress(&initrd);
