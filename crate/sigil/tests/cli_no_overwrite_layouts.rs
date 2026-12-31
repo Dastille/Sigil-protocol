@@ -173,7 +173,10 @@ fn sign_never_replaces_another_signature() {
     assert_eq!(fs::read(d.join("a.sg1.sig")).unwrap(), first);
     ok(&d, &["sign", "--force", "--key", "two.sgk", "a.sg1"]);
     assert_ne!(fs::read(d.join("a.sg1.sig")).unwrap(), first);
-    let o = ok(&d, &["scry", "a.sg1"]);
+    // The replacement signature is intact; without --signer its signer is not trusted.
+    let unpinned = sigil(&d, &["scry", "a.sg1"]);
+    assert_eq!(unpinned.status.code(), Some(8), "{}", text(&unpinned));
+    let o = ok(&d, &["scry", "a.sg1", "--signer", "two.sgk.pub"]);
     assert!(!text(&o).contains("FAILED"), "{}", text(&o));
     let left: Vec<_> = fs::read_dir(&*d)
         .unwrap()
