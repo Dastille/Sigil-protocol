@@ -442,13 +442,19 @@ fn substituted_v2_segment_is_refused_by_names_export_and_fuse_read() {
             clean.to_str().unwrap(),
         ],
     );
-    assert_eq!(fs::read(clean.join("d/a.txt")).unwrap(), b"alpha content one\n");
+    assert_eq!(
+        fs::read(clean.join("d/a.txt")).unwrap(),
+        b"alpha content one\n"
+    );
     assert_eq!(
         fs::read(clean.join("d/b.txt")).unwrap(),
         b"bravo content two, longer\n"
     );
     let vfs = sigil::VaultFs::open_log_names(&log, Some("fixture-pass"), &[]).unwrap();
-    assert_eq!(&vfs.read_file("d/a.txt").unwrap()[..], b"alpha content one\n");
+    assert_eq!(
+        &vfs.read_file("d/a.txt").unwrap()[..],
+        b"alpha content one\n"
+    );
 
     // Replace segment 1's file with segment 2's valid seal (same passphrase); INDEX unchanged.
     let segs = log.join("segments/0000");
@@ -493,10 +499,14 @@ fn substituted_v2_segment_is_refused_by_names_export_and_fuse_read() {
     assert!(
         got.is_err(),
         "FUSE-path read returned substituted plaintext: {:?}",
-        got.as_ref().map(|v| String::from_utf8_lossy(v).into_owned())
+        got.as_ref()
+            .map(|v| String::from_utf8_lossy(v).into_owned())
     );
     let got = vfs.read_range("d/a.txt", 0, 64);
-    assert!(got.is_err(), "FUSE-path range read returned substituted plaintext");
+    assert!(
+        got.is_err(),
+        "FUSE-path range read returned substituted plaintext"
+    );
     // The untouched member still reads.
     assert_eq!(
         &vfs.read_file("d/b.txt").unwrap()[..],
