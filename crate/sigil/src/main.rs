@@ -1482,6 +1482,10 @@ enum Cmd {
         /// that opens only some of the files is refused
         #[arg(long, conflicts_with_all = ["writable", "json"])]
         mine: bool,
+        /// Segment log only: present each named member under its original relative path
+        /// (newest live version only, deleted members hidden, compacted members unpacked)
+        #[arg(long)]
+        names: bool,
     },
     /// Unmount a Sigil FUSE mountpoint (`fusermount3 -u`). Alias: unmount.
     #[command(visible_alias = "unmount")]
@@ -8292,6 +8296,7 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
             export_dir,
             writable,
             mine,
+            names,
             json: _,
         } => {
             sigil::shared::refuse_if_shared(&input, "mount")?;
@@ -8306,7 +8311,7 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
                 },
             };
             let wards = parse_wards(&ward, &ward_file, false)?;
-            let locked = sigil::run_mount_view(
+            let locked = sigil::run_mount_view_names(
                 &input,
                 &mountpoint,
                 pass.as_deref(),
@@ -8316,6 +8321,7 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
                 &identities,
                 writable,
                 mine,
+                names,
             )?;
             if export_dir.is_some() && !locked.is_empty() {
                 use std::io::Write;

@@ -15,6 +15,22 @@
 
 ### Commands
 
+- `sigil mount --names LOG MOUNTPOINT` (opt-in; default numbered view unchanged): mounts or
+  exports (`--export-dir`) a segment log by each named member's original relative path,
+  showing only the newest live version, hiding deleted members without resurrecting older
+  copies, and exposing members packed in compaction holders as individual files
+  (`names_view_shows_newest_hides_deleted_and_keeps_default_numbered`,
+  `deleted_latest_version_does_not_resurrect_older_version`,
+  `compacted_bundle_members_appear_as_individual_files`). Unsafe paths (`..`, absolute,
+  NUL, control characters) are refused (`safe_log_rel_path_blocks_traversal_absolute_nul_and_controls`)
+  and file-vs-directory collisions resolve deterministically
+  (`colliding_log_names_resolve_deterministically`). Segment-log `--export-dir` streams
+  uncompacted classic segments through `unseal_file_classic_verified` so peak RSS stays
+  bounded instead of scaling with segment size (measured 64 MiB segment: 511 MiB → 12 MiB).
+  Unix FUSE mounts now catch SIGINT, SIGTERM, and SIGHUP and unmount cleanly via
+  `fusermount3` (`fuse_names_mount_read_only_and_clean_sigterm_unmount`).
+  No `.sg1` format change and no default change.
+
 - `sigil seal DIR` (and `inscribe`) accepts repeatable `--exclude PATTERN` and reads
   `DIR/.sigilignore` by default, using the same pattern language as `log add`. A matching
   folder is skipped unread. `--no-ignore-file` ignores `.sigilignore`. No `.sg1` change.
