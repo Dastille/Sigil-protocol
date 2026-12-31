@@ -737,6 +737,8 @@ enum Cmd {
         ward_file: Vec<String>,
         /// Trusted signer of the detached .sig: 64-hex Ed25519 public key, or a .pub / .sgk file.
         /// Without it, an intact signature is reported as NOT trusted and the exit code is 8
+        /// With it: exit 9 if another key signed, exit 1 if the file or .sig was changed,
+        /// exit 10 if the .sig is missing
         #[arg(long)]
         signer: Option<String>,
     },
@@ -777,6 +779,8 @@ enum Cmd {
         identity: Vec<PathBuf>,
         /// Trusted signer of the detached .sig: 64-hex Ed25519 public key, or a .pub / .sgk file.
         /// Without it, an intact signature is reported as NOT trusted and the exit code is 8
+        /// With it: exit 9 if another key signed, exit 1 if the file or .sig was changed,
+        /// exit 10 if the .sig is missing
         #[arg(long)]
         signer: Option<String>,
     },
@@ -9020,7 +9024,7 @@ fn run_vault(cmd: VaultCmd) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             if let (Some(by), Some(head)) = (report.signed_by, report.head) {
-                say!("signed by {}  head {}", &hex32(&by)[..16], hex32(&head));
+                say!("signed by {}  head {}", hex32(&by), hex32(&head));
             }
             if report.skipped {
                 say!(
@@ -9518,27 +9522,51 @@ fn pin_signer(spec: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// After `verify` or `scry` succeeded: a detached .sig that does not check out, or that
-/// was made by a key other than `--signer`, fails (exit 1). A signature that checks out
-/// with no trusted key given is reported as NOT trusted and exits 8. The JSON result gets
-/// `signer` and `signer_trusted` whenever a .sig is present.
+fn signer_exit(msg: String, exit_code: i32) -> Box<dyn std::error::Error> {
+    Box::new(HintedError {
+        msg,
+        hints: Vec::new(),
+        exit_code,
+    })
+}
+
+/// After `verify` or `scry` succeeded: a detached .sig that does not check out fails (exit 1).
+/// A signature by a key other than `--signer` exits 9. `--signer` without a .sig exits 10.
+/// A signature that checks out with no trusted key given is NOT trusted and exits 8.
+/// The JSON result gets `signer` and `signer_trusted` whenever a signature checks out.
 fn signer_verdict(input: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    if !input.is_file() {
+    let trusted = sigil::trusted_signer();
+    if !input.is_file() && trusted.is_none() {
         return Ok(());
     }
-    let a = sigil::check_attestation(input, sigil::trusted_signer().as_ref())?;
+    let a = if input.is_file() {
+        sigil::check_attestation(input, trusted.as_ref())?
+    } else {
+        // A directory has no detached signature of its own: a pinned check fails closed.
+        match trusted {
+            Some(expected) => sigil::Attestation::Missing { expected },
+            None => return Ok(()),
+        }
+    };
     match &a {
         sigil::Attestation::None => Ok(()),
-        sigil::Attestation::Failed(_) => Err(a.line().into()),
+        sigil::Attestation::Failed(_) => Err(signer_exit(a.line(), 1)),
+        sigil::Attestation::Missing { .. } => {
+            Err(signer_exit(a.line(), sigil::EXIT_SIGNATURE_MISSING))
+        }
+        sigil::Attestation::Mismatch { signer, .. } => {
+            json_extra(&format!(
+                ",\"signer\":{},\"signer_trusted\":false",
+                jq(&hex::encode(signer))
+            ));
+            Err(signer_exit(a.line(), sigil::EXIT_SIGNER_MISMATCH))
+        }
         sigil::Attestation::Valid { signer, trusted } => {
             json_extra(&format!(
                 ",\"signer\":{},\"signer_trusted\":{}",
                 jq(&hex::encode(signer)),
                 trusted == &Some(true)
             ));
-            if a.refused() {
-                return Err(a.line().into());
-            }
             if a.untrusted() {
                 return Err(Box::new(HintedError {
                     msg: a.line(),
@@ -9555,13 +9583,24 @@ fn signer_verdict(input: &Path) -> Result<(), Box<dyn std::error::Error>> {
 fn parse_signer(spec: &str) -> Result<[u8; 32], Box<dyn std::error::Error>> {
     let p = Path::new(spec);
     if p.is_file() {
-        if let Ok(pk) = sigil::PublicIdentity::load(p) {
-            return Ok(pk.ed25519_pk);
+        // A secret identity is never read through the public-key reader, which does not
+        // wipe its buffer. Only the derived public half is kept; the identity is wiped on drop.
+        let mut magic = [0u8; 4];
+        let is_public = {
+            use std::io::Read;
+            let mut f = fs::File::open(p)?;
+            f.read_exact(&mut magic).is_ok() && magic == sigil::PUB_MAGIC
+        };
+        if is_public {
+            return Ok(sigil::PublicIdentity::load(p)?.ed25519_pk);
         }
-        return Ok(load_identity(p)?.public().ed25519_pk);
+        let id = load_identity(p)?;
+        let public = id.public().ed25519_pk;
+        drop(id);
+        return Ok(public);
     }
-    let b = hex::decode(spec.trim())
-        .map_err(|_| format!("--signer: not a file and not hex: {spec}"))?;
+    // Do not echo the value: someone may have pasted secret key material here.
+    let b = hex::decode(spec.trim()).map_err(|_| "--signer: not a file and not hex")?;
     b.try_into()
         .map_err(|_| "--signer hex must be 32 bytes (64 hex chars)".into())
 }
@@ -10611,10 +10650,61 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                         verified: c.verified,
                         fixed: Vec::new(),
                     };
-                    if json {
-                        print!("{}", r.to_json());
+                    // Report where the trusted key came from without changing the exit code
+                    // or the status: automated log checks depend on both.
+                    let key = c.head_signer.or(c.manifest_signer);
+                    let trust = if c.signed || c.manifest_signer.is_some() || signer.is_some() {
+                        let shown = key.map(hex::encode).unwrap_or_else(|| "none".to_string());
+                        Some(match signer {
+                            Some(external) => {
+                                let trust = if r.exit_code() >= 2
+                                    || r.findings.iter().any(|f| {
+                                        f.code == "head-signer"
+                                            || f.code == "head-signature"
+                                            || f.code == "head-unsigned"
+                                    }) {
+                                    format!("not confirmed by --signer {}", hex::encode(external))
+                                } else {
+                                    "trusted: checked against --signer".to_string()
+                                };
+                                ("external", format!("signer {shown}: {trust}"), trust)
+                            }
+                            None => {
+                                let trust =
+                                    "pinned by the log's own manifest (not externally trusted)"
+                                        .to_string();
+                                ("manifest", format!("signer {shown}: {trust}"), trust)
+                            }
+                        })
                     } else {
-                        print!("{}", r.render_as("log verify"));
+                        None
+                    };
+                    if json {
+                        let mut out = r.to_json();
+                        if let Some((source, _, trust)) = &trust {
+                            let end = out.trim_end().len();
+                            if end > 0 && out[..end].ends_with('}') {
+                                let signer_json = key
+                                    .map(|k| jq(&hex::encode(k)))
+                                    .unwrap_or_else(|| "null".to_string());
+                                out.insert_str(
+                                    end - 1,
+                                    &format!(
+                                        ",\"signer\":{signer_json},\"signer_source\":{},\"signer_trust\":{}",
+                                        jq(source),
+                                        jq(trust)
+                                    ),
+                                );
+                            }
+                        }
+                        print!("{out}");
+                    } else {
+                        let mut out = r.render_as("log verify");
+                        if let Some((_, line, _)) = &trust {
+                            out.push_str(line);
+                            out.push('\n');
+                        }
+                        print!("{out}");
                     }
                     std::process::exit(r.exit_code());
                 }
@@ -10936,8 +11026,8 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             println!(
-                "signer added: {}…  head {}:{}  (signed by the new key; {} earlier entr{} written unsigned)",
-                &hex::encode(r.signer)[..16],
+                "signer added: {}  head {}:{}  (signed by the new key; {} earlier entr{} written unsigned)",
+                hex::encode(r.signer),
                 r.covered,
                 hex::encode(r.root),
                 r.covered,
@@ -10972,10 +11062,10 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             println!(
-                "signer handover {}: {}… → {}…  head {}:{}  (signed by the outgoing key)",
+                "signer handover {}: {} → {}  head {}:{}  (signed by the outgoing key)",
                 r.entry,
-                &hex::encode(r.from)[..16],
-                &hex::encode(r.to)[..16],
+                hex::encode(r.from),
+                hex::encode(r.to),
                 r.entry,
                 hex::encode(r.root)
             );

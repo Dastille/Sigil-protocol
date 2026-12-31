@@ -178,7 +178,7 @@ mod tests {
         assert_eq!(
             ok,
             format!(
-                "attestation: signature valid for an embedded key that is NOT trusted (fingerprint {}); anyone could have made it (pin the signer with --signer)",
+                "attestation: signature valid for an embedded key that is NOT trusted (public key {}); anyone could have made it (pin the signer with --signer)",
                 hex::encode(pk)
             )
         );
@@ -205,6 +205,13 @@ mod tests {
 /// key (`--signer`) was given, so the signer is not known to be the expected one.
 pub const EXIT_SIGNER_UNTRUSTED: i32 = 8;
 
+/// Exit code of `verify` and `scry` when the detached `.sig` checks out but was made by a
+/// key other than the one given with `--signer`.
+pub const EXIT_SIGNER_MISMATCH: i32 = 9;
+
+/// Exit code of `verify` and `scry` when `--signer` was given but there is no `.sig`.
+pub const EXIT_SIGNATURE_MISSING: i32 = 10;
+
 /// What a detached `.sig` says about its file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Attestation {
@@ -212,6 +219,13 @@ pub enum Attestation {
     None,
     /// The `.sig` is malformed, or the file or the `.sig` was changed.
     Failed(&'static str),
+    /// `--signer` named the trusted key, but there is no `.sig` beside the file.
+    Missing { expected: [u8; 32] },
+    /// The signature checks out for `signer`, which is not the key given with `--signer`.
+    Mismatch {
+        signer: [u8; 32],
+        expected: [u8; 32],
+    },
     /// The signature checks out for `signer`. `trusted` is `Some(true)` when `--signer`
     /// named that key, `Some(false)` when it named another key, and `None` when no
     /// trusted key was given.
@@ -227,6 +241,15 @@ impl Attestation {
         match self {
             Attestation::None => "attestation: none (no .sig beside this file)".into(),
             Attestation::Failed(why) => format!("attestation: FAILED — {why}"),
+            Attestation::Missing { expected } => format!(
+                "attestation: FAILED — the .sig is missing; --signer requires a signature by {}",
+                hex::encode(expected)
+            ),
+            Attestation::Mismatch { signer, expected } => format!(
+                "attestation: FAILED — signed by {}, not the trusted signer {} given with --signer",
+                hex::encode(signer),
+                hex::encode(expected)
+            ),
             Attestation::Valid { signer, trusted } => {
                 let fp = hex::encode(signer);
                 match trusted {
@@ -235,11 +258,17 @@ impl Attestation {
                         "attestation: FAILED — signed by {fp}, not the trusted signer given with --signer"
                     ),
                     None => format!(
-                        "attestation: signature valid for an embedded key that is NOT trusted (fingerprint {fp}); anyone could have made it (pin the signer with --signer)"
+                        "attestation: signature valid for an embedded key that is NOT trusted (public key {fp}); anyone could have made it (pin the signer with --signer)"
                     ),
                 }
             }
         }
+    }
+
+    /// The same wording without the `attestation: ` prefix, for summaries.
+    pub fn summary(&self) -> String {
+        let l = self.line();
+        l.strip_prefix("attestation: ").unwrap_or(&l).to_string()
     }
 
     /// True when the signature checks out but no trusted key was given.
@@ -250,14 +279,16 @@ impl Attestation {
     /// True when the signature does not check out, or it was made by a key other than
     /// the trusted one.
     pub fn refused(&self) -> bool {
-        matches!(self, Attestation::Failed(_))
-            || matches!(
-                self,
-                Attestation::Valid {
-                    trusted: Some(false),
-                    ..
-                }
-            )
+        matches!(
+            self,
+            Attestation::Failed(_) | Attestation::Missing { .. } | Attestation::Mismatch { .. }
+        ) || matches!(
+            self,
+            Attestation::Valid {
+                trusted: Some(false),
+                ..
+            }
+        )
     }
 }
 
@@ -267,8 +298,17 @@ pub fn check_attestation(mark: &Path, trusted: Option<&[u8; 32]>) -> Result<Atte
     let mut p = mark.as_os_str().to_os_string();
     p.push(".sig");
     let sigp = std::path::PathBuf::from(p);
-    if !sigp.exists() {
-        return Ok(Attestation::None);
+    match std::fs::symlink_metadata(&sigp) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(match trusted {
+                Some(expected) => Attestation::Missing {
+                    expected: *expected,
+                },
+                None => Attestation::None,
+            });
+        }
+        Err(e) => return Err(crate::Error::Msg(e.to_string())),
+        Ok(_) => {}
     }
     let b = std::fs::read(&sigp).map_err(|e| crate::Error::Msg(e.to_string()))?;
     if b.len() < 4 + 32 + 64 || b[0..4] != SIG_MAGIC {
@@ -284,10 +324,32 @@ pub fn check_attestation(mark: &Path, trusted: Option<&[u8; 32]>) -> Result<Atte
     if vk.verify(&hash, &Signature::from_bytes(&sg)).is_err() {
         return Ok(Attestation::Failed("file or .sig was changed"));
     }
+    if let Some(expected) = trusted {
+        if expected != &pk {
+            return Ok(Attestation::Mismatch {
+                signer: pk,
+                expected: *expected,
+            });
+        }
+    }
     Ok(Attestation::Valid {
         signer: pk,
-        trusted: trusted.map(|t| t == &pk),
+        trusted: trusted.map(|_| true),
     })
+}
+
+/// Compare a signature's key with the trusted signer of this command.
+pub fn checked_signer(signer: &[u8; 32]) -> Attestation {
+    match trusted_signer() {
+        Some(expected) if &expected != signer => Attestation::Mismatch {
+            signer: *signer,
+            expected,
+        },
+        trusted => Attestation::Valid {
+            signer: *signer,
+            trusted: trusted.map(|_| true),
+        },
+    }
 }
 
 thread_local! {

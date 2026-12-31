@@ -222,8 +222,8 @@ fn epoch_inner(
     match signer_for(&log, entries, n + 1) {
         Some(cur) if cur != pk => {
             return Err(err(format!(
-                "--identity is not this log's current signer {}… (the new epoch must be signed by the key that holds the old one)",
-                &hex32(&cur)[..16]
+                "--identity is not this log's current signer {} (the new epoch must be signed by the key that holds the old one)",
+                hex32(&cur)
             ))
             .into())
         }
@@ -445,9 +445,9 @@ pub(crate) fn card_problem(
     if let Some(w) = want_signer {
         if pk != w {
             return Some(format!(
-                "the epoch card is signed by {}…, not by the epoch log's signer {}…",
-                &hex32(&pk)[..16],
-                &hex32(&w)[..16]
+                "the epoch card is signed by {}, not by the epoch log's signer {}",
+                hex32(&pk),
+                hex32(&w)
             ));
         }
     }
@@ -609,8 +609,8 @@ pub fn check_epoch(path: &Path, opts: &EpochCheckOpts<'_>) -> Result<EpochCheck>
     if let Some(w) = opts.signer {
         if card_signer != w && log.signer != Some(w) {
             return Err(bad(format!(
-                "the epoch card is not signed by the expected key {}…",
-                &hex32(&w)[..16]
+                "the epoch card is not signed by the expected key {}",
+                hex32(&w)
             )));
         }
     }
@@ -653,9 +653,9 @@ pub fn check_epoch(path: &Path, opts: &EpochCheckOpts<'_>) -> Result<EpochCheck>
         match (old.signer, next_signer) {
             (Some(_), Some(s)) if s != card_signer && head_signer != Some(card_signer) => {
                 return Err(bad(format!(
-                    "the epoch card is signed by {}…, but the old log's signer at the cut is {}…",
-                    &hex32(&card_signer)[..16],
-                    &hex32(&s)[..16]
+                    "the epoch card is signed by {}, but the old log's signer at the cut is {}",
+                    hex32(&card_signer),
+                    hex32(&s)
                 )))
             }
             _ => {}
@@ -664,9 +664,9 @@ pub fn check_epoch(path: &Path, opts: &EpochCheckOpts<'_>) -> Result<EpochCheck>
     } else if let Some(h) = head_signer {
         if h != card_signer {
             return Err(bad(format!(
-                "the epoch card is signed by {}…, not by the old log's HEAD signer {}… (if the old log handed its key over at its last entry, check with --archive)",
-                &hex32(&card_signer)[..16],
-                &hex32(&h)[..16]
+                "the epoch card is signed by {}, not by the old log's HEAD signer {} (if the old log handed its key over at its last entry, check with --archive)",
+                hex32(&card_signer),
+                hex32(&h)
             )));
         }
     }

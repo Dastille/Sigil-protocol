@@ -172,7 +172,7 @@ fn keygen_pass_file_round_trip_encrypt_to_and_sign() {
     let v = text(&vo);
     assert_eq!(vo.status.code(), Some(8), "{v}");
     assert!(
-        v.contains(&format!("attestation: signature valid for an embedded key that is NOT trusted (fingerprint {ed})")),
+        v.contains(&format!("attestation: signature valid for an embedded key that is NOT trusted (public key {ed})")),
         "{v}"
     );
     let vt = text(&ok(&d, &["verify", "f.sg1", "--signer", ed.as_str()]));

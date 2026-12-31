@@ -349,12 +349,6 @@ pub fn signed(path: &Path) -> Signed {
     }
 }
 
-/// Short form of a public key for people: first 8 and last 8 hex digits.
-pub fn short_key(pk: &[u8; 32]) -> String {
-    let h = hex::encode(pk);
-    format!("{}…{}", &h[..8], &h[h.len() - 8..])
-}
-
 /// Facts about a Codex folder that `scry` itself does not open (vault, log).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CodexFacts {
@@ -1027,7 +1021,7 @@ pub fn rows(a: &About) -> Vec<(&'static str, String)> {
                 match c.signer {
                     Some(pk) => format!(
                         "yes, writes must be signed by key {} (not checked here: run `sigil log verify`)",
-                        short_key(&pk)
+                        hex::encode(pk)
                     ),
                     None => "no (unsigned log)".into(),
                 },
@@ -1117,14 +1111,13 @@ pub fn rows(a: &About) -> Vec<(&'static str, String)> {
         r.push(("Locked", "unknown (label unreadable)".into()));
     }
     match &a.signed {
-        Signed::None => r.push(("Signed", "no (no .sig file beside it)".into())),
-        Signed::Valid(pk) => r.push((
-            "Signed",
-            format!(
-                "yes, the signature matches this file; key {} (check that it is a key you trust)",
-                short_key(pk)
-            ),
-        )),
+        Signed::None => match crate::attest::trusted_signer() {
+            Some(expected) => {
+                r.push(("Signed", crate::Attestation::Missing { expected }.summary()))
+            }
+            None => r.push(("Signed", "no (no .sig file beside it)".into())),
+        },
+        Signed::Valid(pk) => r.push(("Signed", crate::attest::checked_signer(pk).summary())),
         Signed::Invalid(why) => r.push(("Signed", format!("signature does NOT match: {why}"))),
         Signed::NotChecked => {}
     }
@@ -1214,6 +1207,12 @@ pub fn to_json(a: &About) -> String {
         key.map(|k| format!("\"{k}\""))
             .unwrap_or_else(|| "null".into())
     ));
+    if let Signed::Valid(pk) = &a.signed {
+        o.push_str(&format!(
+            ",\"signer_trusted\":{}",
+            crate::attest::trusted_signer().as_ref() == Some(pk)
+        ));
+    }
     if let Some(v) = a.tome_version {
         o.push_str(&format!(",\"tome_layout\":{v}"));
     }

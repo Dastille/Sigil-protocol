@@ -182,8 +182,9 @@ Other kinds are named the same way: `Sigil Archive (large file, 3 parts) of vide
 `Codex: vault of a file "notes.txt", 4 versions`, `Codex: segment log "daily", 12 entries`,
 `piece 3 of 16 of a Sigil Archive of photo.jpg; any 12 pieces rebuild it with sigil gather`,
 and `one Channel mana packet of a Sigil Archive of 3.8 MiB`. A signed archive shows
-`Signed: yes, the signature matches this file; key 3f9c2a1b…8e7d6c5b`; the signature is
-checked, but whether that key belongs to someone you trust is for you to decide.
+`Signed: signature valid for an embedded key that is NOT trusted (public key …)`, with the
+full 64-hex public key. The signature is checked; the signer is trusted only when
+`--signer` names that key.
 
 The summary goes to stderr and only when stderr is a terminal, so scripts see the same
 output as before; `SIGIL_SUMMARY=1` always prints it and `SIGIL_SUMMARY=0` never does.

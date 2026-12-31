@@ -100,9 +100,9 @@ check whether it heals: if so, they report `damaged — run sigil mend` (exit 5)
 `NOT recoverable`; if the check cannot finish in time they say so (exit 6). Each failure
 prints a short `What you can try:` list of commands that work for that archive.
 
-Exit codes: 0 done, 1 error or key problem (also: the output already exists, nothing written; or detect warnings), 2 not recoverable / too damaged (nothing written), and also a mistyped command or option,
+Exit codes: 0 done, 1 error or key problem, or a detached .sig that is malformed or does not match its file, (also: the output already exists, nothing written; or detect warnings), 2 not recoverable / too damaged (nothing written), and also a mistyped command or option,
 3 nothing checked, 4 repair skipped, 5 damaged but `sigil mend` repairs it, 6 damaged, repair
-not checked (time limit `SIGIL_SCRY_PROBE_SECS`, default 3 s; `SIGIL_SCRY_PROBE_SECS=0`; or the seal is over 32 MiB — run `sigil mend`), 7 `unseal --salvage` saved only part (see its report file), 8 `verify` or `scry`: the detached .sig checks out, but no trusted signer was given with `--signer`, so the signer is NOT trusted, 130 stopped with Ctrl-C (SIGINT); 143 SIGTERM; 129 SIGHUP (`sigil show` also deletes its temp plaintext on those three; SIGKILL cannot be caught). Changes: [CHANGELOG.md](../CHANGELOG.md). Guides: [MEND-SCAN.md](MEND-SCAN.md),
+not checked (time limit `SIGIL_SCRY_PROBE_SECS`, default 3 s; `SIGIL_SCRY_PROBE_SECS=0`; or the seal is over 32 MiB — run `sigil mend`), 7 `unseal --salvage` saved only part (see its report file), 8 `verify` or `scry`: the detached .sig checks out, but no trusted signer was given with `--signer`, so the signer is NOT trusted, 9 `verify` or `scry`: the detached .sig checks out but was made by a key other than `--signer`, 10 `verify` or `scry`: `--signer` was given but the .sig is missing, 130 stopped with Ctrl-C (SIGINT); 143 SIGTERM; 129 SIGHUP (`sigil show` also deletes its temp plaintext on those three; SIGKILL cannot be caught). Changes: [CHANGELOG.md](../CHANGELOG.md). Guides: [MEND-SCAN.md](MEND-SCAN.md),
 [SOFT-RS.md](SOFT-RS.md); walk-through: [wiki/Repairing-a-damaged-file.md](wiki/Repairing-a-damaged-file.md).
 
 On a large-file pack, `mend` also rebuilds damaged length prefixes in front of each chunk star

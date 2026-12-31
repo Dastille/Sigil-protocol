@@ -148,7 +148,7 @@ use std::io::{Read, Write};
 pub use attest::{
     attest, attest_unlocking, attest_unlocking_force, check_attestation, keygen as attest_keygen,
     set_trusted_signer, talisman_pass, trusted_signer, verify_attestation, Attestation,
-    EXIT_SIGNER_UNTRUSTED,
+    EXIT_SIGNATURE_MISSING, EXIT_SIGNER_MISMATCH, EXIT_SIGNER_UNTRUSTED,
 };
 pub use boot::{
     copy_sigil_binary, find_boot_mark, inject_initrd, install_hooks, mend_boot, mend_scan,

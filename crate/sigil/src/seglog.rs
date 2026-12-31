@@ -1394,10 +1394,10 @@ fn handover_problem(log: &Log, entries: &[Entry]) -> Option<(usize, String)> {
             return Some((
                 i,
                 format!(
-                    "seq {}: handover is from {}… but the signer at that point is {}…",
+                    "seq {}: handover is from {} but the signer at that point is {}",
                     e.seq,
-                    &hex32(from)[..16],
-                    &hex32(&c)[..16]
+                    hex32(from),
+                    hex32(&c)
                 ),
             ));
         }
@@ -1921,8 +1921,8 @@ pub(crate) fn writer_gate(log: &Log, ids: &[Identity], what: &str) -> Result<()>
         return Ok(());
     }
     Err(err(format!(
-        "this log is signed: {what} needs the signing key {}… (--identity KEY.sgk); a reader's key can open the log but not change it",
-        &hex32(&pk)[..16]
+        "this log is signed: {what} needs the signing key {} (--identity KEY.sgk); a reader's key can open the log but not change it",
+        hex32(&pk)
     )))
 }
 
@@ -1946,8 +1946,8 @@ fn signer_gate_at(log: &Log, entries: &[Entry], identity: Option<&Identity>) -> 
                     return Err(err("--identity is not the key this log is pinned to"));
                 }
                 return Err(err(format!(
-                    "--identity is not this log's current signer {}… (the signing key was handed over; see `sigil log ls`)",
-                    &hex32(&pk)[..16]
+                    "--identity is not this log's current signer {} (the signing key was handed over; see `sigil log ls`)",
+                    hex32(&pk)
                 )));
             }
             Ok(())
@@ -2377,7 +2377,7 @@ impl Listing {
             self.log.dir.display(),
             self.entries.len(),
             match head.and_then(|h| h.signer) {
-                Some(pk) => format!("signed by {}", &hex32(&pk)[..16]),
+                Some(pk) => format!("signed by {}", hex32(&pk)),
                 None if self.log.signer.is_some() => "signer pinned, HEAD UNSIGNED".to_string(),
                 None => "unsigned".to_string(),
             }
@@ -2456,9 +2456,9 @@ impl Listing {
                     _ => format!("superseded (compaction of {})", fmt_ranges(of)),
                 },
                 Op::Signer { from, to, .. } => format!(
-                    "signer handover: {}… → {}…  (signed by the outgoing key; later HEADs by the new one)",
-                    &hex32(from)[..16],
-                    &hex32(to)[..16]
+                    "signer handover: {} → {}  (signed by the outgoing key; later HEADs by the new one)",
+                    hex32(from),
+                    hex32(to)
                 ),
                 Op::Epoch(l) => format!(
                     "epoch: continues old log {} at {}:{}…  (history before the cut is in the old log)",
@@ -3395,9 +3395,13 @@ fn load(log: &Log, opts: &CheckOpts<'_>) -> Loaded {
                 "head-signer",
                 HEAD_FILE,
                 if chain.len() > 1 {
-                    format!("HEAD is signed by a different key than the log's signer at seq {} ({}…, after {})", h.seq, &hex32(&want)[..16], crate::pretty::count((chain.len() - 1) as u64, "handover", "handovers"))
+                    format!("HEAD is signed by {}, a different key than the log's signer at seq {} ({}, after {})", hex32(&pk), h.seq, hex32(&want), crate::pretty::count((chain.len() - 1) as u64, "handover", "handovers"))
                 } else {
-                    "HEAD is signed by a different key than the one pinned at init".to_string()
+                    format!(
+                    "HEAD is signed by {}, a different key than the one pinned at init ({})",
+                    hex32(&pk),
+                    hex32(&want)
+                )
                 },
                 None,
             )),
@@ -3412,7 +3416,14 @@ fn load(log: &Log, opts: &CheckOpts<'_>) -> Loaded {
                     Severity::Error,
                     "head-signer",
                     HEAD_FILE,
-                    format!("HEAD is not signed by the expected key {}, nor by a key it handed the log over to", &hex32(&want)[..16]),
+                    format!(
+                    "{} and is not signed by the expected key {}, nor by a key it handed the log over to",
+                    match h.signer {
+                        Some(pk) => format!("HEAD is signed by {}", hex32(&pk)),
+                        None => "HEAD is unsigned".to_string(),
+                    },
+                    hex32(&want)
+                ),
                     None,
                 ));
             }
@@ -3506,6 +3517,10 @@ pub struct CheckReport {
     pub shredded: usize,
     /// Signer handover entries (`log rotate-signer`).
     pub handovers: usize,
+    /// Signer pinned in the log's own manifest, when it has one.
+    pub manifest_signer: Option<[u8; 32]>,
+    /// Public key that signed HEAD, when HEAD is signed.
+    pub head_signer: Option<[u8; 32]>,
 }
 
 /// Full integrity check: manifest, INDEX chain, HEAD (+signature), every segment, strays.
@@ -3562,16 +3577,18 @@ pub fn check(path: &Path, opts: &CheckOpts<'_>) -> Result<CheckReport> {
     rep.segkeys = log.segkeys;
     rep.shredded = st.shred_count();
     rep.handovers = st.handovers().len();
+    rep.manifest_signer = log.signer;
+    rep.head_signer = loaded.head.as_ref().and_then(|h| h.signer);
     if let (Some(pin), Some(&(_, _, last))) = (log.signer, st.handovers().last()) {
         rep.findings.push(fnd(
             Severity::Info,
             "signer-handovers",
             "INDEX",
             format!(
-                "signer handed over {}: {}… → {}… (each handover signed by the outgoing key; earlier HEADs, anchors and proofs stay valid)",
+                "signer handed over {}: {} → {} (each handover signed by the outgoing key; earlier HEADs, anchors and proofs stay valid)",
                 crate::pretty::count(st.handovers().len() as u64, "time", "times"),
-                &hex32(&pin)[..16],
-                &hex32(&last)[..16]
+                hex32(&pin),
+                hex32(&last)
             ),
             None,
         ));
