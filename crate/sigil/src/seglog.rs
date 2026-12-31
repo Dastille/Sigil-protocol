@@ -3123,7 +3123,12 @@ pub(crate) fn stream_segment_to<W: std::io::Write>(
                 crate::unseal_file_classic_verified(&seg_path, &mut sha_w, pass, &[], ids, beside)?
             {
                 let digest: [u8; 32] = sha2::Digest::finalize(sha_w.hasher).into();
-                if len != e.size || sha_w.written != e.size || digest != e.sha {
+                // Same rule as the buffered `read_holder`: a segment adopted without a key
+                // (`label_only`: `sha` is the keyed fingerprint and `size` is 0) is checked by
+                // the star's own AEAD and private label, not by size and SHA-256.
+                let plain_ok =
+                    e.label_only() || (len == e.size && sha_w.written == e.size && digest == e.sha);
+                if !plain_ok {
                     return Err(err(format!(
                         "segment {seq} does not match the index (substituted or altered)"
                     )));
@@ -3138,6 +3143,78 @@ pub(crate) fn stream_segment_to<W: std::io::Write>(
     out.write_all(&data)
         .map_err(|er| err(format!("segment {seq} write failed: {er}")))?;
     Ok(data.len() as u64)
+}
+
+/// Result of [`stream_range_to`].
+#[derive(Debug, Default)]
+pub struct StreamOut {
+    /// `(seq, plain bytes written)` for each segment written, in order.
+    pub parts: Vec<(u64, u64)>,
+    /// Segments in the range that are deleted by a tombstone (skipped).
+    pub skipped_deleted: Vec<u64>,
+}
+
+/// [`read_range`], but each segment is streamed to `out` with [`stream_segment_to`]
+/// instead of being held in memory. The same rule applies to `out`: keep what it
+/// receives private until this returns `Ok`, and discard it on `Err`.
+pub fn stream_range_to<W: std::io::Write>(
+    path: &Path,
+    from: u64,
+    to: u64,
+    opts: &ReadOpts<'_>,
+    mode: ReadMode,
+    out: &mut W,
+    beside: &Path,
+) -> Result<StreamOut> {
+    // Same checks and selection as `read_range`, without reading any segment.
+    let mut log = Log::open(path)?;
+    if log.privindex {
+        log.unlock_index(opts.pass, opts.identities)?;
+    }
+    let loaded = load(&log, &CheckOpts::default());
+    if let Some(f) = loaded
+        .findings
+        .iter()
+        .find(|f| f.severity == Severity::Error)
+    {
+        return Err(err(format!(
+            "refusing to read: {} {}: {}",
+            f.code, f.subject, f.message
+        )));
+    }
+    let entries = &loaded.index.entries;
+    let st = &loaded.index.state;
+    let n = entries.len() as u64;
+    if from == 0 || to < from {
+        return Err(err(
+            "segment numbers start at 1 and --from must not exceed --to",
+        ));
+    }
+    if to > n {
+        return Err(err(format!(
+            "segment {to} does not exist (the log has {n})"
+        )));
+    }
+    let mut res = StreamOut::default();
+    for seq in from..=to {
+        if !st.is_seg(seq) {
+            if mode == ReadMode::Single {
+                // Same message as `read_range`, from a read of that one entry.
+                read_range(path, seq, seq, opts, mode)?;
+            }
+            continue;
+        }
+        if st.deleted_by(seq).is_some() {
+            if mode == ReadMode::SkipDeleted {
+                res.skipped_deleted.push(seq);
+                continue;
+            }
+            return Err(err(deleted_msg(entries, st, seq)));
+        }
+        let len = stream_segment_to(path, seq, opts, out, beside)?;
+        res.parts.push((seq, len));
+    }
+    Ok(res)
 }
 
 // ---------------------------------------------------------------------------

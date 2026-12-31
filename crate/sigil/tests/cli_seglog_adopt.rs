@@ -136,6 +136,42 @@ fn locked_stars_adopted_without_any_key() {
 }
 
 #[test]
+fn adopted_locked_star_reads_but_a_swapped_copy_is_refused() {
+    let d = tmp("locked-swap");
+    star(&d, "a.sg1", "secret a\n", &["--pass", "hunter2"]);
+    let other = star(&d, "c.sg1", "other!!\n", &["--pass", "hunter2"]);
+    ok(&d, &["log", "init", "ev"]);
+    ok(&d, &["log", "adopt", "ev", "pile/a.sg1"]);
+    let o = sigil_cmd(
+        &d,
+        &["log", "read", "ev", "--seq", "1", "--pass", "hunter2"],
+    );
+    assert_eq!(o.stdout, b"secret a\n", "{}", text(&o));
+    // Another star sealed with the same passphrase must not pass as segment 1.
+    let seg = d.join("ev.sigil/segments/0000/0000000001.sg1");
+    fs::copy(&other, &seg).unwrap();
+    let o = sigil_cmd(
+        &d,
+        &["log", "read", "ev", "--seq", "1", "--pass", "hunter2"],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(o.stdout.is_empty(), "{}", text(&o));
+    assert!(
+        text(&o).contains("does not match the index"),
+        "{}",
+        text(&o)
+    );
+    let o = sigil_cmd(
+        &d,
+        &[
+            "log", "read", "ev", "--seq", "1", "--pass", "hunter2", "-o", "out.bin",
+        ],
+    );
+    assert!(!o.status.success(), "{}", text(&o));
+    assert!(!d.join("out.bin").exists());
+}
+
+#[test]
 fn rerun_is_idempotent() {
     let d = tmp("idem");
     star(&d, "a.sg1", "a\n", &[]);

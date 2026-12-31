@@ -194,6 +194,13 @@ sigil mount events ./view [--export-dir DIR] [--pass-file F | --identity key.sgk
 `PATH` may be `events` or `events.sigil`. `append` accepts `-` for stdin. `log read` skips
 tombstoned segments in a range or whole-log read (stderr note; `--strict` makes it an error), and
 errors clearly for a tombstoned `--seq`.
+`log read` streams the plaintext through a private temporary file and releases it only after every
+selected segment has passed its checks, so a failed read writes nothing to stdout or to `-o`.
+With `-o`, the temporary file is beside the output file. Without `-o`, it is in the current
+directory, or in the system temp folder when the current directory is not writable. Allow free disk
+space there for the whole output (a 2.85 GB segment needs 2.85 GB). The temporary file is removed
+afterwards and on error. On Unix, the one used for stdout is unlinked as soon as it is created, so
+the system also frees it if the process is killed.
 Default mode is Reflection (like constellations); `--mode glyph` stores the bytes with almost no
 redundancy (detect-only) and is the right choice when another copy of the log exists.
 

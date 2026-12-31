@@ -2160,6 +2160,9 @@ enum LogCmd {
         exclude: Vec<String>,
     },
     /// Write segment bytes (checked against the INDEX) to stdout or -o. Default: all, in order.
+    #[command(
+        after_help = "The plaintext is first written in full to a private temporary file, and copied to stdout or renamed to -o only after every check passed. With -o, that file is next to the output file. Without -o, it is in the current directory (or the system temp folder if the current directory is not writable). It needs free disk space for all the bytes read and is removed afterwards or on error."
+    )]
     Read {
         /// Metadata only on stdout (`sigil-log-read=1`: seq, size, sha256, path, time, segment
         /// file); needs -o, where the bytes go (they are never put in the JSON)
@@ -9521,6 +9524,139 @@ fn parse_anchor(spec: &str) -> Result<(u64, [u8; 32]), Box<dyn std::error::Error
     Ok((n.trim().parse()?, root))
 }
 
+/// Private staging file for `sigil log read`. Removed when dropped unless it was
+/// renamed into place.
+struct LogReadPart {
+    path: PathBuf,
+    file: fs::File,
+    linked: bool,
+}
+
+impl Drop for LogReadPart {
+    fn drop(&mut self) {
+        if self.linked {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn log_read_dir(p: &Path) -> PathBuf {
+    p.parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn log_read_name() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    format!(
+        ".sigil-log-read.sigil-part-{}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+impl LogReadPart {
+    fn create(dir: &Path) -> std::io::Result<Self> {
+        let path = dir.join(log_read_name());
+        let mut o = fs::OpenOptions::new();
+        o.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        let file = o.open(&path)?;
+        Ok(Self {
+            path,
+            file,
+            linked: true,
+        })
+    }
+
+    /// Staging for stdout, or for an output that is not a regular file.
+    fn scratch() -> std::io::Result<Self> {
+        let mut part = match Self::create(Path::new(".")) {
+            Ok(p) => p,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+            {
+                Self::create(&std::env::temp_dir())?
+            }
+            Err(e) => return Err(e),
+        };
+        // The open file stays usable after its name is removed, and the system frees
+        // its space even if this process is killed.
+        #[cfg(unix)]
+        {
+            fs::remove_file(&part.path)?;
+            part.linked = false;
+        }
+        Ok(part)
+    }
+
+    fn reader(&mut self) -> std::io::Result<&mut fs::File> {
+        use std::io::Seek as _;
+        self.file.seek(std::io::SeekFrom::Start(0))?;
+        Ok(&mut self.file)
+    }
+
+    /// The regular file to replace, following symbolic links. None for a device,
+    /// pipe or other non-regular destination, which is written into directly.
+    fn destination(out: &Path) -> Option<PathBuf> {
+        match fs::symlink_metadata(out) {
+            Ok(m) if m.file_type().is_symlink() => fs::canonicalize(out)
+                .ok()
+                .filter(|t| fs::metadata(t).is_ok_and(|m| m.is_file())),
+            Ok(m) if !m.is_file() => None,
+            _ => Some(out.to_path_buf()),
+        }
+    }
+
+    fn publish(mut self, out: &Path) -> std::io::Result<()> {
+        match Self::destination(out) {
+            Some(dst) if self.linked && log_read_dir(&self.path) == log_read_dir(&dst) => {
+                let perms = match fs::metadata(&dst) {
+                    Ok(m) => m.permissions(),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        // A new output file gets the permissions File::create gives.
+                        let probe = log_read_dir(&dst).join(log_read_name());
+                        let f = fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&probe)?;
+                        let perms = f.metadata().map(|m| m.permissions());
+                        drop(f);
+                        let _ = fs::remove_file(&probe);
+                        perms?
+                    }
+                    Err(e) => return Err(e),
+                };
+                self.file.set_permissions(perms)?;
+                fs::rename(&self.path, &dst)?;
+                self.linked = false;
+                Ok(())
+            }
+            Some(dst) => Err(std::io::Error::other(format!(
+                "output {} changed while it was being written; nothing was written",
+                dst.display()
+            ))),
+            None => {
+                let mut dst = fs::File::create(out)?;
+                std::io::copy(self.reader()?, &mut dst)?;
+                std::io::Write::flush(&mut dst)
+            }
+        }
+    }
+}
+
 fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
     use sigil::seglog;
     match cmd {
@@ -10242,16 +10378,35 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 seglog::ReadMode::SkipDeleted
             };
-            let got = seglog::read_range(
-                &path,
-                a,
-                b,
-                &seglog::ReadOpts {
-                    pass: pass.as_deref(),
-                    identities: &identities,
+            // Stream every segment into a hidden part file, and hand it out only after
+            // every segment passed its checks. On any error the part file is removed, so
+            // neither `-o` nor stdout gets partial or unchecked bytes, and memory stays
+            // bounded whatever the segment size.
+            let mut part = match &output {
+                Some(o) => match LogReadPart::destination(o) {
+                    Some(dst) => LogReadPart::create(&log_read_dir(&dst)).map_err(|e| {
+                        format!(
+                            "log read: cannot create a temporary file in {}: {e}",
+                            log_read_dir(&dst).display()
+                        )
+                    })?,
+                    None => LogReadPart::scratch()?,
                 },
-                mode,
-            )?;
+                None => LogReadPart::scratch().map_err(|e| {
+                    format!("log read: cannot create a temporary file for stdout: {e}")
+                })?,
+            };
+            let beside = log_read_dir(&part.path);
+            let opts = seglog::ReadOpts {
+                pass: pass.as_deref(),
+                identities: &identities,
+            };
+            let got = {
+                let mut w = std::io::BufWriter::new(&mut part.file);
+                let got = seglog::stream_range_to(&path, a, b, &opts, mode, &mut w, &beside)?;
+                std::io::Write::flush(&mut w)?;
+                got
+            };
             if !got.skipped_deleted.is_empty() {
                 eprintln!(
                     "note: skipped {}: {}",
@@ -10266,25 +10421,32 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
             if json {
                 if let Some(o) = &output {
                     let l = seglog::list_with(&path, pass.as_deref(), &identities)?;
-                    use std::io::Write as _;
-                    let mut f = fs::File::create(o)?;
                     let mut total = 0u64;
                     let mut segs = Vec::new();
-                    for (seq, bytes) in &got.parts {
-                        f.write_all(bytes)?;
-                        total += bytes.len() as u64;
+                    let f = part.reader()?;
+                    for (seq, len) in &got.parts {
+                        use sha2::Digest as _;
+                        let mut hasher = sha2::Sha256::new();
+                        let mut left = *len;
+                        let mut buf = vec![0u8; 1 << 20];
+                        while left > 0 {
+                            let want = (left as usize).min(buf.len());
+                            f.read_exact(&mut buf[..want])?;
+                            sha2::Digest::update(&mut hasher, &buf[..want]);
+                            left -= want as u64;
+                        }
+                        total += len;
                         let e = l.entries.iter().find(|e| e.seq == *seq);
                         segs.push(format!(
-                            "{{\"seq\":{seq},\"size\":{},\"sha256\":\"{}\",\"path\":{},\"time\":{},\"segment\":{}}}",
-                            bytes.len(),
-                            hex::encode(sigil::sha256(bytes)),
+                            "{{\"seq\":{seq},\"size\":{len},\"sha256\":\"{}\",\"path\":{},\"time\":{},\"segment\":{}}}",
+                            hex::encode(hasher.finalize()),
                             e.and_then(|e| e.path())
                                 .map_or("null".to_string(), |p| jstr(&String::from_utf8_lossy(&p))),
                             e.map_or("null".to_string(), |e| e.time.to_string()),
                             jstr(&seglog::segment_path(&l.log.dir, *seq).display().to_string())
                         ));
                     }
-                    f.flush()?;
+                    LogReadPart::publish(part, o)?;
                     println!(
                         "{{\"format\":\"sigil-log-read=1\",\"ok\":true,\"output\":{},\"bytes\":{total},\"segments\":[{}],\"skipped_deleted\":[{}]}}",
                         jstr(&o.display().to_string()),
@@ -10294,15 +10456,14 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
-            let parts = got.parts;
-            let mut out: Box<dyn std::io::Write> = match &output {
-                Some(p) => Box::new(fs::File::create(p)?),
-                None => Box::new(std::io::stdout().lock()),
-            };
-            for (_, bytes) in parts {
-                out.write_all(&bytes)?;
+            match &output {
+                Some(p) => LogReadPart::publish(part, p)?,
+                None => {
+                    let mut out = std::io::stdout().lock();
+                    std::io::copy(part.reader()?, &mut out)?;
+                    std::io::Write::flush(&mut out)?;
+                }
             }
-            out.flush()?;
         }
         LogCmd::Verify {
             path,
