@@ -166,10 +166,21 @@ fn keygen_pass_file_round_trip_encrypt_to_and_sign() {
         ],
     );
     let ed = info.split("\"ed25519\":\"").nth(1).unwrap()[..64].to_string();
-    let v = text(&ok(&d, &["verify", "f.sg1"]));
+    // No --signer: the signature checks out for the key inside the .sig, which is not
+    // trusted by itself, so verify reports NOT trusted and exits 8.
+    let vo = sigil(&d, &["verify", "f.sg1"]);
+    let v = text(&vo);
+    assert_eq!(vo.status.code(), Some(8), "{v}");
     assert!(
-        v.contains(&format!("attestation: good  pubkey={ed}")),
+        v.contains(&format!("attestation: signature valid for an embedded key that is NOT trusted (fingerprint {ed})")),
         "{v}"
+    );
+    let vt = text(&ok(&d, &["verify", "f.sg1", "--signer", ed.as_str()]));
+    assert!(
+        vt.contains(&format!(
+            "attestation: signature valid, signer {ed} trusted"
+        )),
+        "{vt}"
     );
 
     // Damage: truncated or flipped key files fail closed with a clear message.

@@ -94,28 +94,7 @@ pub fn attest_unlocking_force(
 }
 
 pub fn verify_attestation(mark: &Path) -> Result<String> {
-    let mut p = mark.as_os_str().to_os_string();
-    p.push(".sig");
-    let sigp = std::path::PathBuf::from(p);
-    if !sigp.exists() {
-        return Ok("attestation: none (no .sig beside this file)".into());
-    }
-    let b = std::fs::read(&sigp).map_err(|e| crate::Error::Msg(e.to_string()))?;
-    if b.len() < 4 + 32 + 64 || b[0..4] != SIG_MAGIC {
-        return Ok("attestation: FAILED — not a Sigil .sig".into());
-    }
-    let pk: [u8; 32] = b[4..36].try_into().map_err(crate::short_field)?;
-    let sg: [u8; 64] = b[36..100].try_into().map_err(crate::short_field)?;
-    let vk = match VerifyingKey::from_bytes(&pk) {
-        Ok(v) => v,
-        Err(_) => return Ok("attestation: FAILED — bad public key in .sig".into()),
-    };
-    // Hashed a window at a time: an archive can be far larger than memory.
-    let hash = crate::sha256_path(mark)?;
-    match vk.verify(&hash, &Signature::from_bytes(&sg)) {
-        Ok(()) => Ok(format!("attestation: good  pubkey={}", hex::encode(pk))),
-        Err(_) => Ok("attestation: FAILED — file or .sig was changed".into()),
-    }
+    Ok(check_attestation(mark, trusted_signer().as_ref())?.line())
 }
 
 /// Check the bytes of a `.sig` file against `mark`: the signer's public key when the
@@ -196,7 +175,21 @@ mod tests {
         .unwrap();
         attest(&rep, &key).unwrap();
         let ok = verify_attestation(&rep).unwrap();
-        assert_eq!(ok, format!("attestation: good  pubkey={}", hex::encode(pk)));
+        assert_eq!(
+            ok,
+            format!(
+                "attestation: signature valid for an embedded key that is NOT trusted (fingerprint {}); anyone could have made it (pin the signer with --signer)",
+                hex::encode(pk)
+            )
+        );
+        let pinned = check_attestation(&rep, Some(&pk)).unwrap().line();
+        assert_eq!(
+            pinned,
+            format!(
+                "attestation: signature valid, signer {} trusted",
+                hex::encode(pk)
+            )
+        );
         std::fs::write(
             &rep,
             b"scrub: 1 Sigil, 0 repaired, 0 uncorrectable, 9 clean\n",
@@ -206,4 +199,107 @@ mod tests {
         assert!(bad.starts_with("attestation: FAILED"), "{bad}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// Exit code of `verify` and `scry` when a detached `.sig` checks out but no trusted
+/// key (`--signer`) was given, so the signer is not known to be the expected one.
+pub const EXIT_SIGNER_UNTRUSTED: i32 = 8;
+
+/// What a detached `.sig` says about its file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Attestation {
+    /// No `.sig` beside the file.
+    None,
+    /// The `.sig` is malformed, or the file or the `.sig` was changed.
+    Failed(&'static str),
+    /// The signature checks out for `signer`. `trusted` is `Some(true)` when `--signer`
+    /// named that key, `Some(false)` when it named another key, and `None` when no
+    /// trusted key was given.
+    Valid {
+        signer: [u8; 32],
+        trusted: Option<bool>,
+    },
+}
+
+impl Attestation {
+    /// The report line, the same text `verify_attestation` returns.
+    pub fn line(&self) -> String {
+        match self {
+            Attestation::None => "attestation: none (no .sig beside this file)".into(),
+            Attestation::Failed(why) => format!("attestation: FAILED — {why}"),
+            Attestation::Valid { signer, trusted } => {
+                let fp = hex::encode(signer);
+                match trusted {
+                    Some(true) => format!("attestation: signature valid, signer {fp} trusted"),
+                    Some(false) => format!(
+                        "attestation: FAILED — signed by {fp}, not the trusted signer given with --signer"
+                    ),
+                    None => format!(
+                        "attestation: signature valid for an embedded key that is NOT trusted (fingerprint {fp}); anyone could have made it (pin the signer with --signer)"
+                    ),
+                }
+            }
+        }
+    }
+
+    /// True when the signature checks out but no trusted key was given.
+    pub fn untrusted(&self) -> bool {
+        matches!(self, Attestation::Valid { trusted: None, .. })
+    }
+
+    /// True when the signature does not check out, or it was made by a key other than
+    /// the trusted one.
+    pub fn refused(&self) -> bool {
+        matches!(self, Attestation::Failed(_))
+            || matches!(
+                self,
+                Attestation::Valid {
+                    trusted: Some(false),
+                    ..
+                }
+            )
+    }
+}
+
+/// Check `<mark>.sig` against `mark`, and against `trusted` when the caller names the
+/// signer it trusts. The key inside the `.sig` is never treated as trusted by itself.
+pub fn check_attestation(mark: &Path, trusted: Option<&[u8; 32]>) -> Result<Attestation> {
+    let mut p = mark.as_os_str().to_os_string();
+    p.push(".sig");
+    let sigp = std::path::PathBuf::from(p);
+    if !sigp.exists() {
+        return Ok(Attestation::None);
+    }
+    let b = std::fs::read(&sigp).map_err(|e| crate::Error::Msg(e.to_string()))?;
+    if b.len() < 4 + 32 + 64 || b[0..4] != SIG_MAGIC {
+        return Ok(Attestation::Failed("not a Sigil .sig"));
+    }
+    let pk: [u8; 32] = b[4..36].try_into().map_err(crate::short_field)?;
+    let sg: [u8; 64] = b[36..100].try_into().map_err(crate::short_field)?;
+    let Ok(vk) = VerifyingKey::from_bytes(&pk) else {
+        return Ok(Attestation::Failed("bad public key in .sig"));
+    };
+    // Hashed a window at a time: an archive can be far larger than memory.
+    let hash = crate::sha256_path(mark)?;
+    if vk.verify(&hash, &Signature::from_bytes(&sg)).is_err() {
+        return Ok(Attestation::Failed("file or .sig was changed"));
+    }
+    Ok(Attestation::Valid {
+        signer: pk,
+        trusted: trusted.map(|t| t == &pk),
+    })
+}
+
+thread_local! {
+    static TRUSTED_SIGNER: std::cell::Cell<Option<[u8; 32]>> = const { std::cell::Cell::new(None) };
+}
+
+/// Set the trusted signer (`--signer`) for attestation checks on this thread.
+pub fn set_trusted_signer(pk: Option<[u8; 32]>) {
+    TRUSTED_SIGNER.with(|c| c.set(pk));
+}
+
+/// The trusted signer set for this thread, if any.
+pub fn trusted_signer() -> Option<[u8; 32]> {
+    TRUSTED_SIGNER.with(|c| c.get())
 }

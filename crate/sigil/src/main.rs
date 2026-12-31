@@ -735,6 +735,10 @@ enum Cmd {
         /// (repeatable; first line, owner-only permissions). There is no literal --ward here
         #[arg(long = "ward-file", value_name = "PATH=PWFILE")]
         ward_file: Vec<String>,
+        /// Trusted signer of the detached .sig: 64-hex Ed25519 public key, or a .pub / .sgk file.
+        /// Without it, an intact signature is reported as NOT trusted and the exit code is 8
+        #[arg(long)]
+        signer: Option<String>,
     },
     /// Check a .sg1 Sigil file, or a vault or segment-log Codex folder, without unpacking it or needing a key: how many pieces are intact
     /// and how many are needed, the hash tree, the header copies.
@@ -771,6 +775,10 @@ enum Cmd {
         /// Identity file (.sgk) that opens a Sigil sealed to it with --to (repeatable)
         #[arg(long = "identity")]
         identity: Vec<PathBuf>,
+        /// Trusted signer of the detached .sig: 64-hex Ed25519 public key, or a .pub / .sgk file.
+        /// Without it, an intact signature is reported as NOT trusted and the exit code is 8
+        #[arg(long)]
+        signer: Option<String>,
     },
     /// Seal the member names of an old Tome (SGDR v1, names in the clear) into a new
     /// sealed-directory pack (v2). Members are copied as they are; INPUT is never changed.
@@ -1976,6 +1984,10 @@ enum BootCmd {
         /// Scan known live-boot mounts and block devices.
         #[arg(long)]
         scan: bool,
+        /// Trusted signer of the detached .sig: 64-hex Ed25519 public key, or a .pub / .sgk file.
+        /// Without it, a Sigil whose .sig checks out for an embedded key is refused, like a FAILED one
+        #[arg(long)]
+        signer: Option<String>,
     },
     /// Write Debian live-boot + dracut hooks under a prefix (default /usr). Then rebuild the initrd.
     Install {
@@ -6685,7 +6697,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             talisman,
             identity,
             ward_file,
+            signer,
         } => {
+            pin_signer(signer.as_deref())?;
             let subset = if read_data {
                 Some(100.0)
             } else {
@@ -6698,6 +6712,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                         .into(),
                 );
             }
+            let checked = input.clone();
             verify_cmd(
                 input,
                 pass.or(pass_file),
@@ -6707,6 +6722,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 subset_offset,
                 &wards,
             )?;
+            signer_verdict(&checked)?;
         }
         Cmd::Scry {
             input,
@@ -6716,7 +6732,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             pass_file,
             talisman,
             identity,
+            signer,
         } => {
+            pin_signer(signer.as_deref())?;
             if let Some(w) = sigil::weak_random_warning(&input) {
                 eprintln!("warning: {w}");
             }
@@ -6725,6 +6743,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 use std::io::IsTerminal;
                 sigil::tty_progress::enable_if(details && !json && std::io::stderr().is_terminal())
             };
+            let checked = input.clone();
             verify_cmd(
                 input,
                 pass.or(pass_file),
@@ -6734,6 +6753,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 None,
                 &[],
             )?;
+            signer_verdict(&checked)?;
         }
         Cmd::SealFolderNames {
             input,
@@ -9491,6 +9511,46 @@ fn warn_if_unlocked_pieces(data: &[u8], who: &str) {
     eprintln!("warning: {msg}");
 }
 
+/// Pin the trusted signer named by `--signer` for the attestation checks that follow.
+fn pin_signer(spec: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    let pk = spec.map(parse_signer).transpose()?;
+    sigil::set_trusted_signer(pk);
+    Ok(())
+}
+
+/// After `verify` or `scry` succeeded: a detached .sig that does not check out, or that
+/// was made by a key other than `--signer`, fails (exit 1). A signature that checks out
+/// with no trusted key given is reported as NOT trusted and exits 8. The JSON result gets
+/// `signer` and `signer_trusted` whenever a .sig is present.
+fn signer_verdict(input: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    if !input.is_file() {
+        return Ok(());
+    }
+    let a = sigil::check_attestation(input, sigil::trusted_signer().as_ref())?;
+    match &a {
+        sigil::Attestation::None => Ok(()),
+        sigil::Attestation::Failed(_) => Err(a.line().into()),
+        sigil::Attestation::Valid { signer, trusted } => {
+            json_extra(&format!(
+                ",\"signer\":{},\"signer_trusted\":{}",
+                jq(&hex::encode(signer)),
+                trusted == &Some(true)
+            ));
+            if a.refused() {
+                return Err(a.line().into());
+            }
+            if a.untrusted() {
+                return Err(Box::new(HintedError {
+                    msg: a.line(),
+                    hints: vec!["pin the signer: --signer <64-hex public key, .pub or .sgk>".into()],
+                    exit_code: sigil::EXIT_SIGNER_UNTRUSTED,
+                }));
+            }
+            Ok(())
+        }
+    }
+}
+
 /// `--signer`: 64-hex Ed25519 public key, or a .pub / .sgk file.
 fn parse_signer(spec: &str) -> Result<[u8; 32], Box<dyn std::error::Error>> {
     let p = Path::new(spec);
@@ -11487,8 +11547,10 @@ fn run_boot(cmd: BootCmd) -> Result<(), Box<dyn std::error::Error>> {
             talisman,
             stage,
             scan,
+            signer,
             json: _,
         } => {
+            pin_signer(signer.as_deref())?;
             let pass = pass.or(pass_file);
             let pass = boot_pass(pass, talisman)?;
             let out = if scan {

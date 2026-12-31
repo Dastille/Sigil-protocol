@@ -5,7 +5,6 @@
 //! squashfs is, initrd runs `sigil boot mend`. Intact → continue. Chewed → De-scribe.
 //! Too damaged → stop. Sigil will not guess.
 
-use crate::attest::verify_attestation;
 use crate::header::locate_header;
 use crate::work::{index_pack, inscribe_path, is_work_pack, read_facet_digests, unseal_path};
 use crate::{sha256, sha256_path, verify, Mode, Result, DEFAULT_CHUNK};
@@ -171,11 +170,15 @@ pub fn mend_find(find: &BootFind, pass: Option<&str>, stage: &Path) -> Result<Bo
 }
 
 fn refuse_if_attest_forged(mark: &Path) -> Result<()> {
-    match verify_attestation(mark) {
-        Ok(s) if s.contains("FAILED") => Err(crate::Error::Msg(format!(
-            "Attest refused this Sigil — {s}. Will not boot it."
+    // A .sig carries its own public key, so an intact signature with no trusted key
+    // (--signer) does not show who signed it. Refuse it like a FAILED one.
+    match crate::attest::check_attestation(mark, crate::attest::trusted_signer().as_ref()) {
+        Ok(a) if a.refused() || a.untrusted() => Err(crate::Error::Msg(format!(
+            "Attest refused this Sigil — {}. Will not boot it.",
+            a.line()
         ))),
-        _ => Ok(()),
+        Ok(_) => Ok(()),
+        Err(e) => Err(e),
     }
 }
 

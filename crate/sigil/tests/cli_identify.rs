@@ -216,7 +216,8 @@ fn signature_is_checked_and_shown_short() {
     ok(&d, &["keygen", "-o", "id.sgk"]);
     ok(&d, &["inscribe", "-o", "a.sg1", "photo.jpg"]);
     ok(&d, &["sign", "--key", "id.sgk", "a.sg1"]);
-    let o = scry(&d, "a.sg1", 0, &[]);
+    // No --signer: an intact signature is NOT trusted, exit 8.
+    let o = scry(&d, "a.sg1", 8, &[]);
     let s = row(&o, "Signed");
     assert!(
         s.starts_with("yes, the signature matches this file; key "),
@@ -233,7 +234,8 @@ fn signature_is_checked_and_shown_short() {
     let last = sig.len() - 1;
     sig[last] ^= 1;
     fs::write(d.join("a.sg1.sig"), sig).expect("write");
-    let o = scry(&d, "a.sg1", 0, &[]);
+    // A .sig that does not check out now fails the command (exit 1).
+    let o = scry(&d, "a.sg1", 1, &[]);
     assert!(
         row(&o, "Signed").starts_with("signature does NOT match"),
         "{}",

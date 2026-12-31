@@ -146,8 +146,9 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 
 pub use attest::{
-    attest, attest_unlocking, attest_unlocking_force, keygen as attest_keygen, talisman_pass,
-    verify_attestation,
+    attest, attest_unlocking, attest_unlocking_force, check_attestation, keygen as attest_keygen,
+    set_trusted_signer, talisman_pass, trusted_signer, verify_attestation, Attestation,
+    EXIT_SIGNER_UNTRUSTED,
 };
 pub use boot::{
     copy_sigil_binary, find_boot_mark, inject_initrd, install_hooks, mend_boot, mend_scan,
@@ -2248,7 +2249,7 @@ mod tests {
         crate::attest_keygen(&key).unwrap();
         crate::attest(&mark, &key).unwrap();
         let v = crate::verify_attestation(&mark).unwrap();
-        assert!(v.contains("good"), "{v}");
+        assert!(v.contains("NOT trusted"), "{v}");
         std::fs::remove_file(format!("{}.sig", mark.display())).unwrap();
         let none = crate::verify_attestation(&mark).unwrap();
         assert!(none.contains("none"), "{none}");
@@ -2613,7 +2614,7 @@ mod tests {
         std::fs::write(&mark, &bytes).unwrap();
         crate::attest(&mark, &key).unwrap();
         let v = crate::verify_attestation(&mark).unwrap();
-        assert!(v.contains("good"), "{v}");
+        assert!(v.contains("NOT trusted"), "{v}");
         assert_eq!(pk.len(), 32);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -15,7 +15,7 @@
 - When the recipient-list check cannot read the file, the caveat is now shown instead of
   left out.
 
-### Changed
+- A detached `.sig` carries the signer's public key, so `verify` and `scry` no longer call an intact signature `attestation: good`. Without `--signer` they print `attestation: signature valid for an embedded key that is NOT trusted` and exit with the new code 8. With `--signer <64-hex public key, .pub or .sgk>` the signer must be that key: a match prints `signature valid, signer … trusted` and exits 0; another key, or a changed file or `.sig`, prints `attestation: FAILED` and exits 1. `--json` adds `signer` and `signer_trusted` when a `.sig` is present. `boot mend` refuses an untrusted signer like a FAILED one unless `--signer` matches. `log verify` is unchanged: a signed log pins its signer in its manifest.
 
 - `verify` and `scry` on a file sealed to identity keys (`--to`) now add the line
   `recipient list: not authenticated (a removed or changed recipient is not detected by this check)`.
