@@ -4407,6 +4407,7 @@ fn early_input(cmd: &Cmd) -> Option<Box<dyn std::error::Error>> {
         | Cmd::Overture { input, .. }
         | Cmd::Sign { input, .. }
         | Cmd::SealFolderNames { input, .. }
+        | Cmd::Path { input, .. }
         | Cmd::Upgrade { input, .. } => (vec![input], true),
         Cmd::Mend { input, more, .. } => (std::iter::once(input).chain(more).collect(), true),
         _ => return None,
@@ -4415,7 +4416,20 @@ fn early_input(cmd: &Cmd) -> Option<Box<dyn std::error::Error>> {
         if let Some(m) = sigil::input_check::missing(p) {
             return Some(hinted_err(m, Vec::new(), 1));
         }
+        // `seal` may read a device such as /dev/null, but a named pipe or socket
+        // would make it wait forever for a writer.
+        #[cfg(unix)]
+        if !archive {
+            if let Some(m) = sigil::input_check::pipe_or_socket(p) {
+                return Some(hinted_err(m, Vec::new(), 1));
+            }
+        }
         if archive {
+            // A FIFO, socket or device is refused by its type, before anything opens it
+            // (opening a named pipe with no writer would wait forever).
+            if let Some(m) = sigil::input_check::not_regular(p) {
+                return Some(hinted_err(m, Vec::new(), 1));
+            }
             if let Some(m) = sigil::input_check::identity_as_archive(p) {
                 return Some(hinted_err(m, Vec::new(), 1));
             }
@@ -4686,6 +4700,8 @@ fn main() {
     // Plain `sigil mend` without -o: pick a fresh name next to the input before the JSON
     // context is built, so `--json` reports the real output path. (On failure the mend arm
     // repeats the call and reports the error.)
+    // Skipped when the input was already refused above: picking a name can read the
+    // input (unseal reads its stored name), which would wait forever on a named pipe.
     if let Cmd::Mend {
         input,
         output,
@@ -4693,7 +4709,7 @@ fn main() {
         ..
     } = &mut cli.cmd
     {
-        if output.is_none() {
+        if output.is_none() && early.is_none() {
             if let Ok(p) = sigil::mend_out::default_mend_output(input) {
                 *output = Some(p);
                 MEND_DEFAULT_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -4703,7 +4719,7 @@ fn main() {
     // Inscribe / unseal without -o: pick the default name the same way, before the JSON
     // context is built (on failure the command arm repeats the call and reports why).
     match &mut cli.cmd {
-        Cmd::Seal { input, output, .. } if output.is_none() => {
+        Cmd::Seal { input, output, .. } if output.is_none() && early.is_none() => {
             *output = default_seal_output(input).ok();
         }
         Cmd::Unseal {
@@ -4711,7 +4727,7 @@ fn main() {
             output,
             salvage: false,
             ..
-        } if output.is_none() => {
+        } if output.is_none() && early.is_none() => {
             *output = default_unseal_output(input).ok();
             UNSEAL_DEFAULT_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
         }

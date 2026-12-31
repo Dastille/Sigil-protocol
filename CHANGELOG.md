@@ -4,6 +4,20 @@
 
 ### Fixed
 
+- A named pipe (FIFO), socket or device node given where a Sigil Archive is
+  expected is now refused by its file type before anything opens it, with
+  `X is not a regular file` and exit 1, the message `drill` already used. Before,
+  a named pipe with no writer made `scry`, `verify`, `unseal`, `mend`, `show`,
+  `open`, `overture`, `scatter`, `path` and others wait forever, and `/dev/null`
+  got a different message from each command. The check now covers every command
+  that reads an archive, including `path` and each extra copy given to `mend`.
+  `unseal` without `-o` no longer reads the input to pick an output name after
+  the input was refused. `/dev/null` and other device nodes get the same refusal;
+  a `/proc` file is a regular file and keeps its earlier message; a symlink to a
+  regular file is still followed. `seal` refuses a named pipe or socket the same
+  way and still seals a device such as `/dev/null`. Tests:
+  `cli_special_inputs`. No `.sg1` format or default change.
+
 - `sigil gather` with several sources no longer writes a different file when the
   packets of the file held by the honest sources do not decode. When the pooled
   packets hold enough packets for more than one file, pooled gather and pooled
