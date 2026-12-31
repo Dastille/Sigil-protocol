@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+
+- `verify` and `scry` on a file sealed to identity keys (`--to`) now add the line
+  `recipient list: not authenticated (a removed or changed recipient is not detected by this check)`.
+  The recipient list is protected by a CRC32 only, so a recipient removed without a key
+  was not reported before. Files without identity-key recipients print the same output as before.
+  No `.sg1` format or default change.
+
 ### Fixed
 
 - `sigil log read` now streams segment plaintext into a hidden part file instead of

@@ -1,9 +1,8 @@
 //! CLI: the encrypt-to recipient list (SGTO key-wrap block) is protected by a CRC32 only.
-//! Removing a recipient and recomputing the CRC32 (and the tail spare copy) needs no key.
-//! This test records what `verify` says today after recipient B is removed: the file is
-//! reported ok, A still opens it, and B no longer does. It characterises the current
-//! behaviour; a change that authenticates the list, or that makes verify say the list is
-//! not authenticated, must update the assertion about the caveat on purpose.
+//! Removing recipient B and recomputing the CRC32 (and the tail spare copy) needs no key.
+//! Before the caveat, `verify` reported the stripped file ok with no word about the list.
+//! Now `verify` says the recipient list is not authenticated. A still opens the file, and
+//! B no longer does.
 mod common;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -79,12 +78,19 @@ fn verify_reports_ok_after_a_recipient_is_removed_without_a_key() {
     );
     assert_eq!(v.status.code(), Some(0), "{vt}");
     assert!(vt.starts_with("ok"), "{vt}");
+    assert!(
+        vt.contains("recipient list: not authenticated"),
+        "verify must say the recipient list is not authenticated: {vt}"
+    );
 
     ok(
         dir,
         &["unseal", "s.sg1", "--identity", "a.sgk", "-o", "a.out"],
     );
-    assert_eq!(std::fs::read(dir.join("a.out")).unwrap(), b"hello recipients");
+    assert_eq!(
+        std::fs::read(dir.join("a.out")).unwrap(),
+        b"hello recipients"
+    );
     let b = sigil(
         dir,
         &["unseal", "s.sg1", "--identity", "b.sgk", "-o", "b.out"],
