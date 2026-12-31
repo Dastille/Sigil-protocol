@@ -689,14 +689,23 @@ fn mend_bytes_stats_inner(
             GradedShard::Missing => None,
         })
         .collect();
-    if let Ok((payload, rep)) = crate::soft_ratchet::decode_threads(
+    let ratchet = crate::soft_ratchet::decode_threads(
         &ratchet_parts,
         k,
         h.shard_len as usize,
         h.folded_len as usize,
         systematic,
         threads,
-    ) {
+    );
+    // Out of guess-building work: stop here with that message, do not search on.
+    if let Err(e) = &ratchet {
+        if e.to_string()
+            .starts_with(crate::soft_ratchet::GUESS_BUILD_STOPPED)
+        {
+            return Err(crate::Error::Msg(e.to_string()));
+        }
+    }
+    if let Ok((payload, rep)) = ratchet {
         stats.ratchet = Some(rep);
         stats.gate_calls += 1;
         if let Some(shards) = checked_shards(&h, &payload) {
