@@ -5611,7 +5611,15 @@ fn scry_verdict(
         json_extra(&j);
     }
     if let (true, Some(st)) = (json_on(), st) {
-        json_extra(&status_json(st));
+        let mut j = status_json(st);
+        // Additive field, only for a single file with an identity-key recipient list (or
+        // when that check could not run): the list is protected by a CRC32 only, so it is
+        // never reported as authenticated. Files without such a list omit the field.
+        if st.kind == "mark" && sigil::recipient_list_caveat(input) && j.ends_with('}') {
+            j.pop();
+            j.push_str(",\"recipients_authenticated\":false}");
+        }
+        json_extra(&j);
     }
     let Some(situation) = sigil::recovery::situation_of(condition, tome, star) else {
         return Ok(());
@@ -8411,6 +8419,9 @@ Use --pass - (passphrase) or --passkey next time; to protect this one: sigil ide
                 let status = full.as_ref().map(sigil::pretty::health_from_status);
                 extra.health = sigil::pretty::worse(extra.health.take(), status);
                 extra.outer = !steps.is_empty() && extra.health.is_some();
+                // The badge must not read as a plain "healthy" when the file has an
+                // identity-key recipient list, which these checks do not authenticate.
+                extra.recipient_caveat = steps.is_empty() && sigil::recipient_list_caveat(&input);
                 println!("{}", sigil::pretty::render_path_view(&view, &extra, &style));
             } else if json {
                 json_extra(&format!(",\"view\":{}", view.to_json()));
