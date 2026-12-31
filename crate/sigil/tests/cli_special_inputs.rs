@@ -144,3 +144,82 @@ fn seal_refuses_a_fifo_or_socket_but_still_seals_dev_null() {
     assert_eq!(code, Some(0), "{t}");
     assert!(d.join("null.sg1").is_file());
 }
+
+#[test]
+fn fifo_argument_is_refused_by_other_commands_too() {
+    let d = common::scratch("fifo-others");
+    mkfifo(&d.join("pipe"));
+    let (code, t) = run(d.path(), &["log", "init", "lg"]);
+    assert_eq!(code, Some(0), "{t}");
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["log", "append", "lg", "pipe"],
+        vec!["deluge", "--output", "d.out", "pipe"],
+        vec!["import-pgp", "pipe"],
+        vec!["identity", "info", "pipe"],
+        vec!["keysplit", "pipe"],
+        vec!["log", "check-card", "pipe"],
+    ];
+    for args in cases {
+        let (code, t) = run(d.path(), &args);
+        assert_eq!(code, Some(1), "{args:?}: {t}");
+        assert!(t.contains("pipe is not a regular file"), "{args:?}: {t}");
+    }
+    assert!(!d.join("d.out").exists(), "nothing written");
+}
+
+#[test]
+fn pass_file_that_is_a_fifo_with_no_writer_is_refused_but_a_pipe_still_works() {
+    let d = common::scratch("fifo-pass");
+    mkfifo(&d.join("pipe"));
+    std::fs::write(d.join("plain.txt"), b"hello").unwrap();
+    let (code, t) = run(
+        d.path(),
+        &["seal", "plain.txt", "-o", "p.sg1", "--pass-file", "pipe"],
+    );
+    assert_eq!(code, Some(2), "{t}");
+    assert!(t.contains("named pipe that nobody is writing to"), "{t}");
+    assert!(!d.join("p.sg1").exists(), "nothing written");
+
+    // A passphrase read from a pipe with a writer (as `<(...)` gives) still works.
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg("printf 'pw-123' | \"$0\" seal plain.txt -o q.sg1 --pass-file /dev/stdin")
+        .arg(env!("CARGO_BIN_EXE_sigil"))
+        .current_dir(d.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let start = Instant::now();
+    loop {
+        if child.try_wait().expect("wait").is_some() {
+            break;
+        }
+        if start.elapsed() > LIMIT {
+            let _ = child.kill();
+            panic!("pass-file from a pipe hung");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let o = child.wait_with_output().expect("output");
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let (code, t) = run(
+        d.path(),
+        &[
+            "unseal",
+            "q.sg1",
+            "-o",
+            "q.out",
+            "--pass-file",
+            "/dev/stdin",
+        ],
+    );
+    // stdin is closed here, so the passphrase cannot be read: this only checks no hang.
+    let _ = (code, t);
+}

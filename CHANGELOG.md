@@ -17,6 +17,15 @@
   regular file is still followed. `seal` refuses a named pipe or socket the same
   way and still seals a device such as `/dev/null`. Tests:
   `cli_special_inputs`. No `.sg1` format or default change.
+- The same hang is fixed for the other commands that open a file named on the
+  command line, such as `log append`, `deluge`, `import-pgp`, `identity info`,
+  `keysplit`, `log check-card` and an `--identity` file: any argument that is an
+  existing named pipe or socket is refused with `X is not a regular file` and
+  exit 1 before anything opens it. Passphrase-file options (`--pass-file` and the
+  other `*-pass-file` options, and `--ward-file`) still read a pipe that has a
+  writer, such as `--pass-file <(pass show x)`; a named pipe that nobody is
+  writing to is refused with a clear message instead of waiting. A writer that
+  opens such a pipe only later is now refused too. Tests: `cli_special_inputs`.
 
 - `sigil gather` with several sources no longer writes a different file when the
   packets of the file held by the honest sources do not decode. When the pooled
