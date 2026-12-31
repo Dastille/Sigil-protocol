@@ -215,7 +215,7 @@ fn unseal_to_stdout(
         if want <= to && want < head.stars {
             return Err(format!("work pack incomplete: part {want} is missing").into());
         }
-        out.flush()?;
+        std::io::Write::flush(&mut out)?;
         return Ok(n);
     }
     if star.is_some() || from_mb.is_some() || to_mb.is_some() {
@@ -10242,67 +10242,113 @@ fn run_log(cmd: LogCmd) -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 seglog::ReadMode::SkipDeleted
             };
-            let got = seglog::read_range(
-                &path,
-                a,
-                b,
-                &seglog::ReadOpts {
-                    pass: pass.as_deref(),
-                    identities: &identities,
-                },
-                mode,
-            )?;
-            if !got.skipped_deleted.is_empty() {
-                eprintln!(
-                    "note: skipped {}: {}",
-                    sigil::pretty::count(
-                        got.skipped_deleted.len() as u64,
-                        "deleted segment",
-                        "deleted segments"
-                    ),
-                    seglog::fmt_ranges(&seglog::compress(&got.skipped_deleted))
-                );
-            }
-            if json {
-                if let Some(o) = &output {
-                    let l = seglog::list_with(&path, pass.as_deref(), &identities)?;
-                    use std::io::Write as _;
-                    let mut f = fs::File::create(o)?;
-                    let mut total = 0u64;
-                    let mut segs = Vec::new();
-                    for (seq, bytes) in &got.parts {
-                        f.write_all(bytes)?;
-                        total += bytes.len() as u64;
-                        let e = l.entries.iter().find(|e| e.seq == *seq);
-                        segs.push(format!(
-                            "{{\"seq\":{seq},\"size\":{},\"sha256\":\"{}\",\"path\":{},\"time\":{},\"segment\":{}}}",
-                            bytes.len(),
-                            hex::encode(sigil::sha256(bytes)),
+            // Stream every segment into a hidden part file, and hand it out only after
+            // every segment passed its checks. On any error the part file is removed, so
+            // neither `-o` nor stdout gets partial or unchecked bytes, and memory stays
+            // bounded whatever the segment size.
+            let beside = match &output {
+                Some(o) => o
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from(".")),
+                None => PathBuf::from("."),
+            };
+            let part = beside.join(format!(
+                ".sigil-log-read.sigil-part-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            ));
+            let opts = seglog::ReadOpts {
+                pass: pass.as_deref(),
+                identities: &identities,
+            };
+            let streamed = (|| -> Result<seglog::StreamOut, Box<dyn std::error::Error>> {
+                let file = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&part)?;
+                let mut w = std::io::BufWriter::new(file);
+                let got = seglog::stream_range_to(&path, a, b, &opts, mode, &mut w, &beside)?;
+                std::io::Write::flush(&mut w)?;
+                Ok(got)
+            })();
+            let got = match streamed {
+                Ok(g) => g,
+                Err(e) => {
+                    let _ = fs::remove_file(&part);
+                    return Err(e);
+                }
+            };
+            let finish = (|| -> Result<(), Box<dyn std::error::Error>> {
+                if !got.skipped_deleted.is_empty() {
+                    eprintln!(
+                        "note: skipped {}: {}",
+                        sigil::pretty::count(
+                            got.skipped_deleted.len() as u64,
+                            "deleted segment",
+                            "deleted segments"
+                        ),
+                        seglog::fmt_ranges(&seglog::compress(&got.skipped_deleted))
+                    );
+                }
+                if json {
+                    if let Some(o) = &output {
+                        let l = seglog::list_with(&path, pass.as_deref(), &identities)?;
+                        let mut total = 0u64;
+                        let mut segs = Vec::new();
+                        let mut f = fs::File::open(&part)?;
+                        for (seq, len) in &got.parts {
+                            use sha2::Digest as _;
+                            let mut hasher = sha2::Sha256::new();
+                            let mut left = *len;
+                            let mut buf = vec![0u8; 1 << 20];
+                            while left > 0 {
+                                let want = (left as usize).min(buf.len());
+                                f.read_exact(&mut buf[..want])?;
+                                sha2::Digest::update(&mut hasher, &buf[..want]);
+                                left -= want as u64;
+                            }
+                            total += len;
+                            let e = l.entries.iter().find(|e| e.seq == *seq);
+                            segs.push(format!(
+                            "{{\"seq\":{seq},\"size\":{len},\"sha256\":\"{}\",\"path\":{},\"time\":{},\"segment\":{}}}",
+                            hex::encode(hasher.finalize()),
                             e.and_then(|e| e.path())
                                 .map_or("null".to_string(), |p| jstr(&String::from_utf8_lossy(&p))),
                             e.map_or("null".to_string(), |e| e.time.to_string()),
                             jstr(&seglog::segment_path(&l.log.dir, *seq).display().to_string())
                         ));
-                    }
-                    f.flush()?;
-                    println!(
+                        }
+                        fs::rename(&part, o)?;
+                        println!(
                         "{{\"format\":\"sigil-log-read=1\",\"ok\":true,\"output\":{},\"bytes\":{total},\"segments\":[{}],\"skipped_deleted\":[{}]}}",
                         jstr(&o.display().to_string()),
                         segs.join(","),
                         jnums(&got.skipped_deleted)
                     );
+                    }
+                    return Ok(());
                 }
-                return Ok(());
+                match &output {
+                    Some(p) => {
+                        fs::rename(&part, p)?;
+                    }
+                    None => {
+                        let mut f = fs::File::open(&part)?;
+                        let mut out = std::io::stdout().lock();
+                        std::io::copy(&mut f, &mut out)?;
+                        std::io::Write::flush(&mut out)?;
+                    }
+                }
+                Ok(())
+            })();
+            if output.is_none() || finish.is_err() || json && output.is_none() {
+                let _ = fs::remove_file(&part);
             }
-            let parts = got.parts;
-            let mut out: Box<dyn std::io::Write> = match &output {
-                Some(p) => Box::new(fs::File::create(p)?),
-                None => Box::new(std::io::stdout().lock()),
-            };
-            for (_, bytes) in parts {
-                out.write_all(&bytes)?;
-            }
-            out.flush()?;
+            finish?;
         }
         LogCmd::Verify {
             path,

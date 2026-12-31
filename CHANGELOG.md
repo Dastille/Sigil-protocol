@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- `sigil log read` now streams segment plaintext into a hidden part file instead of
+  holding each segment in memory, so reading a multi-GB classic segment no longer needs
+  memory proportional to its size. The part file is renamed to `-o` (or copied to stdout)
+  only after every segment passed its checks, and removed on any error, so a failed read
+  writes no output and leaves an existing output file as it was. Tests:
+  `cli_seglog_read_stream`. No `.sg1` format or default change.
 - A named pipe (FIFO), socket or device node given where a Sigil Archive is
   expected is now refused by its file type before anything opens it, with
   `X is not a regular file` and exit 1, the message `drill` already used. Before,
