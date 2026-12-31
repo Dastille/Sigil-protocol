@@ -3083,7 +3083,62 @@ pub fn scry_path(input: &Path) -> Result<String> {
         s.push('\n');
         s.push_str(&a);
     }
+    if has_recipient_list(input, &h) {
+        s.push('\n');
+        s.push_str(RECIPIENT_LIST_CAVEAT);
+    }
     Ok(s)
+}
+
+/// Said by verify and scry for a file sealed to identity keys (--to). The recipient
+/// list is protected by a CRC32 only, which anyone can recompute, so a removed or changed
+/// recipient is not detected by the checks behind the status line.
+pub const RECIPIENT_LIST_CAVEAT: &str = "recipient list: not authenticated (a removed or changed recipient is not detected by this check)";
+
+/// True when the file has an encrypt-to key-wrap block with at least one recipient record.
+/// Reads only the front of the file and its tail, where the block and its spare copy sit.
+fn has_recipient_list(input: &Path, h: &crate::header::Header) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(input) else {
+        return false;
+    };
+    let Ok(len) = f.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    let block_max = 8 + 255 * 101 + 4;
+    let front_len = (crate::header::KEYSTONE_SPAN + crate::header::VOW_SIZE + block_max) as u64;
+    let mut front = Vec::new();
+    if std::io::Read::by_ref(&mut f)
+        .take(front_len.min(len))
+        .read_to_end(&mut front)
+        .is_err()
+    {
+        return false;
+    }
+    let maps = crate::header::maps_len(h);
+    for off in [maps, maps + crate::header::VOW_SIZE] {
+        if crate::keys::read_sgto_at(&front, off).is_some_and(crate::keys::sgto_has_recipients) {
+            return true;
+        }
+    }
+    let reach = (block_max + 4096) as u64;
+    let start = len.saturating_sub(reach);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return false;
+    }
+    let mut tail = Vec::new();
+    if f.read_to_end(&mut tail).is_err() {
+        return false;
+    }
+    let mut i = 0;
+    while let Some(off) = tail[i..].windows(4).position(|w| w == b"SGTO") {
+        let at = i + off;
+        if crate::keys::read_sgto_at(&tail, at).is_some_and(crate::keys::sgto_has_recipients) {
+            return true;
+        }
+        i = at + 1;
+    }
+    false
 }
 
 /// How many bytes of this pack to copy before Play is possible.
