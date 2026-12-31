@@ -206,6 +206,8 @@ mkdir -p ./view
 # Warded: --pass-file house.txt --ward-file photos/secret.jpg=room.txt
 # Encrypt-to: --identity alice.sgk
 # Vault tip: ./sigil mount ./notes.txt ./view --vault
+# Segment log by original relative paths (opt-in; default stays numbered segments):
+./sigil mount ./events.sigil ./view --names
 ls ./view
 ./sigil umount ./view
 # or: fusermount3 -u ./view

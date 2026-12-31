@@ -290,6 +290,8 @@ pub struct VaultFs {
     list_order: Vec<String>,
     /// Paths left out of a [`VaultFs::open_mine`] view: no key given opens them (sorted).
     locked: Vec<String>,
+    /// Live unnamed segments omitted by [`VaultFs::open_log_names`].
+    omitted_unnamed: usize,
     uid: u32,
     gid: u32,
 }
@@ -350,6 +352,7 @@ impl VaultFs {
             sealed_body: None,
             list_order: Vec::new(),
             locked: Vec::new(),
+            omitted_unnamed: 0,
             uid: current_uid(),
             gid: current_gid(),
         };
@@ -529,6 +532,7 @@ impl VaultFs {
             sealed_body: None,
             list_order: Vec::new(),
             locked: Vec::new(),
+            omitted_unnamed: 0,
             uid: current_uid(),
             gid: current_gid(),
         };
@@ -553,6 +557,143 @@ impl VaultFs {
             fs.add_file("", &name, e.size, FileSrc::LogSeg { seq: e.seq })?;
         }
         Ok(fs)
+    }
+
+    /// Open a `kind=log` container by stored relative paths (`--names`): newest live
+    /// version of each named member under its original folder tree, omitting deleted
+    /// members (a path whose latest version was tombstoned or shredded stays deleted
+    /// rather than resurrecting an older copy). Members packed into compaction holders
+    /// appear as individual files. Unsafe paths (`..`, absolute, NUL, control chars)
+    /// are rejected; file-vs-directory collisions are resolved deterministically.
+    pub fn open_log_names(
+        input: &Path,
+        pass: Option<&str>,
+        identities: &[Identity],
+    ) -> Result<Self> {
+        let listing = if crate::seglog::Log::open(input)?.privindex {
+            if pass.is_none() && identities.is_empty() {
+                return Err(crate::Error::Msg(
+                    "this log has a private INDEX: give --pass / --pass-file / --identity to mount it".into(),
+                ));
+            }
+            crate::seglog::list_with(input, pass, identities)?
+        } else {
+            crate::seglog::list(input)?
+        };
+        if listing.entries.iter().any(|e| e.is_locked()) {
+            return Err(crate::Error::Msg(
+                "the private INDEX did not open with these keys (wrong --pass / --identity?)"
+                    .into(),
+            ));
+        }
+
+        let mut by_raw_path: std::collections::BTreeMap<Vec<u8>, Vec<&crate::seglog::Entry>> =
+            std::collections::BTreeMap::new();
+        let mut omitted_unnamed = 0usize;
+        for e in &listing.entries {
+            if !listing.state.is_seg(e.seq) {
+                continue;
+            }
+            match e.path() {
+                Some(p) => by_raw_path.entry(p).or_default().push(e),
+                None => {
+                    if listing.state.deleted_by(e.seq).is_none()
+                        && !listing.state.is_shredded(e.seq)
+                    {
+                        omitted_unnamed += 1;
+                    }
+                }
+            }
+        }
+
+        let mut candidates: Vec<(Vec<String>, u64, u64)> = Vec::new();
+        for (raw, versions) in by_raw_path {
+            let Some(latest) = versions.last() else {
+                continue;
+            };
+            if listing.state.deleted_by(latest.seq).is_some()
+                || listing.state.is_shredded(latest.seq)
+            {
+                continue;
+            }
+            let comps = safe_log_rel_path(&raw).map_err(|msg| {
+                crate::Error::Msg(format!(
+                    "refusing unsafe path in segment {}: {msg}",
+                    latest.seq
+                ))
+            })?;
+            candidates.push((comps, latest.seq, latest.size));
+        }
+
+        let log_dir = listing.log.dir.clone();
+        let mut fs = VaultFs {
+            seal: log_dir.clone(),
+            log_dir: Some(log_dir),
+            pass: pass.map(|s| s.to_string()),
+            wards: Vec::new(),
+            identities: identities.to_vec(),
+            nodes: HashMap::new(),
+            by_path: HashMap::new(),
+            next_ino: 2,
+            cache: Mutex::new(Cache::default()),
+            sealed_inner: None,
+            sealed_body: None,
+            list_order: Vec::new(),
+            locked: Vec::new(),
+            omitted_unnamed,
+            uid: current_uid(),
+            gid: current_gid(),
+        };
+        fs.nodes.insert(
+            1,
+            Node {
+                name: String::new(),
+                parent: 1,
+                kind: NodeKind::Dir,
+                children: Vec::new(),
+            },
+        );
+        fs.by_path.insert(String::new(), 1);
+        fs.insert_log_named_candidates(candidates)?;
+        Ok(fs)
+    }
+
+    /// Insert validated `(components, seq, size)` candidates into this VFS with
+    /// deterministic resolution for any file-vs-directory or duplicate-path collision.
+    fn insert_log_named_candidates(
+        &mut self,
+        mut candidates: Vec<(Vec<String>, u64, u64)>,
+    ) -> Result<()> {
+        candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let mut needed_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (comps, _, _) in &candidates {
+            if comps.len() > 1 {
+                let mut cur = String::new();
+                for seg in &comps[..comps.len() - 1] {
+                    if cur.is_empty() {
+                        cur.push_str(seg);
+                    } else {
+                        cur.push('/');
+                        cur.push_str(seg);
+                    }
+                    needed_dirs.insert(cur.clone());
+                }
+            }
+        }
+        for (comps, seq, size) in candidates {
+            let Some((orig_name, parent_segs)) = comps.split_last() else {
+                continue;
+            };
+            let parent = parent_segs.join("/");
+            let name = resolve_log_collision(&parent, orig_name, seq, &self.by_path, &needed_dirs);
+            self.add_file(&parent, &name, size, FileSrc::LogSeg { seq })?;
+        }
+        Ok(())
+    }
+
+    /// Number of live unnamed segments omitted by [`VaultFs::open_log_names`].
+    pub fn omitted_unnamed(&self) -> usize {
+        self.omitted_unnamed
     }
 
     /// True when this VFS is a segment-log view.
@@ -1121,19 +1262,8 @@ impl VaultFs {
                     pass: self.pass.as_deref(),
                     identities: &self.identities,
                 };
-                let out = crate::seglog::read_range(
-                    dir,
-                    seq,
-                    seq,
-                    &opts,
-                    crate::seglog::ReadMode::Single,
-                )?;
-                let data = out
-                    .parts
-                    .into_iter()
-                    .next()
-                    .map(|(_, b)| b)
-                    .ok_or_else(|| crate::Error::Msg(format!("segment {seq} produced no bytes")))?;
+                let mut data = Vec::new();
+                crate::seglog::stream_segment_to(dir, seq, &opts, &mut data, dir)?;
                 Located::Whole(Arc::new(data))
             }
         };
@@ -1461,6 +1591,29 @@ impl VaultFs {
     /// into place only after every check passed). A large-file member not opened yet is
     /// checked and written on one pass, one star in memory at a time.
     fn export_file(&self, ino: u64, out: &Path) -> Result<u64> {
+        if let Some(Node {
+            kind:
+                NodeKind::File {
+                    src: FileSrc::LogSeg { seq },
+                    ..
+                },
+            ..
+        }) = self.nodes.get(&ino)
+        {
+            let dir = self
+                .log_dir
+                .as_ref()
+                .ok_or_else(|| crate::Error::Msg("internal: LogSeg without log_dir".into()))?;
+            let opts = crate::seglog::ReadOpts {
+                pass: self.pass.as_deref(),
+                identities: &self.identities,
+            };
+            let seq = *seq;
+            let beside = out.parent().unwrap_or(dir);
+            return write_part(out, |w| {
+                crate::seglog::stream_segment_to(dir, seq, &opts, w, beside)
+            });
+        }
         let cached = self.lock_cache().bodies.get(&ino).cloned();
         let located = match cached {
             Some(Body::Whole(d)) => Located::Whole(d),
@@ -1645,6 +1798,79 @@ fn normalize_rel(path: &str) -> String {
         .join("/")
 }
 
+/// Validate a raw `path=` byte slice from a segment log INDEX and split it into
+/// safe relative path components. Rejects empty paths, NUL bytes, non-UTF-8, control
+/// characters, backslashes, Windows drive prefixes, absolute paths, and `.` / `..`.
+fn safe_log_rel_path(raw: &[u8]) -> std::result::Result<Vec<String>, &'static str> {
+    if raw.is_empty() {
+        return Err("empty path");
+    }
+    if raw.contains(&0) {
+        return Err("path contains NUL byte");
+    }
+    let s = std::str::from_utf8(raw).map_err(|_| "path is not valid UTF-8")?;
+    if s.starts_with('/') || s.starts_with('\\') {
+        return Err("absolute path is not allowed");
+    }
+    if s.contains('\\') {
+        return Err("backslash is not allowed in log path");
+    }
+    if s.chars().any(|c| c.is_control()) {
+        return Err("control character is not allowed in log path");
+    }
+    let mut comps = Vec::new();
+    for part in s.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err("empty, '.' or '..' path component is not allowed");
+        }
+        comps.push(part.to_string());
+    }
+    if let Some(first) = comps.first() {
+        let b = first.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return Err("drive-prefixed path is not allowed");
+        }
+    }
+    Ok(comps)
+}
+
+/// Choose a deterministic filename when `parent/name` collides with a needed
+/// directory prefix or an already-inserted entry.
+fn resolve_log_collision(
+    parent: &str,
+    name: &str,
+    seq: u64,
+    by_path: &HashMap<String, u64>,
+    needed_dirs: &std::collections::HashSet<String>,
+) -> String {
+    let join = |cand: &str| {
+        if parent.is_empty() {
+            cand.to_string()
+        } else {
+            format!("{parent}/{cand}")
+        }
+    };
+    let taken = |cand: &str| {
+        let full = join(cand);
+        by_path.contains_key(&full) || needed_dirs.contains(&full)
+    };
+    if !taken(name) {
+        return name.to_string();
+    }
+    let base = format!("{name}__seq{seq}");
+    if !taken(&base) {
+        return base;
+    }
+    let mut n = 2u64;
+    loop {
+        let cand = format!("{base}_{n}");
+        if !taken(&cand) {
+            return cand;
+        }
+        n += 1;
+    }
+}
+
 fn sanitize_name(name: &str) -> String {
     let base = name
         .replace('\\', "/")
@@ -1714,11 +1940,74 @@ pub fn mount_fuse(fs: VaultFs, mountpoint: &Path) -> Result<()> {
     let fuse = FuseFs {
         inner: Arc::new(fs),
     };
-    fuser::mount(fuse, mountpoint, &cfg).map_err(|e| {
+    let session = fuser::spawn_mount(fuse, mountpoint, &cfg).map_err(|e| {
         crate::Error::Msg(format!(
             "FUSE mount failed ({e}). On Linux: need /dev/fuse + fusermount3.              Fallback: `sigil mount … --export-dir /tmp/view`."
         ))
-    })
+    })?;
+    let _sig = InstallMountStopSignals::install();
+    while !session.guard.is_finished() && !MOUNT_STOP.load(std::sync::atomic::Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if MOUNT_STOP.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Err(e) = session.umount_and_join() {
+            let _ = writeln!(io::stderr(), "warning: clean unmount failed: {e}");
+        }
+        return Ok(());
+    }
+    session
+        .join()
+        .map_err(|e| crate::Error::Msg(format!("FUSE session error: {e}")))
+}
+
+#[cfg(unix)]
+static MOUNT_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn on_mount_stop(_sig: libc::c_int) {
+    MOUNT_STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(unix)]
+struct InstallMountStopSignals {
+    prev_int: libc::sighandler_t,
+    prev_term: libc::sighandler_t,
+    prev_hup: libc::sighandler_t,
+}
+
+#[cfg(unix)]
+impl InstallMountStopSignals {
+    fn install() -> Self {
+        MOUNT_STOP.store(false, std::sync::atomic::Ordering::Relaxed);
+        // SAFETY: `on_mount_stop` only performs a single atomic store to a static
+        // `AtomicBool`, which is async-signal-safe. Previous handlers are saved and
+        // restored in `Drop`.
+        unsafe {
+            let h = on_mount_stop as *const () as libc::sighandler_t;
+            let prev_int = libc::signal(libc::SIGINT, h);
+            let prev_term = libc::signal(libc::SIGTERM, h);
+            let prev_hup = libc::signal(libc::SIGHUP, h);
+            Self {
+                prev_int,
+                prev_term,
+                prev_hup,
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for InstallMountStopSignals {
+    fn drop(&mut self) {
+        // SAFETY: restores the exact signal dispositions returned by `libc::signal`
+        // in `install()`.
+        unsafe {
+            libc::signal(libc::SIGINT, self.prev_int);
+            libc::signal(libc::SIGTERM, self.prev_term);
+            libc::signal(libc::SIGHUP, self.prev_hup);
+        }
+        MOUNT_STOP.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 #[cfg(not(unix))]
@@ -2028,6 +2317,35 @@ pub fn run_mount_view(
     writable: bool,
     mine: bool,
 ) -> Result<Vec<String>> {
+    run_mount_view_names(
+        input,
+        mountpoint,
+        pass,
+        wards,
+        prefer_vault,
+        export,
+        identities,
+        writable,
+        mine,
+        false,
+    )
+}
+
+/// Like [`run_mount_view`], with `names` selecting the original-relative-path view for a
+/// segment log (`sigil mount --names`).
+#[allow(clippy::too_many_arguments)]
+pub fn run_mount_view_names(
+    input: &Path,
+    mountpoint: &Path,
+    pass: Option<&str>,
+    wards: &[(String, String)],
+    prefer_vault: bool,
+    export: Option<&Path>,
+    identities: &[Identity],
+    writable: bool,
+    mine: bool,
+    names: bool,
+) -> Result<Vec<String>> {
     if mine && writable {
         return Err(crate::Error::Msg(
             "--mine cannot be used with --writable: an export without the locked files must not become a version".into(),
@@ -2053,8 +2371,14 @@ pub fn run_mount_view(
             identities,
             writable,
             prefer_vault,
+            names,
         )
         .map(|()| Vec::new());
+    }
+    if names {
+        return Err(crate::Error::Msg(
+            "--names applies only to a segment log".into(),
+        ));
     }
     let sky = if prefer_vault {
         None
@@ -2142,6 +2466,7 @@ pub fn run_mount_view(
     Ok(locked)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_log_mount(
     input: &Path,
     mountpoint: &Path,
@@ -2150,6 +2475,7 @@ fn run_log_mount(
     identities: &[Identity],
     writable: bool,
     prefer_vault: bool,
+    names: bool,
 ) -> Result<()> {
     if writable {
         return Err(crate::Error::Msg(
@@ -2164,7 +2490,21 @@ fn run_log_mount(
     let log = crate::seglog::Log::open(input)?;
     let index_path = log.dir.join(crate::seglog::INDEX_FILE);
     let before = sha_of(&index_path)?;
-    let fs = VaultFs::open_log(input, pass, identities)?;
+    let fs = if names {
+        VaultFs::open_log_names(input, pass, identities)?
+    } else {
+        VaultFs::open_log(input, pass, identities)?
+    };
+    if names && fs.omitted_unnamed() > 0 {
+        crate::human_line(&format!(
+            "note: {} omitted in --names view (use the default numbered view or `sigil log read --seq` for them)",
+            crate::pretty::count(
+                fs.omitted_unnamed() as u64,
+                "unnamed segment",
+                "unnamed segments"
+            )
+        ));
+    }
     if let Some(dest) = export {
         let n = fs.export_dir(dest)?;
         let after = sha_of(&index_path)?;
@@ -2173,16 +2513,25 @@ fn run_log_mount(
                 "log INDEX changed during export — this should never happen".into(),
             ));
         }
+        let label = if names {
+            crate::pretty::count(u64::from(n), "file", "files")
+        } else {
+            crate::pretty::count(u64::from(n), "live segment", "live segments")
+        };
         crate::human_line(&format!(
-            "exported {} → {}  (log intact, read-only view)",
-            crate::pretty::count(u64::from(n), "live segment", "live segments"),
+            "exported {label} → {}  (log intact, read-only view)",
             dest.display()
         ));
         crate::human_line(&format!("source {}", fs.seal_path().display()));
         return Ok(());
     }
+    let mode_desc = if names {
+        "newest copy of each named file"
+    } else {
+        "one file per live segment"
+    };
     crate::human_line(&format!(
-        "mounting log {} → {} (read-only FUSE; one file per live segment; Ctrl-C or `sigil umount` to leave)",
+        "mounting log {} → {} (read-only FUSE; {mode_desc}; Ctrl-C or `sigil umount` to leave)",
         fs.seal_path().display(),
         mountpoint.display()
     ));
@@ -2886,5 +3235,87 @@ mod tests {
             &sealed[..64],
             std::slice::from_ref(&sam)
         ));
+    }
+
+    #[test]
+    fn safe_log_rel_path_blocks_traversal_absolute_nul_and_controls() {
+        for bad in [
+            b"".as_slice(),
+            b"..",
+            b".",
+            b"../evil",
+            b"a/../b",
+            b"a/..",
+            b"/etc/passwd",
+            b"\\server\\share",
+            b"a\\b",
+            b"a\0b",
+            b"a//b",
+            b"a/",
+            b"C:foo.txt",
+            b"bad\nname.txt",
+        ] {
+            assert!(
+                safe_log_rel_path(bad).is_err(),
+                "expected rejection for {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        assert_eq!(
+            safe_log_rel_path(b"posts/2026/photo 1.jpg").unwrap(),
+            vec!["posts", "2026", "photo 1.jpg"]
+        );
+        // Double dots inside a normal filename (not a '..' component) remain allowed.
+        assert_eq!(
+            safe_log_rel_path(b"docs/a..b.txt").unwrap(),
+            vec!["docs", "a..b.txt"]
+        );
+    }
+
+    #[test]
+    fn colliding_log_names_resolve_deterministically() {
+        let mut fs = VaultFs {
+            seal: PathBuf::from("dummy"),
+            log_dir: Some(PathBuf::from("dummy")),
+            pass: None,
+            wards: Vec::new(),
+            identities: Vec::new(),
+            nodes: HashMap::new(),
+            by_path: HashMap::new(),
+            next_ino: 2,
+            cache: Mutex::new(Cache::default()),
+            sealed_inner: None,
+            sealed_body: None,
+            list_order: Vec::new(),
+            locked: Vec::new(),
+            omitted_unnamed: 0,
+            uid: 0,
+            gid: 0,
+        };
+        fs.nodes.insert(
+            1,
+            Node {
+                name: String::new(),
+                parent: 1,
+                kind: NodeKind::Dir,
+                children: Vec::new(),
+            },
+        );
+        fs.by_path.insert(String::new(), 1);
+        // File "a" collides with directory "a" needed by "a/b.txt",
+        // and "a__seq1" is also already present as a file.
+        let candidates = vec![
+            (vec!["a".to_string()], 1, 10),
+            (vec!["a".to_string(), "b.txt".to_string()], 2, 20),
+            (vec!["a__seq1".to_string()], 3, 30),
+        ];
+        fs.insert_log_named_candidates(candidates).unwrap();
+        assert!(fs.by_path.contains_key("a/b.txt"));
+        assert!(fs.by_path.contains_key("a__seq1"));
+        assert!(
+            fs.by_path.contains_key("a__seq1__seq3"),
+            "keys: {:?}",
+            fs.by_path.keys().collect::<Vec<_>>()
+        );
     }
 }

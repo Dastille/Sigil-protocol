@@ -2994,6 +2994,137 @@ pub fn read_range(
     Ok(out)
 }
 
+struct ShaWriter<'a, W: std::io::Write> {
+    inner: &'a mut W,
+    hasher: sha2::Sha256,
+    written: u64,
+}
+
+impl<W: std::io::Write> std::io::Write for ShaWriter<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        sha2::Digest::update(&mut self.hasher, &buf[..n]);
+        self.written = self.written.saturating_add(n as u64);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Stream one live segment to `out` after checking INDEX and HEAD integrity.
+///
+/// For an uncompacted, unpadded classic `.sg1` segment, this uses
+/// [`crate::unseal_file_classic_verified`] so peak memory stays bounded by the
+/// streaming window rather than holding the whole file and its Reed-Solomon shards
+/// in RAM. The full plaintext is still verified before the first byte reaches `out`,
+/// and the streamed byte count and SHA-256 are checked against the INDEX afterwards.
+/// Compacted, padded, or damaged segments fall back to the checked in-memory reader.
+pub(crate) fn stream_segment_to<W: std::io::Write>(
+    path: &Path,
+    seq: u64,
+    opts: &ReadOpts<'_>,
+    out: &mut W,
+    beside: &Path,
+) -> Result<u64> {
+    let mut log = Log::open(path)?;
+    if log.privindex {
+        log.unlock_index(opts.pass, opts.identities)?;
+    }
+    let loaded = load(&log, &CheckOpts::default());
+    if let Some(f) = loaded
+        .findings
+        .iter()
+        .find(|f| f.severity == Severity::Error)
+    {
+        return Err(err(format!(
+            "refusing to read: {} {}: {}",
+            f.code, f.subject, f.message
+        )));
+    }
+    let entries = &loaded.index.entries;
+    let st = &loaded.index.state;
+    let n = entries.len() as u64;
+    if seq == 0 || seq > n {
+        return Err(err(format!(
+            "segment {seq} does not exist (the log has {n})"
+        )));
+    }
+    if !st.is_seg(seq) {
+        return Err(err(format!(
+            "entry {seq} is not a data segment (see `sigil log ls`)"
+        )));
+    }
+    if st.deleted_by(seq).is_some() {
+        return Err(err(deleted_msg(entries, st, seq)));
+    }
+    let e = &entries[seq as usize - 1];
+    if e.is_locked() {
+        return Err(err(private::LOCKED_MSG));
+    }
+
+    if st.holder_of(seq) == seq && !log.pad {
+        let seg_path = log.segment_path(seq);
+        let mut head_buf = vec![0u8; 8192];
+        let mut f = fs::File::open(&seg_path)
+            .map_err(|er| err(format!("segment {seq} unreadable: {er}")))?;
+        let mut read_n = 0usize;
+        while read_n < head_buf.len() {
+            let k = std::io::Read::read(&mut f, &mut head_buf[read_n..])
+                .map_err(|er| err(format!("segment {seq} unreadable: {er}")))?;
+            if k == 0 {
+                break;
+            }
+            read_n += k;
+        }
+        head_buf.truncate(read_n);
+        drop(f);
+        if let Ok((hdr, _, _)) = crate::locate_header(&head_buf) {
+            if hdr.private_label() && hdr.digest != e.star_digest() {
+                return Err(err(format!(
+                    "segment {seq} does not match the index (substituted or altered)"
+                )));
+            }
+            let mut ring = RingCache::new(&log);
+            let seg_id = if log.seg_keyed(seq) {
+                Some(ring.identity(seq, opts.pass, opts.identities)?)
+            } else {
+                None
+            };
+            let (pass, ids): (Option<&str>, &[Identity]) = if !hdr.encrypted() {
+                (None, &[])
+            } else if let Some(ref id) = seg_id {
+                (None, std::slice::from_ref(id))
+            } else {
+                (opts.pass, opts.identities)
+            };
+            let mut sha_w = ShaWriter {
+                inner: out,
+                hasher: sha2::Digest::new(),
+                written: 0,
+            };
+            if let Some(len) =
+                crate::unseal_file_classic_verified(&seg_path, &mut sha_w, pass, &[], ids, beside)?
+            {
+                let digest: [u8; 32] = sha2::Digest::finalize(sha_w.hasher).into();
+                if len != e.size || sha_w.written != e.size || digest != e.sha {
+                    return Err(err(format!(
+                        "segment {seq} does not match the index (substituted or altered)"
+                    )));
+                }
+                return Ok(len);
+            }
+        }
+    }
+
+    let mut rd = Reader::new(&log, entries, st, opts);
+    let data = rd.member(seq)?;
+    out.write_all(&data)
+        .map_err(|er| err(format!("segment {seq} write failed: {er}")))?;
+    Ok(data.len() as u64)
+}
+
 // ---------------------------------------------------------------------------
 // verify (shared with `sigil detect`)
 // ---------------------------------------------------------------------------
