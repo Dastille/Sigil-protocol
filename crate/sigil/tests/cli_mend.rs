@@ -116,3 +116,51 @@ fn mend_soft_cli_repairs_scattered_bit_flips() {
     assert_eq!(std::fs::read(dir.join("o.bin")).unwrap(), data);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A 4,082-byte file sealed with 254 shards, with the second half of the file zeroed.
+/// Before the guess-building budget, deep repair kept building erasure guesses for
+/// minutes. Now it stops once the budget is spent, says so, and writes nothing.
+#[test]
+fn mend_stops_within_the_guess_budget_on_a_hopeless_high_shard_file() {
+    let dir = common::scratch("cli-mend-guess-budget");
+    let mut x = 0x2540_4082_9e37_79b9u64;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let data: Vec<u8> = (0..4082).map(|_| next() as u8).collect();
+    std::fs::write(dir.join("in.bin"), &data).unwrap();
+    assert!(
+        sigil(&dir, &["seal", "-o", "a.sg1", "--shards", "254", "in.bin"])
+            .status
+            .success()
+    );
+    let mut mark = std::fs::read(dir.join("a.sg1")).unwrap();
+    let half = mark.len() / 2;
+    mark[half..].fill(0);
+    std::fs::write(dir.join("w.sg1"), &mark).unwrap();
+
+    let started = std::time::Instant::now();
+    let out = sigil(&dir, &["mend", "-o", "m.sg1", "w.sg1"]);
+    let took = started.elapsed();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(2), "{text}");
+    assert!(text.contains("deep repair stopped"), "{text}");
+    assert!(text.contains("nothing was written"), "{text}");
+    assert!(!dir.join("m.sg1").exists(), "no output file");
+    assert!(
+        !dir.join("m.sg1.mend-part").exists(),
+        "no partial output file"
+    );
+    assert!(
+        took < std::time::Duration::from_secs(600),
+        "stopped after {took:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

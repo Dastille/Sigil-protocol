@@ -26,6 +26,14 @@
   writer, such as `--pass-file <(pass show x)`; a named pipe that nobody is
   writing to is refused with a clear message instead of waiting. A writer that
   opens such a pipe only later is now refused too. Tests: `cli_special_inputs`.
+- Deep repair (`sigil mend`) on a badly damaged file with many shards no longer uses
+  about 10 GiB of memory, and no longer keeps building erasure guesses for minutes when
+  the damage cannot be repaired. The guess enumeration is capped even when every subset
+  would be tried, and one repair may spend a fixed amount of work building erasure
+  guesses. Past that budget it stops with exit 2, says that deep repair stopped and that
+  nothing was written, and writes no output. Repairs that succeeded before give the same
+  result.
+  No `.sg1` format or default change.
 
 - `sigil gather` with several sources no longer writes a different file when the
   packets of the file held by the honest sources do not decode. When the pooled

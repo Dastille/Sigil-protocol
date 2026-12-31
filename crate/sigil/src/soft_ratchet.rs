@@ -108,6 +108,22 @@ pub struct RatchetReport {
     pub joint_cache_peak: usize,
 }
 
+/// Work one deep repair may spend building erasure guesses, across every guess step, in
+/// symbol steps (`k^3 + p k^2` per guess, one `k x k` matrix inversion plus the generator).
+/// Past it the repair stops with [`GUESS_BUILD_STOPPED`] instead of spending minutes on an
+/// input it cannot repair. The largest amount any library test spent in one decode was
+/// 11,460,357,216, so this leaves those repairs unchanged.
+const MAX_GUESS_WORK: u64 = 13_000_000_000;
+
+/// Start of the error returned when [`MAX_GUESS_WORK`] is passed. The caller must not
+/// fall back to another search after it.
+pub(crate) const GUESS_BUILD_STOPPED: &str = "deep repair stopped";
+
+thread_local! {
+    /// Guesses built so far in the decode running on this thread.
+    static GUESS_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Erasure guesses tried per stuck column, at most.
 const MAX_PATTERNS: usize = 4096;
 /// Candidate fixes kept per column for the CRC step.
@@ -167,6 +183,7 @@ pub(crate) fn decode_threads(
     systematic: bool,
     threads: usize,
 ) -> Result<(Vec<u8>, RatchetReport), Error> {
+    GUESS_BUILDS.with(|c| c.set(0));
     if k == 0 || shard_len == 0 {
         return Err(Error::Msg("soft repair: empty geometry".into()));
     }
@@ -713,7 +730,8 @@ fn patterns(
     cand.sort_by(|&a, &b| weight(b).total_cmp(&weight(a)).then(a.cmp(&b)));
     let mut m = cand.len();
     let max_size = max_size.min(m);
-    while m > max_size && subsets_upto(m, max_size) > 200_000 {
+    // Also when m == max_size: every subset of m rows is then enumerated, 2^m of them.
+    while m > max_size.min(1) && subsets_upto(m, max_size) > 200_000 {
         m -= 1;
     }
     cand.truncate(m);
@@ -773,6 +791,21 @@ fn make_pattern(
     let basis = keep[..k].to_vec();
     let checks = keep[k..].to_vec();
     let bx: Vec<u8> = basis.iter().map(|&t| xs[t]).collect();
+    let kk = k as u64;
+    let cost_build = kk
+        .saturating_mul(kk)
+        .saturating_mul(kk)
+        .saturating_add((p as u64).saturating_mul(kk).saturating_mul(kk));
+    let builds = GUESS_BUILDS.with(|c| {
+        let n = c.get().saturating_add(cost_build);
+        c.set(n);
+        n
+    });
+    if builds > MAX_GUESS_WORK {
+        return Err(Error::Msg(format!(
+            "{GUESS_BUILD_STOPPED}: building erasure guesses passed the work budget, and the damage could not be repaired within that work; nothing was written"
+        )));
+    }
     let gen = gf::matmul(all_power, &rs::vandermonde_inverse(&bx)?, p, k, k);
     let cost = ((checks.len() + 1) * k) as u64;
     let _ = score;
