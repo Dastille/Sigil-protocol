@@ -3083,7 +3083,7 @@ pub fn scry_path(input: &Path) -> Result<String> {
         s.push('\n');
         s.push_str(&a);
     }
-    if has_recipient_list(input, &h) {
+    if recipient_list_caveat(input) {
         s.push('\n');
         s.push_str(RECIPIENT_LIST_CAVEAT);
     }
@@ -3097,48 +3097,70 @@ pub const RECIPIENT_LIST_CAVEAT: &str = "recipient list: not authenticated (a re
 
 /// True when the file has an encrypt-to key-wrap block with at least one recipient record.
 /// Reads only the front of the file and its tail, where the block and its spare copy sit.
-fn has_recipient_list(input: &Path, h: &crate::header::Header) -> bool {
+/// Whether verify, scry and `path --pretty` must say the recipient list is not
+/// authenticated. True when the file has an identity-key recipient list, and also when
+/// the check could not run (fail closed: an unreadable file is not reported as if its
+/// recipient list were authenticated).
+pub fn recipient_list_caveat(input: &Path) -> bool {
+    let Ok(h) = read_mark_header(input) else {
+        return true;
+    };
+    has_recipient_list(input, &h).unwrap_or(true)
+}
+
+/// The single-file header, read from the front of the file.
+fn read_mark_header(input: &Path) -> std::io::Result<crate::header::Header> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(input)?;
+    let mut buf =
+        vec![0u8; crate::header::KEYSTONE_SPAN + crate::header::VOW_SIZE + 8 + 255 * 101 + 4];
+    let mut n = 0;
+    while n < buf.len() {
+        let k = f.read(&mut buf[n..])?;
+        if k == 0 {
+            break;
+        }
+        n += k;
+    }
+    buf.truncate(n);
+    crate::locate_header(&buf)
+        .map(|(h, _, _)| h)
+        .map_err(|e| std::io::Error::other(e.to_string()))
+}
+
+/// \`Ok(true)\` when the file has an encrypt-to key-wrap block with at least one recipient
+/// record, \`Ok(false)\` when it does not, and \`Err\` when the file could not be read.
+/// Reads only the front of the file and its tail, where the block and its spare copy sit.
+fn has_recipient_list(input: &Path, h: &crate::header::Header) -> std::io::Result<bool> {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(input) else {
-        return false;
-    };
-    let Ok(len) = f.metadata().map(|m| m.len()) else {
-        return false;
-    };
+    let mut f = std::fs::File::open(input)?;
+    let len = f.metadata()?.len();
     let block_max = 8 + 255 * 101 + 4;
     let front_len = (crate::header::KEYSTONE_SPAN + crate::header::VOW_SIZE + block_max) as u64;
     let mut front = Vec::new();
-    if std::io::Read::by_ref(&mut f)
+    std::io::Read::by_ref(&mut f)
         .take(front_len.min(len))
-        .read_to_end(&mut front)
-        .is_err()
-    {
-        return false;
-    }
+        .read_to_end(&mut front)?;
     let maps = crate::header::maps_len(h);
     for off in [maps, maps + crate::header::VOW_SIZE] {
         if crate::keys::read_sgto_at(&front, off).is_some_and(crate::keys::sgto_has_recipients) {
-            return true;
+            return Ok(true);
         }
     }
     let reach = (block_max + 4096) as u64;
     let start = len.saturating_sub(reach);
-    if f.seek(SeekFrom::Start(start)).is_err() {
-        return false;
-    }
+    f.seek(SeekFrom::Start(start))?;
     let mut tail = Vec::new();
-    if f.read_to_end(&mut tail).is_err() {
-        return false;
-    }
+    f.read_to_end(&mut tail)?;
     let mut i = 0;
     while let Some(off) = tail[i..].windows(4).position(|w| w == b"SGTO") {
         let at = i + off;
         if crate::keys::read_sgto_at(&tail, at).is_some_and(crate::keys::sgto_has_recipients) {
-            return true;
+            return Ok(true);
         }
         i = at + 1;
     }
-    false
+    Ok(false)
 }
 
 /// How many bytes of this pack to copy before Play is possible.

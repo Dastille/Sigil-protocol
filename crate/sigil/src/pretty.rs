@@ -154,6 +154,9 @@ pub struct Extra<'a> {
     pub pack: Option<crate::status::PackFacts>,
     /// Original size of a large-file pack whose total is hidden, opened with the key.
     pub pack_size: Option<u64>,
+    /// The file has an identity-key recipient list, or that check could not run: the
+    /// STATUS badge must not read as a plain "healthy", and the caveat is shown.
+    pub recipient_caveat: bool,
 }
 
 /// Condition from the structured status (`scry --json`'s `status`), which also runs
@@ -338,6 +341,20 @@ pub fn render_path_view(view: &PathView, extra: &Extra<'_>, st: &Style) -> Strin
     };
     let health_shown = extra.health.is_some();
     match &extra.health {
+        Some(Health::Healthy) if extra.recipient_caveat => {
+            let tail = checked(view.entries.len());
+            let v = "healthy, but the recipient list is not authenticated";
+            add(
+                "STATUS",
+                &format!("{v}{tail}"),
+                format!("{}{}", st.paint("33", v), st.dim(&tail)),
+            );
+            add(
+                "",
+                crate::RECIPIENT_LIST_CAVEAT,
+                st.dim(crate::RECIPIENT_LIST_CAVEAT),
+            );
+        }
         Some(Health::Healthy) => {
             let tail = checked(view.entries.len());
             add(
@@ -554,6 +571,7 @@ mod tests {
             outer: false,
             pack: None,
             pack_size: None,
+            recipient_caveat: false,
         };
         let s = render_path_view(&folder(), &x, &ASCII);
         assert!(s.is_ascii(), "{s}");
@@ -580,6 +598,7 @@ mod tests {
             outer: false,
             pack: None,
             pack_size: None,
+            recipient_caveat: false,
         };
         let s = render_path_view(&mark(), &x, &ASCII);
         let st = s.find("STATUS    healthy").expect("status");

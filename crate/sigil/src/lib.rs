@@ -278,11 +278,11 @@ pub use work::{
     inscribe_stars_dir, inscribe_stars_dir_to, is_damaged_work_pack, is_damaged_work_pack_or_limit,
     is_shifted_work_pack, is_work_pack, lost_pack_front, mend_pack_path, overture_report,
     pack_mend_summary, path_report, path_unrecoverable, payload_label_keys, payload_name,
-    read_facet_digests, scry_facets, scry_path, scry_path_brief, scry_path_checked,
-    star_bytes_unrecoverable, suggested_output_name, try_recover_work_pack, unseal_path,
-    unseal_path_keys, unseal_range, unseal_range_keys, unseal_star_at, unseal_star_at_keys,
-    PackHeaderCheck, PackLabelCheck, PackMendReport, DEFAULT_CHUNK, DEFAULT_OVERTURE_MB,
-    LOST_PACK_FRONT, OVERTURE, WORK_MAGIC,
+    read_facet_digests, recipient_list_caveat, scry_facets, scry_path, scry_path_brief,
+    scry_path_checked, star_bytes_unrecoverable, suggested_output_name, try_recover_work_pack,
+    unseal_path, unseal_path_keys, unseal_range, unseal_range_keys, unseal_star_at,
+    unseal_star_at_keys, PackHeaderCheck, PackLabelCheck, PackMendReport, DEFAULT_CHUNK,
+    DEFAULT_OVERTURE_MB, LOST_PACK_FRONT, OVERTURE, RECIPIENT_LIST_CAVEAT, WORK_MAGIC,
 };
 
 pub const DEFAULT_PIECE: u32 = 4 * 1024 * 1024;

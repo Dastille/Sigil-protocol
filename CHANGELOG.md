@@ -4,6 +4,19 @@
 
 ### Changed
 
+- `sigil path --pretty` now says when a file has an identity-key recipient list that
+  its checks do not authenticate. Its STATUS badge reads
+  `healthy, but the recipient list is not authenticated` instead of a plain `healthy`,
+  and the line `recipient list: not authenticated (...)` follows it.
+- `verify --json` and `scry --json` add `"recipients_authenticated": false` inside
+  `status` for a single file with an identity-key recipient list. The field is additive
+  and is left out for files without such a list, so existing readers see the same JSON
+  as before for those files.
+- When the recipient-list check cannot read the file, the caveat is now shown instead of
+  left out.
+
+### Changed
+
 - `verify` and `scry` on a file sealed to identity keys (`--to`) now add the line
   `recipient list: not authenticated (a removed or changed recipient is not detected by this check)`.
   The recipient list is protected by a CRC32 only, so a recipient removed without a key
