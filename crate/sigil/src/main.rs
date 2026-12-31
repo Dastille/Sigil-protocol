@@ -3069,6 +3069,77 @@ fn parse_pass_file(v: &str) -> Result<String, String> {
     read_pass_file(Path::new(v)).map(|p| p.as_str().to_owned())
 }
 
+/// A passphrase source: the opened file, plus one byte already read while checking that a
+/// named pipe has a writer.
+struct PassSource {
+    file: fs::File,
+    first: Option<u8>,
+}
+
+impl std::io::Read for PassSource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if let Some(b) = self.first.take() {
+            buf[0] = b;
+            return Ok(1);
+        }
+        std::io::Read::read(&mut self.file, buf)
+    }
+}
+
+impl PassSource {
+    fn metadata(&self) -> std::io::Result<fs::Metadata> {
+        self.file.metadata()
+    }
+}
+
+/// Opens a passphrase file. A regular file is opened as usual. A named pipe or socket is
+/// opened without waiting: a pipe such as `--pass-file <(pass show x)` has a writer and is
+/// read as before, while a named pipe that nobody writes to is refused instead of waiting
+/// forever for a writer.
+#[cfg(unix)]
+fn open_pass_file(path: &Path) -> std::io::Result<PassSource> {
+    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+    let plain = |file| PassSource { file, first: None };
+    let kind = fs::metadata(path).map(|m| m.file_type());
+    if !kind.is_ok_and(|k| k.is_fifo() || k.is_socket()) {
+        return fs::File::open(path).map(plain);
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    let mut probe = [0u8; 1];
+    let got = std::io::Read::read(&mut &file, &mut probe);
+    let first = match got {
+        // No writer and nothing buffered: a blocking read would wait for a writer.
+        Ok(0) => {
+            return Err(std::io::Error::other(
+                "it is a named pipe that nobody is writing to",
+            ))
+        }
+        Ok(_) => Some(probe[0]),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
+        Err(e) => return Err(e),
+    };
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: `file` is an open descriptor owned here; fcntl F_GETFL/F_SETFL only read and
+    // change its status flags (blocking mode), and the descriptor stays valid.
+    let fd = file.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags >= 0 {
+        unsafe { libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK) };
+    }
+    Ok(PassSource { file, first })
+}
+
+#[cfg(not(unix))]
+fn open_pass_file(path: &Path) -> std::io::Result<PassSource> {
+    fs::File::open(path).map(|file| PassSource { file, first: None })
+}
+
 /// Read a passphrase file: the first line, minus its `\n` / `\r\n` ending.
 /// Fails closed: a missing or unreadable file, an empty first line, text that is not
 /// UTF-8, a file over 64 KiB, or (on unix) a regular file that other users can read
@@ -3077,7 +3148,7 @@ fn parse_pass_file(v: &str) -> Result<String, String> {
 fn read_pass_file(path: &Path) -> Result<zeroize::Zeroizing<String>, String> {
     use std::io::Read;
     let shown = path.display();
-    let file = fs::File::open(path)
+    let mut file = open_pass_file(path)
         .map_err(|e| format!("cannot read passphrase file {shown}: {e}; nothing was done"))?;
     let meta = file
         .metadata()
@@ -3099,7 +3170,8 @@ run  chmod 600 {shown}  so only you can, then try again. Nothing was done"
         ));
     }
     let mut raw = zeroize::Zeroizing::new(Vec::new());
-    file.take(PASS_FILE_MAX + 1)
+    std::io::Read::by_ref(&mut file)
+        .take(PASS_FILE_MAX + 1)
         .read_to_end(&mut raw)
         .map_err(|e| format!("cannot read passphrase file {shown}: {e}; nothing was done"))?;
     if raw.len() as u64 > PASS_FILE_MAX {
@@ -4407,6 +4479,7 @@ fn early_input(cmd: &Cmd) -> Option<Box<dyn std::error::Error>> {
         | Cmd::Overture { input, .. }
         | Cmd::Sign { input, .. }
         | Cmd::SealFolderNames { input, .. }
+        | Cmd::Path { input, .. }
         | Cmd::Upgrade { input, .. } => (vec![input], true),
         Cmd::Mend { input, more, .. } => (std::iter::once(input).chain(more).collect(), true),
         _ => return None,
@@ -4415,7 +4488,20 @@ fn early_input(cmd: &Cmd) -> Option<Box<dyn std::error::Error>> {
         if let Some(m) = sigil::input_check::missing(p) {
             return Some(hinted_err(m, Vec::new(), 1));
         }
+        // `seal` may read a device such as /dev/null, but a named pipe or socket
+        // would make it wait forever for a writer.
+        #[cfg(unix)]
+        if !archive {
+            if let Some(m) = sigil::input_check::pipe_or_socket(p) {
+                return Some(hinted_err(m, Vec::new(), 1));
+            }
+        }
         if archive {
+            // A FIFO, socket or device is refused by its type, before anything opens it
+            // (opening a named pipe with no writer would wait forever).
+            if let Some(m) = sigil::input_check::not_regular(p) {
+                return Some(hinted_err(m, Vec::new(), 1));
+            }
             if let Some(m) = sigil::input_check::identity_as_archive(p) {
                 return Some(hinted_err(m, Vec::new(), 1));
             }
@@ -4672,12 +4758,74 @@ const KEEP_REFUSED: &str = "--keep is not available for a vault with write right
 /// it also turns off the default combined repair.
 const DEFAULT_PIECE_MB: u32 = 4;
 
+/// Refuses, before any command opens a file, every command-line argument that names an
+/// existing named pipe (FIFO) or socket, except the value of a passphrase-file option
+/// (those may be pipes on purpose, such as `--pass-file <(pass show x)`, and are checked
+/// by [`read_pass_file`] without waiting). Only the file type is read; nothing is opened,
+/// so a pipe with no writer cannot make the check wait. `-` (stdin or stdout) is skipped.
+#[cfg(unix)]
+fn refuse_pipe_or_socket_arguments() -> Option<Box<dyn std::error::Error>> {
+    use std::os::unix::fs::FileTypeExt;
+    const PASS_FILE_OPTS: &[&str] = &[
+        "--pass-file",
+        "--seal-pass-file",
+        "--identity-pass-file",
+        "--new-pass-file",
+        "--ward-file",
+    ];
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let mut skip_next = false;
+    let mut after_ddash = false;
+    for a in &args {
+        let s = a.to_string_lossy();
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if !after_ddash && s == "--" {
+            after_ddash = true;
+            continue;
+        }
+        if !after_ddash && s.starts_with("--") {
+            let name = s.split('=').next().unwrap_or(&s);
+            if !s.contains('=') && PASS_FILE_OPTS.contains(&name) {
+                skip_next = true;
+            }
+            continue;
+        }
+        if s == "-" || s.is_empty() {
+            continue;
+        }
+        let path = Path::new(a);
+        let Ok(meta) = fs::metadata(path) else {
+            continue;
+        };
+        let kind = meta.file_type();
+        if kind.is_fifo() || kind.is_socket() {
+            return Some(hinted_err(
+                format!(
+                    "{} is not a regular file",
+                    sigil::shown::name(&path.to_string_lossy())
+                ),
+                Vec::new(),
+                1,
+            ));
+        }
+    }
+    None
+}
+
 fn main() {
     show_brand_banner();
     // Parse once without asking for a passphrase, to refuse a missing, empty, too-short,
     // or identity-as-archive input first.
     DEFER_PROMPT.store(true, std::sync::atomic::Ordering::Relaxed);
     let early = try_parse_cli().ok().and_then(|c| early_input(&c.cmd));
+    // Any other argument that is a named pipe or socket (a key, identity, card or
+    // passphrase-free input of a command the early check does not list) is refused here,
+    // before anything opens it.
+    #[cfg(unix)]
+    let early = early.or_else(refuse_pipe_or_socket_arguments);
     DEFER_PROMPT.store(early.is_some(), std::sync::atomic::Ordering::Relaxed);
     let mut cli = parse_cli();
     if let Some(p) = cli.identity_pass_file.take() {
@@ -4686,6 +4834,8 @@ fn main() {
     // Plain `sigil mend` without -o: pick a fresh name next to the input before the JSON
     // context is built, so `--json` reports the real output path. (On failure the mend arm
     // repeats the call and reports the error.)
+    // Skipped when the input was already refused above: picking a name can read the
+    // input (unseal reads its stored name), which would wait forever on a named pipe.
     if let Cmd::Mend {
         input,
         output,
@@ -4693,7 +4843,7 @@ fn main() {
         ..
     } = &mut cli.cmd
     {
-        if output.is_none() {
+        if output.is_none() && early.is_none() {
             if let Ok(p) = sigil::mend_out::default_mend_output(input) {
                 *output = Some(p);
                 MEND_DEFAULT_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -4703,7 +4853,7 @@ fn main() {
     // Inscribe / unseal without -o: pick the default name the same way, before the JSON
     // context is built (on failure the command arm repeats the call and reports why).
     match &mut cli.cmd {
-        Cmd::Seal { input, output, .. } if output.is_none() => {
+        Cmd::Seal { input, output, .. } if output.is_none() && early.is_none() => {
             *output = default_seal_output(input).ok();
         }
         Cmd::Unseal {
@@ -4711,7 +4861,7 @@ fn main() {
             output,
             salvage: false,
             ..
-        } if output.is_none() => {
+        } if output.is_none() && early.is_none() => {
             *output = default_unseal_output(input).ok();
             UNSEAL_DEFAULT_OUT.store(true, std::sync::atomic::Ordering::Relaxed);
         }

@@ -233,6 +233,42 @@ pub fn too_short(path: &Path) -> Option<String> {
     }
 }
 
+/// "{name} is not a regular file" when `path` exists and, following a symlink, is
+/// neither a regular file nor a folder: a named pipe (FIFO), a socket, or a device
+/// such as `/dev/null`. Uses the file type only and never opens `path`, so a pipe
+/// with no writer cannot block the check. `None` when the path is missing, a folder,
+/// a regular file (including a `/proc` file), `-`, or cannot be checked.
+pub fn not_regular(path: &Path) -> Option<String> {
+    if path.as_os_str().is_empty() || path.as_os_str() == "-" {
+        return None;
+    }
+    let meta = fs::metadata(path).ok()?;
+    if meta.is_dir() || meta.is_file() {
+        return None;
+    }
+    Some(format!("{} is not a regular file", shown(path)))
+}
+
+/// "{name} is a named pipe or socket, which cannot be sealed as a file" when `path`
+/// exists and, following a symlink, is a FIFO or a socket. Device nodes such as
+/// `/dev/null` are not included: sealing one is allowed today. Uses the file type
+/// only and never opens `path`, so a pipe with no writer cannot block the check.
+#[cfg(unix)]
+pub fn pipe_or_socket(path: &Path) -> Option<String> {
+    use std::os::unix::fs::FileTypeExt;
+    if path.as_os_str().is_empty() || path.as_os_str() == "-" {
+        return None;
+    }
+    let kind = fs::metadata(path).ok()?.file_type();
+    if kind.is_fifo() || kind.is_socket() {
+        return Some(format!(
+            "{} is a named pipe or socket, which cannot be sealed as a file",
+            shown(path)
+        ));
+    }
+    None
+}
+
 /// Four-byte magics of a Sigil key or identity file (plain, public, passphrase-
 /// protected, or passkey-wrapped). Peeked only; the file is not unlocked.
 const IDENTITY_MAGICS: [[u8; 4]; 4] = [
