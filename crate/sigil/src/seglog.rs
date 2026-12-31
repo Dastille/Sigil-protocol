@@ -3018,9 +3018,24 @@ impl<W: std::io::Write> std::io::Write for ShaWriter<'_, W> {
 /// For an uncompacted, unpadded classic `.sg1` segment, this uses
 /// [`crate::unseal_file_classic_verified`] so peak memory stays bounded by the
 /// streaming window rather than holding the whole file and its Reed-Solomon shards
-/// in RAM. The full plaintext is still verified before the first byte reaches `out`,
-/// and the streamed byte count and SHA-256 are checked against the INDEX afterwards.
-/// Compacted, padded, or damaged segments fall back to the checked in-memory reader.
+/// in RAM. Compacted, padded, or damaged segments fall back to the checked in-memory reader.
+///
+/// Bytes can reach `out` before the segment is known to be the one the INDEX names.
+/// [`crate::unseal_file_classic_verified`] checks only that the seal stored at the
+/// segment's path is intact and opens with the given key. A different file that was
+/// validly sealed under the same key passes that check, so its plaintext is written to
+/// `out` as it streams. Only afterwards are the streamed byte count and SHA-256 compared
+/// with the INDEX entry, and a mismatch then returns an error. A v3 private-label segment
+/// is also compared with the INDEX `star=` fingerprint before streaming starts; a segment
+/// written before the private label (header v2) has no such early check.
+///
+/// Every caller must therefore keep what `out` receives private until this function
+/// returns `Ok`, and discard it on `Err`: buffer it in memory, or write it to a part file
+/// that is renamed into place only on `Ok` and removed on `Err`. A caller that passes a
+/// live destination (a user-visible file, a socket) would hand out substituted plaintext.
+/// Today's callers do this: the FUSE read path buffers into a `Vec` and keeps it only
+/// after `Ok`, and `--export-dir` writes through `write_part`, which creates a new hidden
+/// part file, renames it into place only on `Ok`, and removes it on `Err`.
 pub(crate) fn stream_segment_to<W: std::io::Write>(
     path: &Path,
     seq: u64,

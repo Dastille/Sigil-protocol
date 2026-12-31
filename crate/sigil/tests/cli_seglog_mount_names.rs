@@ -383,3 +383,123 @@ fn fuse_names_mount_read_only_and_clean_sigterm_unmount() {
     let rd = fs::read_dir(&mnt).expect("mountpoint readable after SIGTERM unmount");
     assert_eq!(rd.count(), 0, "mountpoint should be empty after unmount");
 }
+
+/// A segment log whose two named members are header-v2 seals (written before the private
+/// label), both sealed with the passphrase `fixture-pass`. See the fixture README.
+fn v2_named_fixture() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/log-v2-named.sigil")
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let dst = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_tree(&e.path(), &dst);
+        } else {
+            fs::copy(e.path(), &dst).unwrap();
+        }
+    }
+}
+
+/// Every entry under `dir`, hidden ones included, as paths relative to `dir`.
+fn all_entries(dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            out.push(p.strip_prefix(base).unwrap().display().to_string());
+            if p.is_dir() {
+                walk(base, &p, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn substituted_v2_segment_is_refused_by_names_export_and_fuse_read() {
+    let d = tmp("substituted-v2");
+    let log = d.join("ev.sigil");
+    copy_tree(&v2_named_fixture(), &log);
+
+    // Untampered: both members export under their names and read through the FUSE path.
+    let clean = d.join("view-clean");
+    fs::create_dir_all(&clean).unwrap();
+    ok(
+        &d,
+        &[
+            "mount",
+            "ev.sigil",
+            "mnt",
+            "--names",
+            "--pass",
+            "fixture-pass",
+            "--export-dir",
+            clean.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(fs::read(clean.join("d/a.txt")).unwrap(), b"alpha content one\n");
+    assert_eq!(
+        fs::read(clean.join("d/b.txt")).unwrap(),
+        b"bravo content two, longer\n"
+    );
+    let vfs = sigil::VaultFs::open_log_names(&log, Some("fixture-pass"), &[]).unwrap();
+    assert_eq!(&vfs.read_file("d/a.txt").unwrap()[..], b"alpha content one\n");
+
+    // Replace segment 1's file with segment 2's valid seal (same passphrase); INDEX unchanged.
+    let segs = log.join("segments/0000");
+    let index_before = fs::read(log.join("INDEX")).unwrap();
+    fs::copy(segs.join("0000000002.sg1"), segs.join("0000000001.sg1")).unwrap();
+    assert_eq!(fs::read(log.join("INDEX")).unwrap(), index_before);
+
+    // --names export: error, no destination file, no hidden part file left anywhere.
+    let view = d.join("view");
+    fs::create_dir_all(&view).unwrap();
+    let err = fails(
+        &d,
+        &[
+            "mount",
+            "ev.sigil",
+            "mnt",
+            "--names",
+            "--pass",
+            "fixture-pass",
+            "--export-dir",
+            view.to_str().unwrap(),
+        ],
+    );
+    assert!(err.contains("does not match the index"), "{err}");
+    assert!(
+        !view.join("d/a.txt").exists(),
+        "substituted plaintext must not be left at the destination"
+    );
+    let left = all_entries(&view);
+    assert!(
+        !left.iter().any(|p| p.contains("sigil-part")),
+        "part file left behind: {left:?}"
+    );
+    assert!(
+        !left.iter().any(|p| p.ends_with("a.txt")),
+        "substituted member exported: {left:?}"
+    );
+
+    // FUSE read path: the same VaultFs read the FUSE layer serves reads from.
+    let vfs = sigil::VaultFs::open_log_names(&log, Some("fixture-pass"), &[]).unwrap();
+    let got = vfs.read_file("d/a.txt");
+    assert!(
+        got.is_err(),
+        "FUSE-path read returned substituted plaintext: {:?}",
+        got.as_ref().map(|v| String::from_utf8_lossy(v).into_owned())
+    );
+    let got = vfs.read_range("d/a.txt", 0, 64);
+    assert!(got.is_err(), "FUSE-path range read returned substituted plaintext");
+    // The untouched member still reads.
+    assert_eq!(
+        &vfs.read_file("d/b.txt").unwrap()[..],
+        b"bravo content two, longer\n"
+    );
+}
