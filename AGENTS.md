@@ -16,8 +16,8 @@ reintroduces a listed pattern.
 - Make the smallest change that does the task. Do not refactor or reformat code you
   were not asked to touch. Read the nearest existing code and its tests first.
 - Do not change the `.sg1` byte layout or any default (flags, modes, sizes, output) without
-  saying so at the top of the pull request, with a measured reason. If you did not change
-  either, write "No format change and no default change."
+  both a measured reason and the owner's written OK, saying so at the top of the pull
+  request. If you did not change either, write "No format change and no default change."
 - Do not add a dependency unless the task needs it. A dev-dependency is fine; run
   `cargo audit` after adding one and report the result.
 - Fixes should be simple and the defaults fast and friendly. Do not add options to
@@ -43,7 +43,8 @@ these inputs, not only on convenient ones:
 - all zeros, all one other byte, a repeating pattern, and random bytes;
 - large input; for streaming code, input bigger than the in-memory path takes (use a
   file-based test: the shared in-memory corpus stops at 4 MiB + 1);
-- truncated, bit-flipped, and wrong-key input;
+- truncated, bit-flipped, wrong-key, wrong-recipient, and reordered or swapped blocks
+  (where the format has blocks, shards, or chunks) input;
 - parameter ranges, not only the defaults: shard counts from the minimum to the cap
   (`--shards 16` to `254`, for example 44 and 88), every mode, with and without a
   passphrase, and sizes on and around the points where padding shards appear (the shard
